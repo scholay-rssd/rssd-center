@@ -34,10 +34,10 @@ class DeviceAuthorization {
    const row=await one(db,'SELECT * FROM rssd_device_authorizations WHERE id=$1 FOR UPDATE',id);this.valid(row);
    if(row.state!=='pending')fail('invalid_grant','Authorization already handled');
    if(input.approved!==true){await db.$executeRawUnsafe('UPDATE rssd_device_authorizations SET state=\'denied\' WHERE id=$1',id);return {state:'denied',...(row.details.mode==='desktop'?{callback:CALLBACK+'?'+new URLSearchParams({error:'access_denied',state:row.details.state})}:{})};}
-   const workspaceIds=[...new Set(p.array(input.workspaceIds,'workspaceIds').map(x=>p.id(x)))];if(!workspaceIds.length)fail('invalid_scope','Select at least one workspace');
-   for(const workspace of workspaceIds)await this.store.workspace(db,ctx,workspace);
+   let scope;try{scope=await this.store.workerScope(db,ctx,input);}catch(error){if(error?.status===400)fail('invalid_scope',error.message);throw error;}
    const code=secret();
-   await db.$executeRawUnsafe('UPDATE rssd_device_authorizations SET state=\'approved\',"orgId"=$2,"userId"=$3,"workspaceIds"=$4::jsonb,"codeHash"=$5 WHERE id=$1',id,ctx.orgId,ctx.userId,JSON.stringify(workspaceIds),digest(code));
+   // The authorization keeps the chosen scope; "all workspaces" lives in details so the column stays a list.
+   await db.$executeRawUnsafe('UPDATE rssd_device_authorizations SET state=\'approved\',"orgId"=$2,"userId"=$3,"workspaceIds"=$4::jsonb,"codeHash"=$5,details=details||$6::jsonb WHERE id=$1',id,ctx.orgId,ctx.userId,JSON.stringify(scope.workspaceIds),digest(code),JSON.stringify({allWorkspaces:scope.allWorkspaces}));
    return {state:'approved',...(row.details.mode==='desktop'?{callback:CALLBACK+'?'+new URLSearchParams({code,state:row.details.state})}:{})};
   });
  }
@@ -65,10 +65,12 @@ class DeviceAuthorization {
    if(row.state!=='approved')fail('invalid_grant','Authorization not approved');
    if(!this.verifyOwner||!await this.verifyOwner(row.orgId,row.userId))fail('access_denied','The approving owner no longer has access');
    const workerId=randomUUID(),token='rssd_device_'+randomBytes(36).toString('base64url');
-   await db.$executeRawUnsafe('INSERT INTO rssd_workers ("orgId",id,name,"tokenHash","workspaceIds") VALUES ($1,$2,$3,$4,$5::jsonb)',row.orgId,workerId,row.details.name,p.hash(token),JSON.stringify(row.workspaceIds));
+   const allWorkspaces=row.details.allWorkspaces===true;
+   await db.$executeRawUnsafe('INSERT INTO rssd_workers ("orgId",id,name,"tokenHash","workspaceIds","allWorkspaces") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',row.orgId,workerId,row.details.name,p.hash(token),JSON.stringify(row.workspaceIds),allWorkspaces);
    await db.$executeRawUnsafe('UPDATE rssd_device_authorizations SET state=\'consumed\' WHERE id=$1',row.id);
-   await db.$executeRawUnsafe('INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,\'device.authorize\',$4::jsonb)',row.orgId,randomUUID(),row.userId,JSON.stringify({workerId,workspaceIds:row.workspaceIds,mode:row.details.mode}));
-   return {token,identity:{protocolVersion:1,orgId:row.orgId,workerId,workspaceIds:row.workspaceIds,admin:false}};
+   await db.$executeRawUnsafe('INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,\'device.authorize\',$4::jsonb)',row.orgId,randomUUID(),row.userId,JSON.stringify({workerId,workspaceIds:row.workspaceIds,allWorkspaces,mode:row.details.mode}));
+   const workspaceIds=await this.store.workerWorkspaces(db,{orgId:row.orgId,workspaceIds:row.workspaceIds,allWorkspaces});
+   return {token,identity:{protocolVersion:1,orgId:row.orgId,workerId,workspaceIds,allWorkspaces,center:true,admin:false}};
   });
   if(result.error)fail(result.error,result.message);return result;
  }

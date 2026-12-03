@@ -180,19 +180,72 @@ test('paused and staged goals cannot create new demands and goal updates require
  assert.equal((await store.demands(f.owner)).length,0);
 });
 
-test('a key made with RSSD Center ticked carries a center grant for its workspaces; others do not',async()=>{
+test('every key opens the Center view of its scope; the former center option is accepted and ignored',async()=>{
  const f=await fixture();
- const center=await store.createWorker(f.owner,{name:'Writer with Center',workspaceIds:['b','a'],center:true});
- assert.equal(center.center,true);
- const authed=await store.authenticate(center.token);
- assert.deepEqual(authed.grants.filter(grant=>grant.operation==='center').map(grant=>grant.workspaceIds),[['a','b']]);
+ const ticked=await store.createWorker(f.owner,{name:'Writer with Center',workspaceIds:['b','a'],center:true});
  const plain=await store.createWorker(f.owner,{name:'Writer',workspaceIds:['a']});
- assert.equal(plain.center,false);
- assert.deepEqual((await store.authenticate(plain.token)).grants,[]);
+ assert.equal(ticked.center,true);assert.equal(plain.center,true);
+ const authed=await store.authenticate(plain.token);
+ assert.equal(authed.center,true);assert.deepEqual(authed.workspaceIds,['a']);assert.deepEqual(authed.grants,[]);
+ assert.deepEqual((await store.authenticate(ticked.token)).workspaceIds,['a','b']);
  await assert.rejects(store.createWorker(f.owner,{name:'Bad',workspaceIds:['a'],center:'yes'}),/Invalid center option/);
- const listed=(await store.workers(f.owner)).find(worker=>worker.id===center.id);
- assert.equal(listed.grants[0].operation,'center');
- // A center grant does not open publication scheduling.
+ // Center access does not open publication scheduling.
  assert.equal((await coord.overview(authed,{workspaceIds:'a'})).capabilities.publicationScheduling,false);
- await store.revokeWorker(f.owner,center.id);await assert.rejects(store.authenticate(center.token),{status:401});
+ await store.revokeWorker(f.owner,plain.id);await assert.rejects(store.authenticate(plain.token),{status:401});
+});
+test('an all-workspaces device covers workspaces created later; a listed device does not',async()=>{
+ const f=await fixture();
+ const all=await store.createWorker(f.owner,{name:'Everything',allWorkspaces:true});
+ assert.equal(all.allWorkspaces,true);assert.deepEqual(all.workspaceIds,[]);
+ assert.deepEqual((await store.authenticate(all.token)).workspaceIds,['a','b']);
+ await assert.rejects(store.createWorker(f.owner,{name:'Empty',workspaceIds:[]}),/Select at least one workspace/);
+ await assert.rejects(store.createWorker(f.owner,{name:'Bad',allWorkspaces:'yes',workspaceIds:['a']}),/Invalid allWorkspaces option/);
+ await store.saveWorkspace(f.owner,{id:'c',name:'c',sections:[{id:'news',name:'News',policy:{targets:[]}}]});
+ const later=await store.authenticate(all.token);
+ assert.deepEqual(later.workspaceIds,['a','b','c']);
+ assert.deepEqual((await store.registry(later)).workspaces.map(w=>w.id),['a','b','c']);
+ assert.deepEqual((await store.authenticate(f.worker.token)).workspaceIds,['a']);
+ const demand=await store.createDemand(f.owner,{workspaceId:'c',sectionId:'news',title:'New site topic'});
+ assert.equal((await store.claim(later,{demandId:demand.id})).id,demand.id);
+ const listed=(await store.workers(f.owner)).find(w=>w.id===all.id);
+ assert.equal(listed.allWorkspaces,true);assert.deepEqual(listed.effectiveWorkspaceIds,['a','b','c']);
+});
+test('the owner edits a device scope without a new key; narrowing cuts grants and returns claims to the queue',async()=>{
+ const f=await fixture();
+ await db.$executeRawUnsafe('INSERT INTO rssd_destinations ("orgId",id,name,kind,"workspaceIds",config,enabled) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,true)',f.owner.orgId,'site-a','Site A','site',JSON.stringify(['a']),'{}');
+ await db.$executeRawUnsafe('INSERT INTO rssd_destinations ("orgId",id,name,kind,"workspaceIds",config,enabled) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,true)',f.owner.orgId,'site-b','Site B','site',JSON.stringify(['b']),'{}');
+ const listed=()=>store.workers(f.owner).then(rows=>rows.find(w=>w.id===f.worker.id));
+ let row=await listed();
+ const widen={workerId:f.worker.id,requestId:randomUUID(),expectedUpdatedAt:row.updatedAt.toISOString(),allWorkspaces:true};
+ await assert.rejects(coord.updateWorker(f.ctx,widen),{code:'forbidden'});
+ const widened=await coord.updateWorker(f.owner,widen);
+ assert.equal(widened.allWorkspaces,true);assert.deepEqual(widened.effectiveWorkspaceIds,['a','b']);
+ assert.equal(new Date((await coord.updateWorker(f.owner,widen)).updatedAt).toISOString(),new Date(widened.updatedAt).toISOString());
+ await assert.rejects(coord.updateWorker(f.owner,{...widen,requestId:randomUUID()}),{code:'revision_conflict'});
+ const ctx=await store.authenticate(f.worker.token);assert.deepEqual(ctx.workspaceIds,['a','b']);
+ const grant=await coord.grantCapability(f.owner,{workerId:f.worker.id,operation:'publicationScheduling',workspaceIds:['a','b'],destinationIds:['site-a','site-b'],requestId:randomUUID()});
+ const inB=await store.createDemand(f.owner,{workspaceId:'b',sectionId:'news',title:'Topic in b'});
+ const claimed=await store.claim(ctx,{demandId:inB.id});
+ row=await listed();
+ const narrowed=await coord.updateWorker(f.owner,{workerId:f.worker.id,requestId:randomUUID(),expectedUpdatedAt:new Date(row.updatedAt).toISOString(),workspaceIds:['a'],name:'Renamed'});
+ assert.equal(narrowed.name,'Renamed');assert.equal(narrowed.allWorkspaces,false);assert.deepEqual(narrowed.effectiveWorkspaceIds,['a']);
+ assert.deepEqual(narrowed.released,[inB.id]);assert.deepEqual(narrowed.grantsRevoked,[]);
+ assert.equal(narrowed.grantsNarrowed.length,1);assert.equal(narrowed.grantsNarrowed[0].from,grant.id);
+ assert.deepEqual(narrowed.grantsNarrowed[0].workspaceIds,['a']);assert.deepEqual(narrowed.grantsNarrowed[0].destinationIds,['site-a']);
+ const back=(await store.demands(f.owner)).find(d=>d.id===inB.id);
+ assert.equal(back.state,'queued');assert.equal(back.workerId,null);assert.equal(back.generation,claimed.generation+1);
+ const after=await store.authenticate(f.worker.token);assert.deepEqual(after.workspaceIds,['a']);
+ assert.deepEqual(after.grants.map(g=>g.workspaceIds),[['a']]);
+ await assert.rejects(store.changeDemand(after,inB.id,{action:'release',claimToken:claimed.claimToken}),{code:'forbidden'});
+ // The old context still carries the wider list, but scheduling checks the live scope.
+ await db.$executeRawUnsafe('INSERT INTO rssd_worker_grants ("orgId",id,"workerId",operation,"workspaceIds","destinationIds","grantedBy") VALUES ($1,$2,$3,\'publicationScheduling\',\'["b"]\'::jsonb,\'["site-b"]\'::jsonb,\'owner\')',f.owner.orgId,randomUUID(),f.worker.id);
+ await assert.rejects(coord.authorizeSchedule(ctx,db,'b','site-b'),{code:'forbidden'});
+ row=await listed();
+ const gone=await coord.updateWorker(f.owner,{workerId:f.worker.id,requestId:randomUUID(),expectedUpdatedAt:new Date(row.updatedAt).toISOString(),workspaceIds:['b']});
+ assert.equal(gone.grantsRevoked.length,1);assert.deepEqual(gone.grantsNarrowed,[]);
+ const goneAt=new Date(gone.updatedAt).toISOString();
+ await assert.rejects(coord.updateWorker(f.owner,{workerId:f.worker.id,requestId:randomUUID(),expectedUpdatedAt:goneAt,workspaceIds:[]}),/Select at least one workspace/);
+ await assert.rejects(coord.updateWorker(f.owner,{workerId:f.worker.id,requestId:randomUUID(),expectedUpdatedAt:goneAt,workspaceIds:['missing']}),{status:404});
+ const audit=await db.$queryRawUnsafe('SELECT payload FROM rssd_audit WHERE "orgId"=$1 AND action=\'worker.update\' ORDER BY "createdAt"',f.owner.orgId);
+ assert.equal(audit.length,3);assert.deepEqual(audit[1].payload.released,[inB.id]);
 });

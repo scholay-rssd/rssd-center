@@ -178,7 +178,10 @@ class RssdCoordination {
  async authorizeSchedule(ctx,db,workspaceId,destinationId){
   if(ctx.admin)return;
   if(!ctx.workerId)p.fail('Owner access required',403,'forbidden');
-  if(!await one(db,'SELECT id FROM rssd_workers WHERE "orgId"=$1 AND id=$2 AND "revokedAt" IS NULL',ctx.orgId,ctx.workerId))p.fail('Device revoked',401,'unauthorized');
+  const worker=await one(db,'SELECT "orgId",id,"workspaceIds","allWorkspaces" FROM rssd_workers WHERE "orgId"=$1 AND id=$2 AND "revokedAt" IS NULL',ctx.orgId,ctx.workerId);
+  if(!worker)p.fail('Device revoked',401,'unauthorized');
+  // A grant never reaches past the device's current scope, which the owner may have narrowed since.
+  if(!(await this.store.workerWorkspaces(db,worker)).includes(workspaceId))p.fail('Owner access required',403,'forbidden');
   const grant=await one(db,`SELECT id FROM rssd_worker_grants WHERE "orgId"=$1 AND "workerId"=$2 AND operation='publicationScheduling'
     AND "revokedAt" IS NULL AND "workspaceIds" ? $3 AND "destinationIds" ? $4`,ctx.orgId,ctx.workerId,workspaceId,destinationId);
   if(!grant)p.fail('Owner access required',403,'forbidden');
@@ -193,8 +196,9 @@ class RssdCoordination {
   return this.once(ctx,input.requestId,{action:'worker.grant',workerId:input.workerId,operation,workspaceIds,destinationIds},async db=>{
    const worker=await one(db,'SELECT * FROM rssd_workers WHERE "orgId"=$1 AND id=$2',ctx.orgId,input.workerId);
    if(!worker||worker.revokedAt)p.fail('Device not found',404,'not_found');
+   const allowed=await this.store.workerWorkspaces(db,worker);
    for(const workspaceId of workspaceIds){
-    if(!worker.workspaceIds.includes(workspaceId))p.fail('Grant exceeds the device workspace scope',403,'forbidden');
+    if(!allowed.includes(workspaceId))p.fail('Grant exceeds the device workspace scope',403,'forbidden');
     scope(ctx,workspaceId);await this.store.workspace(db,ctx,workspaceId);
    }
    for(const destinationId of destinationIds){
@@ -219,6 +223,47 @@ class RssdCoordination {
    if(row.revokedAt)return {id:row.id,workerId:row.workerId,operation:row.operation,workspaceIds:row.workspaceIds,destinationIds:row.destinationIds,revokedAt:row.revokedAt};
    const result=await one(db,'UPDATE rssd_worker_grants SET "revokedAt"=CURRENT_TIMESTAMP WHERE "orgId"=$1 AND id=$2 RETURNING id,"workerId",operation,"workspaceIds","destinationIds","grantedBy","revokedAt","createdAt"',ctx.orgId,input.id);
    await audit(db,ctx,'worker.grant.revoke',{id:input.id,workerId:row.workerId,operation:row.operation});return result;
+  });
+ }
+/**
+  * Owner-only edit of a device's name and workspace scope; the device keeps its key. Narrowing the scope, in the
+  * same transaction: scheduling grants are cut back to the workspaces still in scope (revoked when none is left)
+  * and the device's claimed or blocked demands outside the new scope go back to the queue with a new generation,
+  * so a submission with the old claim is refused.
+  */
+ async updateWorker(ctx,input){
+  admin(ctx);p.id(input.workerId,'workerId');
+  if(typeof input.expectedUpdatedAt!=='string'||!Number.isFinite(Date.parse(input.expectedUpdatedAt)))p.fail('Invalid expectedUpdatedAt');
+  const name=input.name===undefined?undefined:p.text(input.name,'worker name',200);
+  const change={workerId:input.workerId,name:name??null,allWorkspaces:input.allWorkspaces===true,
+   workspaceIds:input.allWorkspaces===true?[]:[...new Set(p.array(input.workspaceIds,'workspaceIds').map(id=>p.id(id)))].sort(),expectedUpdatedAt:input.expectedUpdatedAt};
+  return this.once(ctx,input.requestId,{action:'worker.update',...change},async db=>{
+   const worker=await one(db,'SELECT * FROM rssd_workers WHERE "orgId"=$1 AND id=$2 FOR UPDATE',ctx.orgId,input.workerId);
+   if(!worker||worker.revokedAt)p.fail('Device not found',404,'not_found');
+   if(new Date(worker.updatedAt).getTime()!==Date.parse(input.expectedUpdatedAt))p.fail('Device permissions changed; reload before saving',409,'revision_conflict');
+   const next=await this.store.workerScope(db,ctx,input);
+   const before={name:worker.name,allWorkspaces:worker.allWorkspaces===true,workspaceIds:worker.workspaceIds};
+   const updated=await one(db,`UPDATE rssd_workers SET name=$3,"allWorkspaces"=$4,"workspaceIds"=$5::jsonb,"updatedAt"=CURRENT_TIMESTAMP
+     WHERE "orgId"=$1 AND id=$2 RETURNING id,name,"workspaceIds","allWorkspaces",state,details,"heartbeatAt","revokedAt","updatedAt"`,
+     ctx.orgId,worker.id,name??worker.name,next.allWorkspaces,json(next.workspaceIds));
+   const allowed=await this.store.workerWorkspaces(db,{...updated,orgId:ctx.orgId});
+   const grantsRevoked=[],grantsNarrowed=[];
+   for(const grant of await q(db,`SELECT * FROM rssd_worker_grants WHERE "orgId"=$1 AND "workerId"=$2 AND operation='publicationScheduling' AND "revokedAt" IS NULL FOR UPDATE`,ctx.orgId,worker.id)){
+    const keep=grant.workspaceIds.filter(id=>allowed.includes(id));
+    if(keep.length===grant.workspaceIds.length)continue;
+    await x(db,'UPDATE rssd_worker_grants SET "revokedAt"=CURRENT_TIMESTAMP WHERE "orgId"=$1 AND id=$2',ctx.orgId,grant.id);
+    const destinations=keep.length?(await q(db,'SELECT id FROM rssd_destinations WHERE "orgId"=$1 AND id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND "workspaceIds" ?| $3::text[] ORDER BY id',ctx.orgId,json(grant.destinationIds),keep)).map(row=>row.id):[];
+    if(destinations.length){
+     const narrowed=await one(db,`INSERT INTO rssd_worker_grants ("orgId",id,"workerId",operation,"workspaceIds","destinationIds","grantedBy")
+       VALUES ($1,$2,$3,'publicationScheduling',$4::jsonb,$5::jsonb,$6) RETURNING id`,ctx.orgId,randomUUID(),worker.id,json(keep),json(destinations),ctx.userId||'owner');
+     grantsNarrowed.push({from:grant.id,to:narrowed.id,workspaceIds:keep,destinationIds:destinations});
+    }else grantsRevoked.push(grant.id);
+   }
+   const released=(await q(db,`UPDATE rssd_demands SET state='queued',"workerId"=NULL,"claimToken"=NULL,generation=generation+1,
+     payload=(payload - 'claimExpiresAt') || jsonb_build_object('lastError','device_scope_narrowed'),"updatedAt"=CURRENT_TIMESTAMP
+     WHERE "orgId"=$1 AND "workerId"=$2 AND state IN ('claimed','blocked') AND NOT ("workspaceId" = ANY($3::text[])) RETURNING id`,ctx.orgId,worker.id,allowed)).map(row=>row.id);
+   await audit(db,ctx,'worker.update',{workerId:worker.id,before,after:{name:updated.name,allWorkspaces:updated.allWorkspaces,workspaceIds:updated.workspaceIds},grantsRevoked,grantsNarrowed,released});
+   return {...updated,effectiveWorkspaceIds:allowed,grantsRevoked,grantsNarrowed,released};
   });
  }
  async schedule(ctx,id,input){

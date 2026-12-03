@@ -124,34 +124,51 @@ class RssdStore {
       if(!destination || !destination.workspaceIds.includes(workspaceId)) p.fail('Destination is not configured for this workspace',400,'invalid_destination');
     }
   }
+  /**
+   * A device's workspace scope as {allWorkspaces, workspaceIds}. "All" covers every workspace of the organization,
+   * including ones created later; otherwise at least one listed workspace, each of which must exist.
+   */
+  async workerScope(db, ctx, input) {
+    if(input.allWorkspaces!==undefined&&typeof input.allWorkspaces!=='boolean')p.fail('Invalid allWorkspaces option');
+    if(input.allWorkspaces===true)return {allWorkspaces:true,workspaceIds:[]};
+    const workspaceIds=[...new Set(p.array(input.workspaceIds,'workspaceIds').map(x=>p.id(x)))].sort();
+    if(!workspaceIds.length)p.fail('Select at least one workspace');
+    for(const workspaceId of workspaceIds)await this.workspace(db,ctx,workspaceId);
+    return {allWorkspaces:false,workspaceIds};
+  }
+  /** The workspaces a device row may use now: every current workspace for an all-workspaces device. */
+  async workerWorkspaces(db, worker) {
+    if(!worker.allWorkspaces)return Array.isArray(worker.workspaceIds)?worker.workspaceIds:[];
+    return (await rows(db,'SELECT id FROM rssd_workspaces WHERE "orgId"=$1 ORDER BY id',worker.orgId)).map(row=>row.id);
+  }
   async createWorker(ctx, input) {
     admin(ctx);const name=p.text(input.name,'worker name',200);
-    const workspaceIds=[...new Set(p.array(input.workspaceIds,'workspaceIds').map(x=>p.id(x)))];
-    if(!workspaceIds.length)p.fail('Select at least one workspace');
-    for(const workspaceId of workspaceIds)await this.workspace(this.db,ctx,workspaceId);
-    // "RSSD Center": the key also opens the Center's own data in Obsidian (topic pool, publications, overview) for
-    // its workspaces. It is a grant like publication scheduling, so it shows and can be revoked with the device.
+    // Every device key opens the Center view of its workspaces, so the former `center` option is accepted
+    // for older clients and ignored.
     if(input.center!==undefined&&typeof input.center!=='boolean')p.fail('Invalid center option');
-    const id=randomUUID(),token='rssd_device_'+randomBytes(36).toString('base64url'),center=input.center===true;
+    const scope=await this.workerScope(this.db,ctx,input);
+    const id=randomUUID(),token='rssd_device_'+randomBytes(36).toString('base64url');
     await this.transaction(async db=>{
-      await execute(db,'INSERT INTO rssd_workers ("orgId",id,name,"tokenHash","workspaceIds") VALUES ($1,$2,$3,$4,$5::jsonb)',ctx.orgId,id,name,p.hash(token),encoded(workspaceIds));
-      if(center)await execute(db,`INSERT INTO rssd_worker_grants ("orgId",id,"workerId",operation,"workspaceIds","destinationIds","grantedBy") VALUES ($1,$2,$3,'center',$4::jsonb,'[]'::jsonb,$5)`,
-        ctx.orgId,randomUUID(),id,encoded([...workspaceIds].sort()),ctx.userId||'owner');
+      await execute(db,'INSERT INTO rssd_workers ("orgId",id,name,"tokenHash","workspaceIds","allWorkspaces") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',ctx.orgId,id,name,p.hash(token),encoded(scope.workspaceIds),scope.allWorkspaces);
+      await audit(db,ctx,'worker.create',{id,name,...scope});
     });
-    return {id,name,workspaceIds,center,token};
+    return {id,name,...scope,center:true,token};
   }
   async authenticate(token) {
     if(typeof token!=='string'||!/^rssd_device_[A-Za-z0-9_-]{48}$/.test(token))p.fail('Invalid device credential',401,'unauthorized');
     const worker=await one(this.db,'SELECT * FROM rssd_workers WHERE "tokenHash"=$1 AND "revokedAt" IS NULL',p.hash(token));
     if(!worker)p.fail('Device credential revoked or unknown',401,'unauthorized');
     const grants=await rows(this.db,'SELECT id,operation,"workspaceIds","destinationIds" FROM rssd_worker_grants WHERE "orgId"=$1 AND "workerId"=$2 AND "revokedAt" IS NULL ORDER BY "createdAt",id',worker.orgId,worker.id);
-    return {orgId:worker.orgId,workerId:worker.id,workspaceIds:worker.workspaceIds,admin:false,grants};
+    // workspaceIds is always the expanded list, so every scope check keeps working with an array, and a workspace
+    // created later is in scope on the next request of an all-workspaces device. Every key opens the Center view.
+    return {orgId:worker.orgId,workerId:worker.id,workspaceIds:await this.workerWorkspaces(this.db,worker),allWorkspaces:worker.allWorkspaces===true,center:true,admin:false,grants};
   }
   async workers(ctx) {
     admin(ctx);
-    const list=await rows(this.db,'SELECT id,name,"workspaceIds",state,details,"heartbeatAt","revokedAt" FROM rssd_workers WHERE "orgId"=$1 ORDER BY "createdAt"',ctx.orgId);
+    const list=await rows(this.db,'SELECT id,name,"workspaceIds","allWorkspaces",state,details,"heartbeatAt","revokedAt","updatedAt" FROM rssd_workers WHERE "orgId"=$1 ORDER BY "createdAt"',ctx.orgId);
     const grants=await rows(this.db,'SELECT id,"workerId",operation,"workspaceIds","destinationIds","grantedBy","revokedAt","createdAt" FROM rssd_worker_grants WHERE "orgId"=$1 ORDER BY "createdAt",id',ctx.orgId);
-    return list.map(worker=>({...worker,grants:grants.filter(grant=>grant.workerId===worker.id)}));
+    const all=(await rows(this.db,'SELECT id FROM rssd_workspaces WHERE "orgId"=$1 ORDER BY id',ctx.orgId)).map(row=>row.id);
+    return list.map(worker=>({...worker,effectiveWorkspaceIds:worker.allWorkspaces?all:worker.workspaceIds,grants:grants.filter(grant=>grant.workerId===worker.id)}));
   }
   async expireStaleClaims(db,orgId) {
     const expired=await rows(db,`UPDATE rssd_demands SET state='queued',"workerId"=NULL,"claimToken"=NULL,generation=generation+1,
@@ -492,10 +509,10 @@ class RssdStore {
       }
 
       const target = await one(db,
-        'SELECT id,"workspaceIds","revokedAt" FROM rssd_workers WHERE "orgId"=$1 AND id=$2',
+        'SELECT "orgId",id,"workspaceIds","allWorkspaces","revokedAt" FROM rssd_workers WHERE "orgId"=$1 AND id=$2',
         ctx.orgId, toWorkerId);
       if (!target || target.revokedAt) p.fail('Target device not found', 404, 'not_found');
-      if (!Array.isArray(target.workspaceIds) || !target.workspaceIds.includes(demand.workspaceId)) {
+      if (!(await this.workerWorkspaces(db, target)).includes(demand.workspaceId)) {
         p.fail('Target device lacks workspace access', 403, 'forbidden');
       }
 

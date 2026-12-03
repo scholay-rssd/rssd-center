@@ -62,11 +62,13 @@ model RssdWorker {
   name String
   tokenHash String @unique
   workspaceIds Json
+  allWorkspaces Boolean @default(false)
   state String @default("idle")
   details Json @default("{}")
   revokedAt DateTime? @db.Timestamptz(3)
   heartbeatAt DateTime? @db.Timestamptz(3)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @db.Timestamptz(3)
   @@id([orgId, id])
   @@map("rssd_workers")
 }
