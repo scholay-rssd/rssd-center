@@ -15,7 +15,8 @@ after(async()=>{if(pool)await pool.end();if(directory)await fsp.rm(directory,{re
 
 async function setup(){
  const orgId='org-'+randomUUID(),file=path.join(directory,orgId+'.json');
- await fsp.writeFile(file,JSON.stringify({orgId,sites:[{siteId:'today',origin:'https://today.example.com'}]}),{mode:0o600});
+ // GA4 is configured (the key is never read here); Clarity is not.
+ await fsp.writeFile(file,JSON.stringify({orgId,sites:[{siteId:'today',origin:'https://today.example.com'}],ga4:{propertyId:'123',keyFile:path.join(directory,'unused-key.json')}}),{mode:0o600});
  const config=await m.configuration(file),client=await pool.connect();
  const store={db:{$queryRawUnsafe:async(sql,...v)=>(await pool.query(sql,v)).rows}};
  return {orgId,file,config,client,store};
