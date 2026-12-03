@@ -16,7 +16,7 @@ const response=(value:unknown)=>({ok:true,json:async()=>value});
 const deferred=()=>{let resolve!:(value:any)=>void;const promise=new Promise<any>(r=>resolve=r);return {promise,resolve};};
 const one={id:'one',name:'One',writable:true,sections:[{id:'methods',name:'Methods'}]},two={id:'two',name:'Two',writable:true,sections:[]};
 function Works({registry=[one],onDeriveDemand=()=>{}}:{registry?:any[];onDeriveDemand?:(source:any)=>void}){return <WorksPanel api={useRssdApi()} registry={registry} onDeriveDemand={onDeriveDemand}/>;}
-function Settings(){return <SettingsPanel api={useRssdApi()} registry={[one]} reloadRegistry={async()=>{}}/>;}
+function Settings({registry=[one]}:{registry?:any[]}){return <SettingsPanel api={useRssdApi()} registry={registry} reloadRegistry={async()=>{}}/>;}
 beforeEach(()=>{mockFetch.mockReset();localStorage.clear();sessionStorage.clear();Object.defineProperty(crypto,'randomUUID',{value:randomUUID,configurable:true});});
 afterEach(cleanup);
 
@@ -81,9 +81,11 @@ test('owner grants a scoped scheduling capability from the device list',async()=
     return response([]);
   });
   render(<Settings/>);
-  fireEvent.click(await screen.findByRole('button',{name:'授予排期'}));
-  await screen.findByRole('dialog',{name:'授予排期权限'});
-  fireEvent.click(screen.getByLabelText(/Site/));
+  fireEvent.click(await screen.findByRole('button',{name:'权限'}));
+  await screen.findByRole('dialog',{name:'设备权限'});
+  fireEvent.click(screen.getByRole('button',{name:'授予排期'}));
+  fireEvent.click(screen.getByLabelText('One',{selector:'input[name="spaces"]'}));
+  fireEvent.click(await screen.findByLabelText(/Site/));
   fireEvent.click(screen.getByRole('button',{name:'授予'}));
   await screen.findByText(/已授予最小排期范围/);
 });
@@ -91,7 +93,7 @@ test('owner grants a scoped scheduling capability from the device list',async()=
 test('a new device credential is shown once and the list is re-read',async()=>{
   let created=false;
   mockFetch.mockImplementation(async(path:string,options:any)=>{
-    if(path.endsWith('/workers')&&options?.method==='POST'){const body=JSON.parse(options.body);expect(body).toEqual({name:'Mac mini',workspaceIds:['one'],center:false});created=true;return response({id:'worker2',token:'rssd_device_fixture'});}
+    if(path.endsWith('/workers')&&options?.method==='POST'){const body=JSON.parse(options.body);expect(body).toEqual({name:'Mac mini',allWorkspaces:false,workspaceIds:['one']});created=true;return response({id:'worker2',token:'rssd_device_fixture'});}
     if(path.endsWith('/workers'))return response(created?[{id:'worker2',name:'Mac mini',workspaceIds:['one'],state:'idle'}]:[]);
     return response([]);
   });
@@ -105,4 +107,31 @@ test('a new device credential is shown once and the list is re-read',async()=>{
   fireEvent.click(screen.getByRole('button',{name:'完成'}));
   expect(screen.queryByLabelText('设备连接凭据')).toBeNull();
   await screen.findByText('Mac mini');
+});
+
+test('the owner narrows a device scope in one drawer and confirms what goes back to the queue',async()=>{
+  let patched:any=null;
+  const worker={id:'worker1',name:'Part-time Mac',allWorkspaces:true,workspaceIds:[],effectiveWorkspaceIds:['one','two'],updatedAt:'2026-12-03T00:00:00.000Z',
+    grants:[{id:'g1',operation:'publicationScheduling',workspaceIds:['two'],destinationIds:['site-two']}]};
+  mockFetch.mockImplementation(async(path:string,options:any)=>{
+    if(path.endsWith('/workers/worker1')&&options?.method==='PATCH'){patched=JSON.parse(options.body);return response({released:['d1'],grantsRevoked:['g1'],grantsNarrowed:[]});}
+    if(path.endsWith('/workers'))return response([worker]);
+    if(path.endsWith('/destinations'))return response([{id:'site-two',name:'Site two',workspaceIds:['two']}]);
+    if(path.includes('/demands?'))return response([{id:'d1',title:'Claimed topic',workspaceId:'two',workerId:'worker1',state:'claimed'},{id:'d2',title:'Other device',workspaceId:'two',workerId:'other',state:'claimed'}]);
+    return response([]);
+  });
+  render(<Settings registry={[one,two]}/>);
+  expect(await screen.findByText('全部工作空间（2） · 排期 1 个目的地')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'权限'}));
+  await screen.findByRole('dialog',{name:'设备权限'});
+  fireEvent.click(screen.getByLabelText('只限这些工作空间'));
+  fireEvent.click(screen.getByLabelText('One'));
+  fireEvent.click(screen.getByRole('button',{name:'保存'}));
+  const warning=await screen.findByText(/不再能用：Two/);
+  expect(warning).toBeTruthy();expect(screen.getByText(/1 条已认领的需求会退回队列：Claimed topic/)).toBeTruthy();
+  expect(patched).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'确认收窄并保存'}));
+  await screen.findByText(/1 条认领已退回队列/);
+  expect(patched).toMatchObject({expectedUpdatedAt:'2026-12-03T00:00:00.000Z',name:'Part-time Mac',allWorkspaces:false,workspaceIds:['one']});
+  expect(typeof patched.requestId).toBe('string');
 });

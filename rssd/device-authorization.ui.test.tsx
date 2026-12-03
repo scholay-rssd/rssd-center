@@ -17,7 +17,14 @@ test('authorization requires explicit workspace selection and never starts produ
  await screen.findByText('Fixture Linux');const approve=screen.getByRole('button',{name:'授权这台设备'}) as HTMLButtonElement;expect(approve.disabled).toBe(true);
  fireEvent.click(screen.getByLabelText('One workspace'));fireEvent.click(approve);
  await screen.findByRole('status');
- const writes=mockFetch.mock.calls.filter(([,options])=>options?.method==='POST');expect(writes).toHaveLength(1);expect(JSON.parse(writes[0][1].body)).toEqual({approved:true,workspaceIds:['one']});
+ const writes=mockFetch.mock.calls.filter(([,options])=>options?.method==='POST');expect(writes).toHaveLength(1);expect(JSON.parse(writes[0][1].body)).toEqual({approved:true,allWorkspaces:false,workspaceIds:['one']});
+});
+test('all workspaces, including later ones, can be approved without ticking each one',async()=>{
+ render(<DeviceAuthorization requestId="fixture-request" userCode=""/>);
+ await screen.findByText('Fixture Linux');fireEvent.click(screen.getByLabelText('全部工作空间（包括以后新建的）'));
+ expect(screen.queryByLabelText('One workspace')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'授权这台设备'}));await screen.findByRole('status');
+ const writes=mockFetch.mock.calls.filter(([,options])=>options?.method==='POST');expect(JSON.parse(writes[0][1].body)).toEqual({approved:true,allWorkspaces:true});
 });
 test('denial needs no workspace and expiration never enables approval',async()=>{
  render(<DeviceAuthorization requestId="fixture-request" userCode=""/>);fireEvent.click(await screen.findByRole('button',{name:'拒绝'}));

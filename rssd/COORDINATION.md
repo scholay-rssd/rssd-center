@@ -1,6 +1,6 @@
 # Coordination contract v1
 
-All endpoints extend `/api/rssd/v1`; original v1 and Postiz APIs remain compatible. Device requests use existing workspace-scoped credentials. Goal writes require the existing owner browser session. Scheduling writes require that session, or an Owner-granted device capability whose workspace and destination both match the publication. Credentials never enter URLs, frontend persistence or model prompts. Devices cannot self-authorize and never receive `admin=true`.
+All endpoints extend `/api/rssd/v1`; original v1 and Postiz APIs remain compatible. Device requests use existing workspace-scoped credentials. Goal writes require the existing owner browser session. Scheduling writes require that session, or an Owner-granted device capability whose workspace and destination both match the publication and whose workspace is still in the device's current scope. Credentials never enter URLs, frontend persistence or model prompts. Devices cannot self-authorize and never receive `admin=true`.
 
 | Endpoint | Contract |
 | --- | --- |
@@ -16,6 +16,7 @@ All endpoints extend `/api/rssd/v1`; original v1 and Postiz APIs remain compatib
 | POST /site-publications | requestId, workId, locale=en, revision, hash, destinationId, optional articleId; device or owner; binds an existing English revision and inserts at most the workspace website destination (`site-{siteId}`; enter is `site-enter`). Never rewrites editions, never retries, never creates postiz/discourse/other-site tasks. See `rssd/EXISTING-ENGLISH-SITE-PUBLISH.md` |
 | GET /site-publications/:requestId | Recover the original existing-English website receipt; public fields only |
 | POST /publications/:id/schedule | requestId, expectedUpdatedAt, scheduledAt; owner or an unrevoked publicationScheduling grant covering that workspace and destination; unstarted queued RSSD intents only |
+| PATCH /workers/:id | requestId, expectedUpdatedAt, optional name, and either allWorkspaces=true or workspaceIds; owner only; the device keeps its key. `allWorkspaces` covers every workspace of the organization, including ones created later; `/identity` always returns the expanded `workspaceIds`, `allWorkspaces` and `center:true` (every key opens the Center view of its scope). Narrowing, in the same transaction, cuts scheduling grants back to the remaining workspaces (revoking those left without a destination) and returns the device's claimed or blocked demands outside the new scope to the queue with a new generation. Returns the device row with `effectiveWorkspaceIds`, `grantsRevoked`, `grantsNarrowed` and `released`; audited as `worker.update`. A changed `expectedUpdatedAt` is `revision_conflict` |
 | POST /workers/:id/grants | requestId, operation=publicationScheduling, workspaceIds, destinationIds; owner only; cannot exceed the device workspace scope |
 | POST /workers/:id/grants/:grantId/revoke | requestId; owner only |
 

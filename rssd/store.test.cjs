@@ -164,6 +164,12 @@ test('headless authorization handles pending, slowdown, denial, expiry and scope
  await store.revokeWorker(f.owner,connected.identity.workerId);await assert.rejects(store.authenticate(connected.token),{status:401});
  const denied=await auth.start({mode:'device',name:'Denied'});await auth.decide(f.owner,denied.requestId,{approved:false});await assert.rejects(auth.exchange({grantType:'device_code',deviceCode:denied.deviceCode}),{code:'access_denied'});
  const expired=await auth.start({mode:'device',name:'Expired'});await db.$executeRawUnsafe('UPDATE rssd_device_authorizations SET "expiresAt"=CURRENT_TIMESTAMP-interval \'1 second\' WHERE id=$1',expired.requestId);await assert.rejects(auth.describe(f.owner,{requestId:expired.requestId}),{code:'expired_token'});
+ const wide=await auth.start({mode:'device',name:'All workspaces'});await auth.decide(f.owner,wide.requestId,{approved:true,allWorkspaces:true});
+ await db.$executeRawUnsafe('UPDATE rssd_device_authorizations SET "nextPollAt"=CURRENT_TIMESTAMP-interval \'1 second\' WHERE id=$1',wide.requestId);
+ const wideConnected=await auth.exchange({grantType:'device_code',deviceCode:wide.deviceCode});
+ assert.equal(wideConnected.identity.allWorkspaces,true);assert.equal(wideConnected.identity.center,true);assert.deepEqual(wideConnected.identity.workspaceIds,['research']);
+ assert.equal((await store.authenticate(wideConnected.token)).allWorkspaces,true);
+ const empty=await auth.start({mode:'device',name:'No scope'});await assert.rejects(auth.decide(f.owner,empty.requestId,{approved:true,workspaceIds:[]}),{code:'invalid_scope'});
  const removed=await auth.start({mode:'device',name:'Former owner'});await auth.decide(f.owner,removed.requestId,{approved:true,workspaceIds:['research']});ownerEnabled=false;await assert.rejects(auth.exchange({grantType:'device_code',deviceCode:removed.deviceCode}),{code:'access_denied'});
 });
 

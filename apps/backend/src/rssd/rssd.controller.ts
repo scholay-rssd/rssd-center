@@ -76,6 +76,7 @@ export class RssdController {
   @Post('/workspaces') workspace(@Req() req: any, @Body() body: any) { return this.rssd.store.saveWorkspace(req.rssd, body.workspace, body.baseRevision); }
   @Get('/workers') workers(@Req() req: any) { return this.rssd.store.workers(req.rssd); }
   @Post('/workers') createWorker(@Req() req: any, @Body() body: any) { return this.rssd.store.createWorker(req.rssd, body); }
+  @Patch('/workers/:id') updateWorker(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.coordination.updateWorker(req.rssd, {...body, workerId: id}); }
   @Post('/workers/:id/revoke') revokeWorker(@Req() req: any, @Param('id') id: string) { return this.rssd.store.revokeWorker(req.rssd, id); }
   @Post('/workers/:id/grants') grantWorker(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.coordination.grantCapability(req.rssd, {...body, workerId: id}); }
   @Post('/workers/:id/grants/:grantId/revoke') revokeGrant(@Req() req: any, @Param('grantId') grantId: string, @Body() body: any) { return this.rssd.coordination.revokeCapability(req.rssd, {...body, id: grantId}); }

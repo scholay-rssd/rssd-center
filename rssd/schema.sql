@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS rssd_workers (
   "revokedAt" TIMESTAMPTZ(3), "heartbeatAt" TIMESTAMPTZ(3),
   "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY ("orgId", id)
 );
+-- A device's scope is either every workspace of the organization, including ones created later, or the
+-- listed workspaceIds. updatedAt fences concurrent permission edits.
+ALTER TABLE rssd_workers ADD COLUMN IF NOT EXISTS "allWorkspaces" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE rssd_workers ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
 CREATE TABLE IF NOT EXISTS rssd_demands (
   "orgId" TEXT NOT NULL, id TEXT NOT NULL, "workspaceId" TEXT NOT NULL, "sectionId" TEXT NOT NULL,
   kind TEXT NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', priority INTEGER NOT NULL DEFAULT 0,
