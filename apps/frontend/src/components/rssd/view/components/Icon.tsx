@@ -14,7 +14,7 @@ export type IconName =
   | "copy" | "list" | "grid" | "text" | "alert" | "papr" | "file"
   | "play" | "pause" | "skip-back" | "skip-fwd" | "headphones" | "moon"
   | "undo" | "redo" | "bold" | "italic" | "link" | "code" | "quote" | "format-clear" | "list-ordered"
-  | "panel-left" | "panel-right" | "image" | "home";
+  | "panel-left" | "panel-right" | "image" | "home" | "chart";
 
 interface Props {
   name: IconName;
@@ -62,6 +62,7 @@ export default function Icon({
     case "quote": return <svg {...p}><path d="M4 6h6v7H5c0 3 1 4 3 5M14 6h6v7h-5c0 3 1 4 3 5"/></svg>;
     case "format-clear": return <svg {...p}><path d="M4 4h14M11 4 7 20m7-6 7 7m0-7-7 7"/></svg>;
     case "list-ordered": return <svg {...p}><path d="M10 6h11M10 12h11M10 18h11M3 3h1v6M3 14c3-2 4 1 1 3l-1 2h3"/></svg>;
+    case "chart": return <svg {...p}><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></svg>;
     case "moon":
       return <svg {...p}><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></svg>;
     case "inbox":

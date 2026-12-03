@@ -4,6 +4,8 @@ import { Throttle } from '@nestjs/throttler';
 import { RssdService } from './rssd.service';
 const { ProtocolError } = require('../../../../rssd/protocol.cjs');
 const { health } = require('../../../../rssd/health.cjs');
+const { RssdSiteMetrics } = require('../../../../rssd/site-metrics.cjs');
+const siteMetrics = new RssdSiteMetrics();
 
 @Catch(ProtocolError)
 export class RssdProtocolFilter implements ExceptionFilter {
@@ -50,6 +52,9 @@ export class RssdController {
   }
   @Get('/identity') identity(@Req() req: any) { return {protocolVersion: 1, ...req.rssd}; }
   @Get('/health') health(@Req() req: any) { return health(this.rssd.store, req.rssd); }
+  @Get('/metrics/freshness') @Header('Cache-Control', 'private, no-store') metricsFreshness(@Req() req: any) { return siteMetrics.freshness(this.rssd.store, req.rssd); }
+  @Get('/metrics/overview') @Header('Cache-Control', 'private, no-store') metricsOverview(@Req() req: any, @Query() query: any) { return siteMetrics.overview(this.rssd.store, req.rssd, query); }
+  @Get('/metrics/sites/:siteId') @Header('Cache-Control', 'private, no-store') metricsSite(@Req() req: any, @Param('siteId') siteId: string, @Query() query: any) { return siteMetrics.site(this.rssd.store, req.rssd, siteId, query); }
   @Get('/labels') labels(@Req() req: any) { return this.rssd.labels.feed(req.rssd); }
   @Get('/community') community(@Req() req: any) { return this.rssd.community.status(req.rssd); }
   @Get('/guestbooks') guestbooks(@Req() req: any) { return this.rssd.guestbook.books(req.rssd); }

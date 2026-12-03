@@ -91,11 +91,12 @@ export default function CenterPreview({
     tabs[2],
     tabs[3],
     ...(hasAssistant ? [tabs[4]] : []),
+    ...(live?.metrics ? [["metrics", "站点数据"] as [PreviewTab, string]] : []),
     ...(live?.settings ? [["settings", "设置"] as [PreviewTab, string]] : []),
     ...(live?.legacy ? [[legacyTab[0], live.legacyLabel || legacyTab[1]] as [PreviewTab, string]] : []),
   ];
   // The tabs that list work across workspaces; the library and settings choose their own.
-  const scoped = tab !== "works" && tab !== "settings" && tab !== "legacy";
+  const scoped = tab !== "works" && tab !== "settings" && tab !== "legacy" && tab !== "metrics";
   const scopeName =
     scope.length === data.spaces.length
       ? tr("全部工作空间")
@@ -285,6 +286,9 @@ export default function CenterPreview({
       )}
       {live?.works && (
         <div hidden={tab !== "works"}>{live.works(tab === "works")}</div>
+      )}
+      {live?.metrics && (
+        <div hidden={tab !== "metrics"}>{live.metrics(tab === "metrics")}</div>
       )}
       {live?.settings && (
         <div hidden={tab !== "settings"}>{live.settings(tab === "settings")}</div>

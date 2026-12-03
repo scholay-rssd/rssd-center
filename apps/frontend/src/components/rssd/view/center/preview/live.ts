@@ -17,6 +17,8 @@ export interface LiveCenterActions {
   tools?: ReactNode;
   /** The works library and editor tab; receives whether it is open and stays mounted. */
   works?: (shown:boolean)=>ReactNode;
+  /** The site metrics tab (站点数据); receives whether it is open and stays mounted. */
+  metrics?: (shown:boolean)=>ReactNode;
   /** The settings tab; receives whether it is open and stays mounted. */
   settings?: (shown:boolean)=>ReactNode;
   /** Drawers the Center opens itself; drawn inside the view so they share its palette. */

@@ -6,6 +6,7 @@ export type PreviewTab =
   | "calendar"
   | "channels"
   | "assistant"
+  | "metrics"
   | "settings"
   | "legacy";
 export type DemandState = "queued" | "claimed" | "completed" | "blocked";
