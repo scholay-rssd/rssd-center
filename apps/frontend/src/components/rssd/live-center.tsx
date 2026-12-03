@@ -13,13 +13,14 @@ import { useRssdApi } from './api';
 import { type Mode, useShellMode } from './mode';
 import { WorksPanel, type DemandSource } from './works';
 import { SettingsPanel, type SettingsSection } from './settings';
+import { SiteMetricsPanel } from './site-metrics';
 import { GoalsDrawer, NewDemandDrawer } from './planning';
 import { AccountsDrawer, DestinationDrawer } from './channels-admin';
 
 type Row = Record<string, any>;
 type Overlay = { kind: 'demand'; source?: DemandSource } | { kind: 'goals'; workspaceId?: string } | { kind: 'destination'; destinationId?: string } | { kind: 'accounts'; focusId?: string } | null;
 const PAGE = 200;
-const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'settings'];
+const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'metrics', 'settings'];
 /** Where each earlier `?tab=` link leads now that its screen is part of the one interface. */
 const movedTabs: Record<string, { view: PreviewTab; section?: SettingsSection; overlay?: 'goals' }> = {
   overview: { view: 'overview' }, goals: { view: 'overview', overlay: 'goals' }, demands: { view: 'demands' }, works: { view: 'works' },
@@ -38,7 +39,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
   const [range, setRange] = useState(() => ({ from: new Date(Date.now() - 31 * 86400000).toISOString(), to: new Date(Date.now() + 62 * 86400000).toISOString() }));
   const [busy, setBusy] = useState(0), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [overlay, setOverlay] = useState<Overlay>(accountsAdded ? { kind: 'accounts' } : moved?.overlay === 'goals' ? { kind: 'goals', workspaceId: initialWorkspace } : null);
-  const seq = useRef({ base: 0, demands: 0, calendar: 0 }), ready = useRef(false), opened = useRef({ works: view === 'works', settings: view === 'settings' });
+  const seq = useRef({ base: 0, demands: 0, calendar: 0 }), ready = useRef(false), opened = useRef({ works: view === 'works', settings: view === 'settings', metrics: view === 'metrics' });
   // A retry of the same change reuses its request id, so the Center applies it once.
   const pending = useRef<{ fingerprint: string; requestId: string } | null>(null);
   const requestId = (fingerprint: string) => { if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, requestId: crypto.randomUUID() }; return pending.current.requestId; };
@@ -113,6 +114,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
       // Each is mounted on first visit, then kept so an open manuscript or form survives a look at another tab.
       works: shown => { if (shown) opened.current.works = true; return opened.current.works ? <WorksPanel api={api} registry={registry} initialWorkspace={initialWorkspace} onDeriveDemand={source => setOverlay({ kind: 'demand', source })} /> : null; },
       settings: shown => { if (shown) opened.current.settings = true; return opened.current.settings ? <SettingsPanel api={api} registry={registry} reloadRegistry={loadRegistry} initialSection={moved?.section} workspaceId={initialWorkspace} /> : null; },
+      metrics: shown => { if (shown) opened.current.metrics = true; return opened.current.metrics ? <SiteMetricsPanel api={api} /> : null; },
       search: setSearch, appliedSearch: applied, loadMore: more ? () => setLimit(n => n + PAGE) : undefined, calendarTruncated: Boolean(calendar.hasNext),
       calendarRange: (from, to) => setRange(old => { const next = { from: new Date(from + 'T00:00:00').toISOString(), to: new Date(to + 'T00:00:00').toISOString() }; return old.from === next.from && old.to === next.to ? old : next; }),
     }} />

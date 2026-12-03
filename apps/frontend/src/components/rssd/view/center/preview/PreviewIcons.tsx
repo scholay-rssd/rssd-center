@@ -81,7 +81,8 @@ export function NavigationIcon({ tab }: { tab: PreviewTab }) {
           legacy: "folder",
           works: "file",
           settings: "settings",
-        }[tab] as "grid" | "inbox" | "send" | "sparkle" | "folder" | "file" | "settings"
+          metrics: "chart",
+        }[tab] as "grid" | "inbox" | "send" | "sparkle" | "folder" | "file" | "settings" | "chart"
       }
       size={18}
     />

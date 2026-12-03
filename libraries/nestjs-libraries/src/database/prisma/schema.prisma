@@ -181,6 +181,39 @@ model RssdAudit {
   @@map("rssd_audit")
 }
 
+model RssdSiteMetricsDaily {
+  orgId String
+  source String
+  day DateTime @db.Date
+  siteId String
+  path String
+  segment String @default("")
+  metrics Json
+  runId String
+  fetchedAt DateTime @default(now()) @db.Timestamptz(3)
+  @@id([orgId, source, day, siteId, path, segment])
+  @@index([orgId, siteId, day], map: "rssd_site_metrics_site_day")
+  @@map("rssd_site_metrics_daily")
+}
+
+model RssdSiteMetricsRun {
+  orgId String
+  id String
+  source String
+  windowStart DateTime @db.Date
+  windowEnd DateTime @db.Date
+  state String
+  rows Int @default(0)
+  truncated Boolean @default(false)
+  quota Json @default("{}")
+  error String?
+  startedAt DateTime @default(now()) @db.Timestamptz(3)
+  finishedAt DateTime? @db.Timestamptz(3)
+  @@id([orgId, id])
+  @@index([orgId, source, startedAt], map: "rssd_site_metrics_runs_source")
+  @@map("rssd_site_metrics_runs")
+}
+
 model Organization {
   id                  String               @id @default(uuid())
   name                String

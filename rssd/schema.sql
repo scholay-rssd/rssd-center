@@ -219,3 +219,17 @@ CREATE TABLE IF NOT EXISTS rssd_mounts (
  hash TEXT NOT NULL,entry JSONB NOT NULL,content JSONB NOT NULL,"retiredAt" TIMESTAMPTZ(3),
  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",kind,id,revision)
 );
+-- Site metrics: daily aggregates archived from GA4 and Clarity (see site-metrics.cjs).
+CREATE TABLE IF NOT EXISTS rssd_site_metrics_daily (
+ "orgId" TEXT NOT NULL,source TEXT NOT NULL CHECK (source IN ('ga4','clarity','gsc')),day DATE NOT NULL,
+ "siteId" TEXT NOT NULL,path TEXT NOT NULL,segment TEXT NOT NULL DEFAULT '',metrics JSONB NOT NULL,"runId" TEXT NOT NULL,
+ "fetchedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",source,day,"siteId",path,segment)
+);
+CREATE INDEX IF NOT EXISTS rssd_site_metrics_site_day ON rssd_site_metrics_daily ("orgId","siteId",day);
+CREATE TABLE IF NOT EXISTS rssd_site_metrics_runs (
+ "orgId" TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,"windowStart" DATE NOT NULL,"windowEnd" DATE NOT NULL,
+ state TEXT NOT NULL CHECK (state IN ('running','succeeded','failed','partial')),rows INTEGER NOT NULL DEFAULT 0,
+ truncated BOOLEAN NOT NULL DEFAULT false,quota JSONB NOT NULL DEFAULT '{}',error TEXT,
+ "startedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"finishedAt" TIMESTAMPTZ(3),PRIMARY KEY ("orgId",id)
+);
+CREATE INDEX IF NOT EXISTS rssd_site_metrics_runs_source ON rssd_site_metrics_runs ("orgId",source,"startedAt");

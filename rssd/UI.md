@@ -26,6 +26,7 @@ navigation scrolling sideways. The tabs, drawn by the view in
 | 作品库 | Works, the language editor, images, per-platform text | `works.tsx`, `platform-content.tsx` |
 | 发布日历 | The only calendar; a drawer reschedules, retries or opens a publication | view |
 | 发布渠道 | Destinations and their state; add or edit one, connect social accounts | view, `channels-admin.tsx` |
+| 站点数据 | Daily GA4 and Clarity aggregates per site, top pages linked to published works, traffic channels, archive freshness | `site-metrics.tsx` (backend `rssd/site-metrics.cjs`) |
 | 设置 | Devices, workspaces and section rules, health, guestbook review, labels, account | `settings.tsx`, `configuration.tsx`, `health.tsx`, `guestbook.tsx`, `labels.tsx` |
 
 `live-center.tsx` supplies the data and actions through the signed-in owner's
@@ -61,7 +62,7 @@ class on `<body>` (`mode.ts`), toggled from the top bar.
 
 ## Links
 
-`?view=overview|demands|works|calendar|channels|settings` selects a tab.
+`?view=overview|demands|works|calendar|channels|metrics|settings` selects a tab.
 Earlier `?tab=` links keep working: `goals` opens the goals drawer on the
 overview; `demands`, `works` and `calendar` open their tabs; `publications`
 opens the calendar; `destinations` opens the channels; `workers`, `settings`,
