@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { tr } from "../../uiText";
 import type { LiveCenterActions } from "./live";
 import { monday, publicationLabels, type PreviewData, type PreviewPublication } from "./model";
@@ -5,6 +6,89 @@ import { Empty, shortDate } from "./parts";
 import { DestinationIcon } from "./PreviewIcons";
 
 export type CalendarView = "week" | "month" | "list";
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+/** Calendar text as plain words: Postiz bodies arrive as HTML, which a card shows as text, not markup. */
+export function plainTitle(title: string): string {
+  return title
+    .replace(/<(br|\/p|\/div|\/li)\b[^>]*>/gi, " ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, code: string) => {
+      if (code[0] !== "#") return ENTITIES[code.toLowerCase()] ?? match;
+      const n = code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : Number(code.slice(1));
+      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : match;
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * One calendar entry: the main button opens the publication, and a separate
+ * toggle shows or clamps its full text. The toggle appears only when the
+ * text is longer than the clamp allows.
+ */
+function Entry({
+  id,
+  className,
+  title,
+  expanded,
+  onToggle,
+  onOpen,
+  children,
+}: {
+  id: string;
+  className: string;
+  title: string;
+  expanded: boolean;
+  onToggle: () => void;
+  onOpen: () => void;
+  children: (title: ReactNode) => ReactNode;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    // Collapsed: is the clamp cutting text off? Expanded: is it taller than two lines?
+    const measure = () => {
+      if (!expanded) return setClipped(node.scrollHeight > node.clientHeight + 1);
+      const line = parseFloat(getComputedStyle(node).lineHeight);
+      setClipped(!(line > 0) || node.clientHeight > line * 2 + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [expanded, title]);
+  const textId = "cp-entry-text-" + id;
+  return (
+    <div className={className} data-expanded={expanded || undefined}>
+      <button type="button" className="cp-entry-open" onClick={onOpen}>
+        {children(
+          <strong id={textId} ref={ref} className="cp-entry-title" title={expanded ? undefined : title}>
+            {title}
+          </strong>
+        )}
+      </button>
+      {clipped && (
+        <button
+          type="button"
+          className="cp-entry-toggle"
+          aria-expanded={expanded}
+          aria-controls={textId}
+          aria-label={tr(expanded ? "收起全文" : "展开全文")}
+          title={tr(expanded ? "收起全文" : "展开全文")}
+          onClick={onToggle}
+        >
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+            <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
+    </div>
+  );
+}
 export default function CalendarTab({
   live,
   data,
@@ -36,6 +120,23 @@ export default function CalendarTab({
   // An entry names its destination; the icon belongs to that destination's platform.
   const platformOf = (destination: string) =>
     data.destinations.find((d) => d.name === destination)?.platform || destination;
+  // Entries start clamped; "expand all" flips the default and a card's own toggle overrides it.
+  const [expandAll, setExpandAll] = useState(false);
+  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const isExpanded = (id: string) => overrides[id] ?? expandAll;
+  const toggle = (id: string) => setOverrides((o) => ({ ...o, [id]: !isExpanded(id) }));
+  // A day cell shows its first few entries so a whole week fits on screen; the rest open on request.
+  const [openDays, setOpenDays] = useState<Record<string, boolean>>({});
+  const dayLimit = calendarView === "month" ? 2 : 4;
+  const isDayOpen = (day: string) => openDays[day] ?? expandAll;
+  const setAll = (value: boolean) => {
+    setExpandAll(value);
+    setOverrides({});
+    setOpenDays({});
+  };
+  const anyExpanded =
+    calendarItems.some((p) => isExpanded(p.id)) ||
+    days.some((day) => openDays[day]);
   return (
     <>
       <div className="cp-section-heading">
@@ -85,6 +186,15 @@ export default function CalendarTab({
             {tr(live ? "本周" : "演示周")}
           </button>
         </div>
+        <div className="cp-calendar-tools">
+        <button
+          type="button"
+          className="cp-expand-all"
+          disabled={!calendarItems.length}
+          onClick={() => setAll(!anyExpanded)}
+        >
+          {tr(anyExpanded ? "全部收起" : "全部展开")}
+        </button>
         <div className="cp-view-switch" aria-label={tr("日历视图")}>
           {[
             ["week", "周"],
@@ -103,33 +213,43 @@ export default function CalendarTab({
             </button>
           ))}
         </div>
+        </div>
       </div>
       {calendarView === "list" ? (
         <div className="cp-calendar-list">
           {calendarItems.map((p) => (
-            <button
+            <Entry
               key={p.id}
-              onClick={() => setSelectedPublication(p.id)}
+              id={p.id}
+              className="cp-calendar-row"
+              title={plainTitle(p.title)}
+              expanded={isExpanded(p.id)}
+              onToggle={() => toggle(p.id)}
+              onOpen={() => setSelectedPublication(p.id)}
             >
-              <time>
-                {shortDate(p.date)}
-                <b>{p.time}</b>
-              </time>
-              <span>
-                <strong>{p.title}</strong>
-                <small className="cp-destination-label">
-                  <DestinationIcon
-                    name={platformOf(p.destination)}
-                    workspaceId={p.workspaceId}
-                    size={20}
-                  />
-                  {p.destination} · {p.locale}
-                </small>
-              </span>
-              <span className={"cp-state cp-" + p.state}>
-                {tr(publicationLabels[p.state])}
-              </span>
-            </button>
+              {(title) => (
+                <>
+                  <time>
+                    {shortDate(p.date)}
+                    <b>{p.time}</b>
+                  </time>
+                  <span>
+                    {title}
+                    <small className="cp-destination-label">
+                      <DestinationIcon
+                        name={platformOf(p.destination)}
+                        workspaceId={p.workspaceId}
+                        size={20}
+                      />
+                      {p.destination} · {p.locale}
+                    </small>
+                  </span>
+                  <span className={"cp-state cp-" + p.state}>
+                    {tr(publicationLabels[p.state])}
+                  </span>
+                </>
+              )}
+            </Entry>
           ))}
           {!calendarItems.length && (
             <Empty
@@ -155,7 +275,12 @@ export default function CalendarTab({
               ))}
             </div>
             <div className="cp-calendar-grid">
-              {days.map((day) => (
+              {days.map((day) => {
+                const dayItems = calendarItems.filter((p) => p.date === day);
+                const open = isDayOpen(day);
+                // Hiding a single entry behind a button of the same height saves nothing.
+                const hidden = dayItems.length > dayLimit + 1 ? dayItems.length - dayLimit : 0;
+                return (
                 <section
                   key={day}
                   className={
@@ -168,36 +293,52 @@ export default function CalendarTab({
                   <header>
                     <time dateTime={day}>{Number(day.slice(8))}</time>
                     <span>
-                      {calendarItems.filter((p) => p.date === day)
-                        .length || ""}
+                      {dayItems.length || ""}
                     </span>
                   </header>
-                  {calendarItems
-                    .filter((p) => p.date === day)
-                    .map((p) => (
-                      <button
-                        className={"cp-event cp-event-" + p.state}
+                  {(open || !hidden ? dayItems : dayItems.slice(0, dayLimit)).map((p) => (
+                      <Entry
                         key={p.id}
-                        onClick={() => setSelectedPublication(p.id)}
+                        id={p.id}
+                        className={"cp-event cp-event-" + p.state}
+                        title={plainTitle(p.title)}
+                        expanded={isExpanded(p.id)}
+                        onToggle={() => toggle(p.id)}
+                        onOpen={() => setSelectedPublication(p.id)}
                       >
-                        <span>
-                          <time>{p.time}</time>
-                          <small>{tr(publicationLabels[p.state])}</small>
-                        </span>
-                        <strong>{p.title}</strong>
-                        <small className="cp-destination-label">
-                          <DestinationIcon
-                            name={platformOf(p.destination)}
-                            workspaceId={p.workspaceId}
-                            size={20}
-                          />
-                          {p.destination}
-                        </small>
-                        <em>{p.locale}</em>
-                      </button>
+                        {(title) => (
+                          <>
+                            <span>
+                              <time>{p.time}</time>
+                              <small>{tr(publicationLabels[p.state])}</small>
+                            </span>
+                            {title}
+                            <small className="cp-destination-label">
+                              <DestinationIcon
+                                name={platformOf(p.destination)}
+                                workspaceId={p.workspaceId}
+                                size={16}
+                              />
+                              <span>{p.destination}</span>
+                            </small>
+                            <em>{p.locale}</em>
+                          </>
+                        )}
+                      </Entry>
                     ))}
+                  {hidden > 0 && (
+                    <button
+                      type="button"
+                      className="cp-day-more"
+                      aria-expanded={open}
+                      onClick={() => setOpenDays((o) => ({ ...o, [day]: !open }))}
+                    >
+                      {open ? tr("收起") : tr("还有 {{count}} 条", { count: hidden })}
+                    </button>
+                  )}
                 </section>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
