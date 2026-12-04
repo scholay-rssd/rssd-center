@@ -56,3 +56,33 @@ test('expand all and collapse all reset each card to the shared state',()=>{
  expect(document.querySelectorAll('.cp-event[data-expanded]')).toHaveLength(0);
  expect(screen.getByRole('button',{name:'全部展开'})).toBeTruthy();
 });
+
+test('a busy day shows its first entries and opens the rest on request',()=>{
+ const busy:PreviewPublication[]=Array.from({length:7},(_,i)=>({id:'d'+i,workId:'d'+i,workspaceId:'help',title:'短标题 '+i,destination:'metho',locale:'zh-CN',date:week,time:'0'+i+':00',state:'scheduled'}));
+ const render2=(calendarView:CalendarView)=>render(<CalendarTab data={createPreviewData()} calendarItems={busy} days={days} date={week} setDate={()=>{}} calendarView={calendarView}
+  setCalendarView={()=>{}} destination="all" setDestination={()=>{}} moveCalendar={()=>{}} setSelectedPublication={()=>{}}/>);
+ render2('week');
+ expect(document.querySelectorAll('.cp-event')).toHaveLength(4);
+ const more=screen.getByRole('button',{name:'还有 3 条'});
+ expect(more.getAttribute('aria-expanded')).toBe('false');
+ fireEvent.click(more);
+ expect(document.querySelectorAll('.cp-event')).toHaveLength(7);
+ fireEvent.click(screen.getByRole('button',{name:'收起'}));
+ expect(document.querySelectorAll('.cp-event')).toHaveLength(4);
+ fireEvent.click(screen.getByRole('button',{name:'全部展开'}));
+ expect(document.querySelectorAll('.cp-event')).toHaveLength(7);
+ fireEvent.click(screen.getByRole('button',{name:'全部收起'}));
+ expect(document.querySelectorAll('.cp-event')).toHaveLength(4);
+ cleanup();
+ render2('month');
+ expect(document.querySelectorAll('.cp-event')).toHaveLength(2);
+ expect(screen.getByRole('button',{name:'还有 5 条'})).toBeTruthy();
+ cleanup();
+ render(<CalendarTab data={createPreviewData()} calendarItems={busy.slice(0,5)} days={days} date={week} setDate={()=>{}} calendarView="week"
+  setCalendarView={()=>{}} destination="all" setDestination={()=>{}} moveCalendar={()=>{}} setSelectedPublication={()=>{}}/>);
+ expect(document.querySelectorAll('.cp-event')).toHaveLength(5);// one extra entry is shown, not hidden
+ expect(document.querySelector('.cp-day-more')).toBeNull();
+ cleanup();
+ render2('list');
+ expect(document.querySelectorAll('.cp-calendar-row')).toHaveLength(7);
+});

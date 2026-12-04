@@ -125,11 +125,18 @@ export default function CalendarTab({
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const isExpanded = (id: string) => overrides[id] ?? expandAll;
   const toggle = (id: string) => setOverrides((o) => ({ ...o, [id]: !isExpanded(id) }));
+  // A day cell shows its first few entries so a whole week fits on screen; the rest open on request.
+  const [openDays, setOpenDays] = useState<Record<string, boolean>>({});
+  const dayLimit = calendarView === "month" ? 2 : 4;
+  const isDayOpen = (day: string) => openDays[day] ?? expandAll;
   const setAll = (value: boolean) => {
     setExpandAll(value);
     setOverrides({});
+    setOpenDays({});
   };
-  const anyExpanded = calendarItems.some((p) => isExpanded(p.id));
+  const anyExpanded =
+    calendarItems.some((p) => isExpanded(p.id)) ||
+    days.some((day) => openDays[day]);
   return (
     <>
       <div className="cp-section-heading">
@@ -268,7 +275,12 @@ export default function CalendarTab({
               ))}
             </div>
             <div className="cp-calendar-grid">
-              {days.map((day) => (
+              {days.map((day) => {
+                const dayItems = calendarItems.filter((p) => p.date === day);
+                const open = isDayOpen(day);
+                // Hiding a single entry behind a button of the same height saves nothing.
+                const hidden = dayItems.length > dayLimit + 1 ? dayItems.length - dayLimit : 0;
+                return (
                 <section
                   key={day}
                   className={
@@ -281,13 +293,10 @@ export default function CalendarTab({
                   <header>
                     <time dateTime={day}>{Number(day.slice(8))}</time>
                     <span>
-                      {calendarItems.filter((p) => p.date === day)
-                        .length || ""}
+                      {dayItems.length || ""}
                     </span>
                   </header>
-                  {calendarItems
-                    .filter((p) => p.date === day)
-                    .map((p) => (
+                  {(open || !hidden ? dayItems : dayItems.slice(0, dayLimit)).map((p) => (
                       <Entry
                         key={p.id}
                         id={p.id}
@@ -317,8 +326,19 @@ export default function CalendarTab({
                         )}
                       </Entry>
                     ))}
+                  {hidden > 0 && (
+                    <button
+                      type="button"
+                      className="cp-day-more"
+                      aria-expanded={open}
+                      onClick={() => setOpenDays((o) => ({ ...o, [day]: !open }))}
+                    >
+                      {open ? tr("收起") : tr("还有 {{count}} 条", { count: hidden })}
+                    </button>
+                  )}
                 </section>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

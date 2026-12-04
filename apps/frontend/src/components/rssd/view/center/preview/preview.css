@@ -907,6 +907,18 @@
 .cp-entry-toggle[aria-expanded="true"] svg {
   transform: rotate(180deg);
 }
+.center-preview .cp-day-more {
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  justify-content: flex-start;
+  font-size: 11px;
+  color: var(--muted);
+}
+.center-preview .cp-day-more:hover:not(:disabled) {
+  color: var(--ink);
+}
 .center-preview .cp-event .cp-entry-toggle {
   position: absolute;
   right: 3px;
