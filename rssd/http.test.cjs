@@ -168,3 +168,26 @@ test('migration proof HTTP route enforces device scope and never caches evidence
  const base=await app.getUrl(),ok=await fetch(base+'/rssd/v1/migration-proof/enter/enter');assert.equal(ok.status,200);assert.match(ok.headers.get('cache-control'),/no-store/);const proof=await ok.json();assert.equal(proof.runId,'run');assert.doesNotMatch(JSON.stringify(proof),/private/);
  const denied=await fetch(base+'/rssd/v1/migration-proof/enter/other');assert.equal(denied.status,403);const missing=await fetch(base+'/rssd/v1/migration-proof/other/enter');assert.equal(missing.status,404);
 });
+
+test('operations message routes: next is 204 when empty, routes reach the right methods, nothing is cached',async t=>{
+ const seen=[];let taken=null;
+ const ops={send:async(ctx,body)=>{seen.push(['send',body]);return {id:'ops-1',state:'queued'};},list:async(ctx,query)=>{seen.push(['list',query]);return [];},
+  get:async(ctx,id)=>{seen.push(['get',id]);return {id};},cancel:async(ctx,id)=>{seen.push(['cancel',id]);return {id,state:'cancelled'};},
+  next:async()=>{seen.push(['next']);return taken;},result:async(ctx,id,body)=>{seen.push(['result',id,body]);return {id,state:body.state};},
+  webhook:async(ctx,id)=>({workerId:id,url:null,enabled:false,hasKey:false}),setWebhook:async(ctx,id,body)=>{seen.push(['setWebhook',id,body]);return {workerId:id,url:body.url,enabled:true,hasKey:true};}};
+ const module=await Test.createTestingModule({imports:[ThrottlerModule.forRoot([{ttl:60000,limit:100}])],controllers:[RssdController],providers:[{provide:RssdService,useValue:{ops}}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);await app.listen(0,'127.0.0.1');t.after(()=>app.close());
+ const origin=(await app.getUrl())+'/rssd/v1',call=(path,method='GET',body)=>fetch(origin+path,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+ const empty=await call('/ops/messages/next','POST',{});assert.equal(empty.status,204);assert.equal(empty.headers.get('cache-control'),'no-store');
+ taken={message:{id:'ops-1'},ackToken:'rssd_ops_ack_fixture'};
+ const next=await call('/ops/messages/next','POST',{});assert.equal(next.status,200);assert.deepEqual(await next.json(),taken);
+ assert.equal((await call('/ops/messages','POST',{requestId:'r1',targetWorkerId:'grok',action:'status_report'})).status,201);
+ assert.equal((await call('/ops/messages?state=queued')).headers.get('cache-control'),'no-store');
+ assert.equal((await (await call('/ops/messages/ops-1')).json()).id,'ops-1');
+ assert.equal((await (await call('/ops/messages/ops-1/cancel','POST',{})).json()).state,'cancelled');
+ assert.equal((await (await call('/ops/messages/ops-1/result','POST',{ackToken:'t',state:'done',result:{}})).json()).state,'done');
+ const hook=await call('/workers/grok/ops-webhook','PUT',{url:'https://h.example/x',key:'k'.repeat(20)});
+ assert.equal(hook.headers.get('cache-control'),'no-store');assert.equal((await hook.json()).hasKey,true);
+ assert.deepEqual(seen.map(s=>s[0]),['next','next','send','list','get','cancel','result','setWebhook']);
+ assert.deepEqual({...seen.find(s=>s[0]==='list')[1]},{state:'queued'});
+});
