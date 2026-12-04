@@ -736,6 +736,16 @@
   margin-left: 7px;
   font-size: 11px;
 }
+.cp-calendar-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.center-preview .cp-expand-all {
+  font-size: 12px;
+  padding: 8px 12px;
+  color: var(--muted);
+}
 .cp-view-switch {
   display: flex;
   gap: 2px;
@@ -824,8 +834,87 @@
   background: var(--cp-soft);
   margin-bottom: 9px;
   overflow-wrap: anywhere;
+  position: relative;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
 }
-.cp-event > span {
+.center-preview .cp-event:hover {
+  background: var(--cp-soft);
+  border-color: var(--cp-accent);
+}
+/* The card's own button opens the publication; the card keeps the look. */
+.center-preview .cp-entry-open,
+.center-preview .cp-entry-open:hover:not(:disabled) {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  color: inherit;
+}
+/* Collapsed: time and state, one line of title, the destination. */
+.cp-event:not([data-expanded]) .cp-entry-title,
+.cp-calendar-row:not([data-expanded]) .cp-entry-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  overflow: hidden;
+}
+.center-preview .cp-event:not([data-expanded]) {
+  padding: 7px 8px;
+  margin-bottom: 6px;
+}
+.cp-event:not([data-expanded]) > .cp-entry-open > span {
+  margin-bottom: 3px;
+}
+.cp-event:not([data-expanded]) .cp-entry-title {
+  line-height: 1.5;
+  margin-bottom: 4px;
+}
+.cp-event:not([data-expanded]) em {
+  display: none;
+}
+.center-preview .cp-event .cp-destination-label {
+  gap: 5px;
+  padding-right: 20px;
+}
+.cp-event:not([data-expanded]) .cp-destination-label > span:last-child {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.center-preview .cp-entry-toggle {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+  flex: none;
+}
+.center-preview .cp-entry-toggle:hover:not(:disabled) {
+  background: var(--cp-surface);
+  color: var(--ink);
+}
+.cp-entry-toggle svg {
+  transition: transform 0.15s;
+}
+.cp-entry-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.center-preview .cp-event .cp-entry-toggle {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 20px;
+  height: 20px;
+}
+.cp-event > .cp-entry-open > span {
   display: flex;
   justify-content: space-between;
   gap: 4px;
@@ -863,7 +952,7 @@
 .center-preview .cp-event-blocked {
   border-left-color: var(--cp-warning);
 }
-.cp-event-blocked > span > small {
+.cp-event-blocked > .cp-entry-open > span > small {
   color: var(--cp-warning);
 }
 .center-preview .cp-event-published {
@@ -905,19 +994,25 @@
   margin-left: auto;
   font-size: 10px;
 }
-.cp-calendar-list > button {
+.cp-calendar-row {
   display: flex;
-  width: 100%;
-  border: 0;
+  align-items: center;
+  gap: 10px;
   border-bottom: 1px solid var(--cp-line);
-  border-radius: 0;
+}
+.center-preview .cp-calendar-row > .cp-entry-open,
+.center-preview .cp-calendar-row > .cp-entry-open:hover:not(:disabled) {
+  display: flex;
+  flex: 1;
+  min-width: 0;
   justify-content: flex-start;
-  text-align: left;
   padding: 20px 0;
   gap: 25px;
 }
-.cp-calendar-list > button > span:nth-child(2) {
+.cp-calendar-row > .cp-entry-open > span:nth-child(2) {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .cp-calendar-list time {
   font-size: 11px;
@@ -929,6 +1024,7 @@
   margin-top: 5px;
 }
 .cp-calendar-list strong {
+  display: block;
   font-size: 13px;
   font-weight: 500;
 }
@@ -1411,7 +1507,7 @@
     margin-left: 0;
     width: 100%;
   }
-  .cp-calendar-list > button {
+  .center-preview .cp-calendar-row > .cp-entry-open {
     gap: 14px;
   }
   .cp-detail-body {
