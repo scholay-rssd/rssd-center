@@ -23,6 +23,7 @@ const { RssdExistingSitePublish } = require('../../../../rssd/existing-site-publ
 const { WritingDefaults } = require('../../../../rssd/writing-defaults.cjs');
 const { RssdAnnotations } = require('../../../../rssd/annotations.cjs');
 const { RssdMounts } = require('../../../../rssd/mounts.cjs');
+const { RssdOpsMessages } = require('../../../../rssd/ops-messages.cjs');
 
 @Injectable()
 export class RssdService implements OnModuleInit, OnModuleDestroy {
@@ -42,6 +43,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly existingSitePublish: any;
   readonly annotations: any;
   readonly mounts: any;
+  readonly ops: any;
+  private opsTimer?: ReturnType<typeof setInterval>;
   private timer?: ReturnType<typeof setInterval>;
   constructor(prisma: PrismaService, posts: PostsService, temporal: TemporalService) {
     this.store = new RssdStore(prisma,{writingDefaults:new WritingDefaults()});
@@ -49,7 +52,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.mounts = this.store.mounts = new RssdMounts(this.store);
     this.coordination = new RssdCoordination(this.store);
     this.existingSitePublish = new RssdExistingSitePublish(this.store);
-    this.mcp = new RssdMcp(this.store, this.coordination, this.existingSitePublish);
+    this.ops = new RssdOpsMessages(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
+    this.mcp = new RssdMcp(this.store, this.coordination, this.existingSitePublish, this.ops);
     this.authorization = new DeviceAuthorization(this.store, {verifyOwner: async (orgId: string, userId: string) =>
       (await prisma.$queryRawUnsafe('SELECT id FROM "UserOrganization" WHERE "organizationId"=$1 AND "userId"=$2 AND disabled=false AND role IN (\'ADMIN\',\'SUPERADMIN\')',orgId,userId) as any[]).length>0});
     this.community = new RssdCommunity(this.store);
@@ -87,10 +91,14 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     if (process.env.RSSD_GOAL_MAINTENANCE_ENABLED === '1') this.coordinationTimer = setInterval(() => {
       this.coordination.tick().catch(() => console.error('RSSD goal maintenance unavailable'));
     }, 60000);
+    // Operations-message pushes, retries, expiry and the stale flag run with the publication dispatcher.
+    if (process.env.RSSD_DISPATCH_ENABLED === '1') this.opsTimer = setInterval(() => {
+      this.ops.tick().catch(() => console.error('RSSD operations messages could not access their queue'));
+    }, 60000);
     if (process.env.RSSD_DISPATCH_ENABLED === '1') this.timer = setInterval(() => {
       this.publisher.tick().catch(() => console.error('RSSD publisher could not access its queue'));
       this.editorial.actions.tick().catch(() => console.error('RSSD website actions could not access their queue'));
     }, 3000);
   }
-  async onModuleDestroy() { if (this.coordinationTimer) clearInterval(this.coordinationTimer); if (this.timer) clearInterval(this.timer); this.labels.close(); await this.community.close(); }
+  async onModuleDestroy() { if (this.opsTimer) clearInterval(this.opsTimer); if (this.coordinationTimer) clearInterval(this.coordinationTimer); if (this.timer) clearInterval(this.timer); this.labels.close(); await this.community.close(); }
 }

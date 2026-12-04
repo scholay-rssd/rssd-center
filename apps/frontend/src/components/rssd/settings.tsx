@@ -12,6 +12,7 @@ import { GuestbookModeration } from './guestbook';
 import { CenterLabels } from './labels';
 import { PersonaLibrary } from './persona-voice';
 import { StoreOnlyTransferPanel } from './store-only-transfer-panel';
+import { OpsPermissions, opsSummary } from './ops-permissions';
 import { DeviceScope, ScopePicker, emptyScope, scopeBody, scopeOf, scopeReady, scopeSummary } from './device-scope';
 import './center-admin.css';
 
@@ -25,7 +26,7 @@ const when = (value?: string) => value ? new Date(value).toLocaleString('zh-CN',
 const activeSchedules = (worker: Row) => (worker.grants || []).filter((grant: Row) => grant.operation === 'publicationScheduling' && !grant.revokedAt);
 function permissionSummary(worker: Row, registry: Row[]) {
   const destinations = new Set(activeSchedules(worker).flatMap((grant: Row) => grant.destinationIds));
-  return scopeSummary(worker, registry) + (destinations.size ? ` · 排期 ${destinations.size} 个目的地` : '');
+  return scopeSummary(worker, registry) + (destinations.size ? ` · 排期 ${destinations.size} 个目的地` : '') + opsSummary(worker);
 }
 
 function Devices({ api, registry }: { api: RssdApi; registry: Row[] }) {
@@ -72,13 +73,13 @@ function Devices({ api, registry }: { api: RssdApi; registry: Row[] }) {
         </form>}
       </div>
     </Drawer>}
-    {editing && <DevicePermissions api={api} registry={registry} worker={editing} onClose={() => setEditing(null)} onSaved={async text => { await load(); setNotice(text); }} />}
+    {editing && <DevicePermissions api={api} registry={registry} worker={editing} workers={rows || []} onClose={() => setEditing(null)} onSaved={async text => { await load(); setNotice(text); }} />}
     {rows && <StoreOnlyTransferPanel api={api} registry={registry} workers={rows.map(row => ({ ...row, workspaceIds: row.effectiveWorkspaceIds || row.workspaceIds }))} />}
   </section>;
 }
 
-/** One drawer for everything a device may do: name, workspace scope and publication scheduling. */
-function DevicePermissions({ api, registry, worker, onClose, onSaved }: { api: RssdApi; registry: Row[]; worker: Row; onClose: () => void; onSaved: (notice: string) => Promise<void> }) {
+/** One drawer for everything a device may do: name, workspace scope, publication scheduling and operations messages. */
+function DevicePermissions({ api, registry, worker, workers, onClose, onSaved }: { api: RssdApi; registry: Row[]; worker: Row; workers: Row[]; onClose: () => void; onSaved: (notice: string) => Promise<void> }) {
   const [name, setName] = useState(worker.name), [scope, setScope] = useState<DeviceScope>(scopeOf(worker));
   const [destinations, setDestinations] = useState<Row[]>([]), [claims, setClaims] = useState<Row[]>([]), [confirming, setConfirming] = useState(false);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [granting, setGranting] = useState(false);
@@ -121,6 +122,7 @@ function DevicePermissions({ api, registry, worker, onClose, onSaved }: { api: R
       {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
       <footer><button className="cp-primary" disabled={busy || !scopeReady(scope) || !name.trim()}>{confirming ? '确认收窄并保存' : '保存'}</button></footer>
     </form>
+    {!granting && <OpsPermissions api={api} worker={worker} workers={workers} onSaved={async notice => { await onSaved(notice); onClose(); }} />}
     {granting && <GrantSchedule api={api} registry={registry} worker={worker} workspaces={before} destinations={destinations} onClose={() => setGranting(false)} onSaved={async () => { await onSaved('已授予最小排期范围。'); onClose(); }} />}
   </Drawer>;
 }

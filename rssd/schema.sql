@@ -237,3 +237,19 @@ CREATE TABLE IF NOT EXISTS rssd_site_metrics_runs (
  "startedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"finishedAt" TIMESTAMPTZ(3),PRIMARY KEY ("orgId",id)
 );
 CREATE INDEX IF NOT EXISTS rssd_site_metrics_runs_source ON rssd_site_metrics_runs ("orgId",source,"startedAt");
+-- Operations messages: allowlisted maintenance actions relayed to one device (see ops-messages.cjs, OPS-MESSAGES.md).
+CREATE TABLE IF NOT EXISTS rssd_ops_messages (
+ "orgId" TEXT NOT NULL,id TEXT NOT NULL,"requestId" TEXT NOT NULL,"requestHash" TEXT NOT NULL,
+ "targetWorkerId" TEXT NOT NULL,"senderActor" TEXT NOT NULL,action TEXT NOT NULL,params JSONB NOT NULL,
+ state TEXT NOT NULL CHECK (state IN ('queued','delivered','acknowledged','done','failed','refused','expired','cancelled')),
+ deliveries JSONB NOT NULL DEFAULT '[]',"nextDeliveryAt" TIMESTAMPTZ(3),"ackTokenHash" TEXT,"acknowledgedAt" TIMESTAMPTZ(3),
+ result JSONB,"resultHash" TEXT,"resultAt" TIMESTAMPTZ(3),stale BOOLEAN NOT NULL DEFAULT false,"expiresAt" TIMESTAMPTZ(3) NOT NULL,
+ "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("orgId",id),UNIQUE ("orgId","requestId")
+);
+CREATE INDEX IF NOT EXISTS rssd_ops_messages_target ON rssd_ops_messages ("orgId","targetWorkerId",state,"createdAt");
+CREATE INDEX IF NOT EXISTS rssd_ops_messages_due ON rssd_ops_messages ("nextDeliveryAt") WHERE "nextDeliveryAt" IS NOT NULL;
+CREATE TABLE IF NOT EXISTS rssd_ops_webhooks (
+ "orgId" TEXT NOT NULL,"workerId" TEXT NOT NULL,url TEXT NOT NULL,"sealedKey" TEXT NOT NULL,enabled BOOLEAN NOT NULL DEFAULT true,
+ "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId","workerId")
+);

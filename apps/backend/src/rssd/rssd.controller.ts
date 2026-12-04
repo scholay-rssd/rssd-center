@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, UseFilters, UseGuards, Header, Catch, ExceptionFilter, ArgumentsHost } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, Res, UseFilters, UseGuards, Header, Catch, ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
 import { Throttle } from '@nestjs/throttler';
 import { RssdService } from './rssd.service';
@@ -80,6 +80,14 @@ export class RssdController {
   @Post('/workers/:id/revoke') revokeWorker(@Req() req: any, @Param('id') id: string) { return this.rssd.store.revokeWorker(req.rssd, id); }
   @Post('/workers/:id/grants') grantWorker(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.coordination.grantCapability(req.rssd, {...body, workerId: id}); }
   @Post('/workers/:id/grants/:grantId/revoke') revokeGrant(@Req() req: any, @Param('grantId') grantId: string, @Body() body: any) { return this.rssd.coordination.revokeCapability(req.rssd, {...body, id: grantId}); }
+  @Get('/workers/:id/ops-webhook') @Header('Cache-Control', 'no-store') opsWebhook(@Req() req: any, @Param('id') id: string) { return this.rssd.ops.webhook(req.rssd, id); }
+  @Put('/workers/:id/ops-webhook') @Header('Cache-Control', 'no-store') setOpsWebhook(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.ops.setWebhook(req.rssd, id, body); }
+  @Get('/ops/messages') @Header('Cache-Control', 'no-store') opsMessages(@Req() req: any, @Query() query: any) { return this.rssd.ops.list(req.rssd, query); }
+  @Post('/ops/messages') async sendOpsMessage(@Req() req: any, @Body() body: any, @Res() res: any) { res.status(201).json(await this.rssd.ops.send(req.rssd, body)); }
+  @Post('/ops/messages/next') @Header('Cache-Control', 'no-store') async nextOpsMessage(@Req() req: any, @Res() res: any) { const taken = await this.rssd.ops.next(req.rssd); if (!taken) { res.status(204).end(); return; } res.status(200).json(taken); }
+  @Get('/ops/messages/:id') @Header('Cache-Control', 'no-store') opsMessage(@Req() req: any, @Param('id') id: string) { return this.rssd.ops.get(req.rssd, id); }
+  @Post('/ops/messages/:id/cancel') cancelOpsMessage(@Req() req: any, @Param('id') id: string) { return this.rssd.ops.cancel(req.rssd, id); }
+  @Post('/ops/messages/:id/result') reportOpsMessage(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.ops.result(req.rssd, id, body); }
   @Post('/heartbeat') heartbeat(@Req() req: any, @Body() body: any) { return this.rssd.store.heartbeat(req.rssd, body); }
   @Get('/demands') demands(@Req() req: any, @Query() query: any) { return this.rssd.store.demands(req.rssd, query); }
   @Post('/demands') createDemand(@Req() req: any, @Body() body: any) { return this.rssd.store.createDemand(req.rssd, body); }

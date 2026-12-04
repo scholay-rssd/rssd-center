@@ -2,6 +2,7 @@
 const {randomUUID}=require('node:crypto');
 const p=require('./protocol.cjs');
 const {scope,admin}=require('./store.cjs');
+const {opsMessagesContract}=require('./ops-messages.cjs');
 const {existingEnglishSitePublishContract,supportsExistingEnglishSitePublish,supportsExistingEnglishSitePublishHeadCompare,EXISTING_ENGLISH_SITE_PUBLISH_VERSION,EXISTING_ENGLISH_SITE_PUBLISH_GUARANTEES}=require('./existing-site-publish.cjs');
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args);
 const x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
@@ -189,6 +190,7 @@ class RssdCoordination {
  async grantCapability(ctx,input){
   admin(ctx);p.id(input.workerId,'workerId');
   const operation=p.text(input.operation,'operation',80);
+  if(operation==='opsDispatch'||operation==='opsReceive')return this.grantOps(ctx,input,operation);
   if(operation!=='publicationScheduling')p.fail('Unsupported capability');
   const workspaceIds=[...new Set(p.array(input.workspaceIds,'workspaceIds').map(id=>p.id(id)))].sort();
   const destinationIds=[...new Set(p.array(input.destinationIds,'destinationIds').map(id=>p.id(id)))].sort();
@@ -213,6 +215,33 @@ class RssdCoordination {
      VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7) RETURNING id,"workerId",operation,"workspaceIds","destinationIds","grantedBy","revokedAt","createdAt"`,
      ctx.orgId,randomUUID(),input.workerId,operation,json(workspaceIds),json(destinationIds),ctx.userId||'owner');
    await audit(db,ctx,'worker.grant',{id:result.id,workerId:input.workerId,operation,workspaceIds,destinationIds});return result;
+  });
+ }
+ /**
+  * Operations-message capabilities (OPS-MESSAGES.md). opsReceive lets a device take messages addressed to it;
+  * opsDispatch lets a device send them to the devices listed as `worker:<id>` in destinationIds. Neither has a
+  * workspace scope: the actions are fixed maintenance steps, not content.
+  */
+ async grantOps(ctx,input,operation){
+  if((input.workspaceIds??[]).length)p.fail('Operations capabilities have no workspace scope');
+  const destinationIds=[...new Set(p.array(input.destinationIds??[],'destinationIds').map(id=>p.id(id)))].sort();
+  if(operation==='opsReceive'&&destinationIds.length)p.fail('opsReceive takes no destinations');
+  if(operation==='opsDispatch'&&(!destinationIds.length||destinationIds.some(id=>!id.startsWith('worker:'))))p.fail('opsDispatch needs target devices as worker:<id>');
+  return this.once(ctx,input.requestId,{action:'worker.grant',workerId:input.workerId,operation,workspaceIds:[],destinationIds},async db=>{
+   const worker=await one(db,'SELECT * FROM rssd_workers WHERE "orgId"=$1 AND id=$2',ctx.orgId,input.workerId);
+   if(!worker||worker.revokedAt)p.fail('Device not found',404,'not_found');
+   for(const target of destinationIds){
+    const id=target.slice('worker:'.length);
+    if(id===input.workerId)p.fail('A device cannot send operations messages to itself');
+    if(!await one(db,'SELECT id FROM rssd_workers WHERE "orgId"=$1 AND id=$2 AND "revokedAt" IS NULL',ctx.orgId,id))p.fail('Target device not found',404,'not_found');
+   }
+   const existing=await one(db,`SELECT * FROM rssd_worker_grants WHERE "orgId"=$1 AND "workerId"=$2 AND operation=$3 AND "revokedAt" IS NULL
+     AND "destinationIds"=$4::jsonb`,ctx.orgId,input.workerId,operation,json(destinationIds));
+   if(existing)return existing;
+   const result=await one(db,`INSERT INTO rssd_worker_grants ("orgId",id,"workerId",operation,"workspaceIds","destinationIds","grantedBy")
+     VALUES ($1,$2,$3,$4,'[]'::jsonb,$5::jsonb,$6) RETURNING id,"workerId",operation,"workspaceIds","destinationIds","grantedBy","revokedAt","createdAt"`,
+     ctx.orgId,randomUUID(),input.workerId,operation,json(destinationIds),ctx.userId||'owner');
+   await audit(db,ctx,'worker.grant',{id:result.id,workerId:input.workerId,operation,workspaceIds:[],destinationIds});return result;
   });
  }
  async revokeCapability(ctx,input){
@@ -285,9 +314,10 @@ class RssdCoordination {
   const works=await q(this.db,`SELECT "workspaceId",count(*)::int AS count FROM rssd_works WHERE "orgId"=$1 AND "workspaceId" IN (SELECT jsonb_array_elements_text($2::jsonb)) GROUP BY "workspaceId"`,ctx.orgId,json(ids));
   const goals=await this.goals(ctx,input);
   const publicationScheduling=Boolean(ctx.admin)||(ctx.grants||[]).some(grant=>grant.operation==='publicationScheduling'&&grant.workspaceIds.some(id=>ids.includes(id)));
+  const opsGrant=operation=>(ctx.grants||[]).some(grant=>grant.operation===operation);
   return {contractVersion:1,generatedAt:new Date().toISOString(),workspaces:registry.workspaces.filter(w=>ids.includes(w.id)),counts,works,goals,
-   capabilities:{goalManagement:Boolean(ctx.admin),publicationScheduling,demandEditing:true,mcp:true},
-   contracts:{translateContinuation:translateContinuationContract(),storeOnlyTranslate:storeOnlyTranslateContract(),existingEnglishSitePublish:existingEnglishSitePublishContract()},
+   capabilities:{goalManagement:Boolean(ctx.admin),publicationScheduling,demandEditing:true,mcp:true,opsDispatch:Boolean(ctx.admin)||opsGrant('opsDispatch'),opsReceive:opsGrant('opsReceive')},
+   contracts:{translateContinuation:translateContinuationContract(),storeOnlyTranslate:storeOnlyTranslateContract(),existingEnglishSitePublish:existingEnglishSitePublishContract(),opsMessages:opsMessagesContract()},
    nativePaths:{calendar:'/launches',media:'/media',analytics:'/analytics',agents:'/agents',settings:'/settings'}};
  }
 }
