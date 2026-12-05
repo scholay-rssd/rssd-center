@@ -13,7 +13,7 @@
     "contracts/annotation-forms.mjs": "17f924aaad41d96af176510bebdc6f98d7a5394a3485012d3658a54e9606344f",
     "contracts/annotation-forms.json": "0711694651ab42fca2aa28382546bc4e0353ef3bf1c237af14cfe689b8bfb265",
     "contracts/work-types.mjs": "7a8ddb2059da4704df507a7385b2fc87539a9b69eaa456faca26f3d2bf4e20d8",
-    "contracts/writing-column-families.json": "19f23ca0b53a9f08f514c6adeb1d6a433c52f6fa9618196a85a170e8afbc7b59"
+    "contracts/writing-column-families.json": "5f0baa3566bd203a4d50ca4ac1d49bb6b20e727b6d99602e4af8985bae6703f7"
   },
   "license": "MIT"
 }
