@@ -2,9 +2,9 @@
   "version": 1,
   "repository": "scholay-rssd/rssd",
   "path": "contracts/rssd-v1.cjs",
-  "sha256": "f30daa005bc76d116a18934e025641e7f9cad5b0caf2c884fbbdeed5327a85ab",
+  "sha256": "18f7a3ea33b40b73757b3f433b4481e7bf39a1a82cf1947e306c9cebec73f1ca",
   "files": {
-    "contracts/rssd-v1.cjs": "f30daa005bc76d116a18934e025641e7f9cad5b0caf2c884fbbdeed5327a85ab",
+    "contracts/rssd-v1.cjs": "18f7a3ea33b40b73757b3f433b4481e7bf39a1a82cf1947e306c9cebec73f1ca",
     "contracts/rssd-publication.cjs": "bff6e86aa6791c531dec9e23b9e428770d5d0cad7c3990961670c30918f0a848",
     "contracts/rssd-media.cjs": "e2179ca5c6fd7ba2592bc8034800a4fc2cb05ea8abb00fab8b3ede729dc5f136",
     "contracts/rssd-record.cjs": "3001c97b6a96a7105e3c7df9b3274192ed1061f2374bdfb421337c63603594ee",
@@ -13,7 +13,7 @@
     "contracts/annotation-forms.mjs": "17f924aaad41d96af176510bebdc6f98d7a5394a3485012d3658a54e9606344f",
     "contracts/annotation-forms.json": "0711694651ab42fca2aa28382546bc4e0353ef3bf1c237af14cfe689b8bfb265",
     "contracts/work-types.mjs": "7a8ddb2059da4704df507a7385b2fc87539a9b69eaa456faca26f3d2bf4e20d8",
-    "contracts/writing-column-families.json": "19f23ca0b53a9f08f514c6adeb1d6a433c52f6fa9618196a85a170e8afbc7b59"
+    "contracts/writing-column-families.json": "5f0baa3566bd203a4d50ca4ac1d49bb6b20e727b6d99602e4af8985bae6703f7"
   },
   "license": "MIT"
 }
