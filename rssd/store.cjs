@@ -193,6 +193,10 @@ class RssdStore {
   }
   async createDemand(ctx,input) {
     const value=p.demand(input);const storeOnly=storeOnlyAsserted(input);
+    // Who placed the order: the caller says person or agent; the Center, not the caller, names the device.
+    // An order the owner places in the Center without saying is a person's.
+    if(value.origin){delete value.origin.workerId;if(ctx.workerId)value.origin.workerId=ctx.workerId;}
+    else if(!ctx.workerId&&ctx.userId)value.origin={by:'person'};
     if(storeOnly){
       if(!ctx.workerId)p.fail('Store-only translate requires a device credential',403,'forbidden');
       if(value.kind!=='translate')p.fail('storeOnly is only valid on translate demands',400,'store_only_unsupported');
