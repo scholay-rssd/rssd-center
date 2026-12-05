@@ -152,6 +152,25 @@ function demand(input) {
     result.lead = {provider: id(lead.provider, 'lead.provider'), ...(lead.platformId != null ? {platformId: id(lead.platformId, 'lead.platformId')} : {}),
       term: text(lead.term, 'lead.term', 200), observedAt: new Date(seen).toISOString(), ...(lead.url != null ? {url: publicUrl(lead.url, 'lead.url')} : {})};
   }
+  if (value.origin != null) result.origin = demandOrigin(value.origin);
+  return result;
+}
+// Who placed the order: a person, or an agent with the model it ran on. The agent fields carry the
+// same names as a work's model signature, so a writer can list the topic agent beside the writing
+// agents. `workerId` names the Center device that placed it; the Center sets it, not the caller.
+function demandOrigin(input) {
+  const value = object(input, 'origin');
+  if (!['person', 'agent'].includes(value.by)) fail('Invalid origin.by');
+  const optional = (field, max) => value[field] == null ? {} : {[field]: text(value[field], 'origin.' + field, max)};
+  const at = value.at == null ? null : (typeof value.at === 'string' ? Date.parse(value.at) : NaN);
+  if (at !== null && !Number.isFinite(at)) fail('Invalid origin.at');
+  const result = {by: value.by};
+  if (value.by === 'agent') Object.assign(result, {agentId: id(value.agentId, 'origin.agentId'),
+    agentName: text(value.agentName ?? value.agentId, 'origin.agentName', 120), ...optional('modelId', 200),
+    ...optional('modelName', 200), ...optional('runId', 200)});
+  else if (['agentId', 'agentName', 'modelId', 'modelName', 'runId'].some(field => value[field] != null)) fail('A person places an order without agent fields');
+  if (value.workerId != null) result.workerId = id(value.workerId, 'origin.workerId');
+  if (at !== null) result.at = new Date(at).toISOString();
   return result;
 }
 const MEDIA_REF = /(?:https?:\/\/[^/\s)"']+)?\/api\/rssd\/v1\/media\/([a-zA-Z0-9._:-]+)\/raw/g;

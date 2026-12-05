@@ -249,3 +249,17 @@ test('the owner edits a device scope without a new key; narrowing cuts grants an
  const audit=await db.$queryRawUnsafe('SELECT payload FROM rssd_audit WHERE "orgId"=$1 AND action=\'worker.update\' ORDER BY "createdAt"',f.owner.orgId);
  assert.equal(audit.length,3);assert.deepEqual(audit[1].payload.released,[inB.id]);
 });
+test('a demand records who placed it: the Center names the device, and an edit keeps the record',async()=>{
+ const f=await fixture();
+ const agent={by:'agent',agentId:'claude',agentName:'Claude Code',modelId:'claude-opus-5-5',workerId:'forged-device',at:'2026-12-05T09:00:00.000Z'};
+ const placed=await store.createDemand(f.ctx,{workspaceId:'a',sectionId:'news',title:'Placed by an agent',origin:agent});
+ assert.deepEqual(placed.payload.origin,{...agent,workerId:f.ctx.workerId});
+ const owned=await store.createDemand(f.owner,{workspaceId:'a',sectionId:'news',title:'Placed in the Center'});
+ assert.deepEqual(owned.payload.origin,{by:'person'});
+ const quiet=await store.createDemand(f.ctx,{workspaceId:'a',sectionId:'news',title:'Placed without saying'});
+ assert.equal('origin' in quiet.payload,false);
+ const edited=await coord.editDemand(f.owner,placed.id,{baseGeneration:placed.generation,requestId:randomUUID(),changes:{brief:'New brief',origin:{by:'person'}}});
+ assert.deepEqual(edited.payload.origin,{...agent,workerId:f.ctx.workerId});
+ const editedQuiet=await coord.editDemand(f.owner,quiet.id,{baseGeneration:quiet.generation,requestId:randomUUID(),changes:{origin:{by:'agent',agentId:'cursor'}}});
+ assert.equal('origin' in editedQuiet.payload,false);
+});

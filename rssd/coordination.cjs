@@ -88,6 +88,8 @@ class RssdCoordination {
    }
    const dueAt=input.changes?.dueAt===null?null:input.changes?.dueAt?date(input.changes.dueAt,'dueAt'):old.payload.dueAt||null;
    const payload={...old.payload,...value,dueAt};
+   // An edit changes what is asked, not who placed the order.
+   if(old.payload.origin)payload.origin=old.payload.origin;else delete payload.origin;
    // A field the edited demand no longer states is cleared, not kept from the earlier payload.
    for(const key of ['workType','adaptedFrom','topicKey','lead','voice'])if(!Object.prototype.hasOwnProperty.call(value,key))delete payload[key];
    if(value.adaptedFrom)await this.store.adaptedSource(db,ctx,value);
