@@ -58,5 +58,9 @@
   "scholay-univ/graduate-schools": "resource",
   "scholay-univ/research": "progress",
   "scholay-univ/admissions": "procedure",
-  "scholay-univ/degrees": "time-sensitive"
+  "scholay-univ/degrees": "time-sensitive",
+  "scholay-med/popular": "resource",
+  "scholay-med/frontiers": "progress",
+  "scholay-med/guidelines": "time-sensitive",
+  "scholay-med/clinical-research": "method"
 }
