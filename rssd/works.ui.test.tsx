@@ -16,7 +16,7 @@ const response=(value:unknown)=>({ok:true,json:async()=>value});
 const deferred=()=>{let resolve!:(value:any)=>void;const promise=new Promise<any>(r=>resolve=r);return {promise,resolve};};
 const one={id:'one',name:'One',writable:true,sections:[{id:'methods',name:'Methods'}]},two={id:'two',name:'Two',writable:true,sections:[]};
 function Works({registry=[one],onDeriveDemand=()=>{}}:{registry?:any[];onDeriveDemand?:(source:any)=>void}){return <WorksPanel api={useRssdApi()} registry={registry} onDeriveDemand={onDeriveDemand}/>;}
-function Settings({registry=[one]}:{registry?:any[]}){return <SettingsPanel api={useRssdApi()} registry={registry} reloadRegistry={async()=>{}}/>;}
+function Settings({registry=[one]}:{registry?:any[]}){return <SettingsPanel api={useRssdApi()} registry={registry}/>;}
 beforeEach(()=>{mockFetch.mockReset();localStorage.clear();sessionStorage.clear();Object.defineProperty(crypto,'randomUUID',{value:randomUUID,configurable:true});});
 afterEach(cleanup);
 

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { PreviewData, PreviewDemand, PreviewDestination, PreviewPublication } from "./model";
+import type { PreviewData, PreviewDemand, PreviewDestination, PreviewPublication, PreviewTab } from "./model";
 
 /** What the scheduling view needs from a real Center; without it the view runs on sample data. */
 export interface LiveCenterActions {
@@ -21,6 +21,8 @@ export interface LiveCenterActions {
   works?: (shown:boolean)=>ReactNode;
   /** The site metrics tab (站点数据); receives whether it is open and stays mounted. */
   metrics?: (shown:boolean)=>ReactNode;
+  /** Boards, each a tab of its own in the sidebar's 看板 group; a board receives whether it is open and stays mounted. */
+  boards?: Array<{ id: PreviewTab; label: string; render: (shown: boolean) => ReactNode }>;
   /** The settings tab; receives whether it is open and stays mounted. */
   settings?: (shown:boolean)=>ReactNode;
   /** Drawers the Center opens itself; drawn inside the view so they share its palette. */
