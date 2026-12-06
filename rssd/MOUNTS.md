@@ -9,6 +9,7 @@ All endpoints extend `/api/rssd/v1`.
 | Endpoint | Who | Contract |
 | --- | --- | --- |
 | GET /mounts/personas | owner | One row per persona: `id`, newest `revision`, `revisions`, `snapshotHash`, `founder {id,name}`, `summary`, `active`. No content |
+| GET /mounts/personas/usage | owner | For the persona board: `days` (30) and `usage`, one row per persona that was given a work: `id`, `completed`, `writing`, `recent` (works of the last `days` days), `lastUsedAt`. Counted from the decision frozen with each claim. Not an MCP tool |
 | POST /mounts/personas | owner | `personas`: up to 30 of `{snapshot, founderName}`. Each is reported as `created` or `existing`. A stored revision with other content, or another founder name, is refused with `mount_conflict` |
 | POST /mounts/personas/:id/retire | owner | `retired` (default true). A retired persona is not picked for new works |
 | POST /claims/voice | the claiming device | `demandId`, `claimToken`, and either `personaId` with a one-sentence `reason`, or neither to decline. Returns `{demandId, voiceDecision, mounts?}` |
