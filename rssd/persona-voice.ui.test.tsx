@@ -16,6 +16,7 @@ function center(personas=library){
   calls.push([path,method,body]);
   if(path==='/destinations')return [];
   if(path==='/mounts/personas'&&method==='GET')return {personas};
+  if(path==='/mounts/personas/usage')return {days:30,usage:[{id:'P0001',completed:4,writing:1,recent:3,lastUsedAt:'2026-12-03T02:00:00.000Z'},{id:'P0003',completed:2,writing:0,recent:0,lastUsedAt:'2026-10-01T02:00:00.000Z'}]};
   if(path==='/mounts/personas'&&method==='POST')return {personas:body.personas.map((p:any)=>({id:p.snapshot.preset.id,revision:p.snapshot.preset.revision,status:p.snapshot.preset.id==='P0001'?'existing':'created'}))};
   if(path.endsWith('/retire'))return {id:path.split('/')[3],retired:body.retired};
   if(path==='/workspaces')return {};
@@ -104,6 +105,11 @@ test('the library lists personas, uploads an export file in batches, and retires
  expect(row('P0002').getByText('Research / Methods、Research / Notes')).toBeTruthy();
  expect(row('P0001').getByText('Research / Notes')).toBeTruthy();
  expect(row('P0003').getByText('已停用')).toBeTruthy();expect(row('P0003').getByText('—')).toBeTruthy();
+ // The board counts what each persona wrote; one that never wrote says so.
+ expect(row('P0001').getByText(/已写 4 篇 · 在写 1 篇/)).toBeTruthy();expect(row('P0001').getByText(/近 30 天 3 篇/)).toBeTruthy();
+ expect(row('P0002').getByText('尚未使用')).toBeTruthy();
+ const fact=(name:string)=>screen.getByText(name).parentElement!.textContent;
+ expect(fact('在用人格')).toContain('2 / 3');expect(fact('近 30 天写作')).toContain('3');expect(fact('正在写')).toContain('1');expect(fact('从未用过')).toContain('1');
  const snapshot=(n:number)=>({preset:{id:'P00'+String(n).padStart(2,'0'),revision:'p00'+String(n).padStart(2,'0')+'.v1'},pad:'x'.repeat(1800)});
  const file=new File([JSON.stringify({schemaVersion:'rssd.persona-upload.v1',personas:Array.from({length:45},(_,i)=>({snapshot:snapshot(i+1),founderName:'F'}))})],'personas.json',{type:'application/json'});
  fireEvent.change(screen.getByLabelText('上传人格文件'),{target:{files:[file]}});

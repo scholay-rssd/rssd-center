@@ -212,7 +212,7 @@ test('moving the calendar shows that the new period is being read',async()=>{
 });
 
 test('the sidebar groups its tabs, and workspaces, personas and labels are boards of their own',async()=>{
-  mockFetch.mockImplementation(async(path:string)=>path==='/rssd/v1/mounts/personas'?response({personas:[]}):center(path));
+  mockFetch.mockImplementation(async(path:string)=>path.startsWith('/rssd/v1/mounts/personas')?response({personas:[],days:30,usage:[]}):center(path));
   render(<RssdCenter initialTab="settings"/>);
   // An earlier link to the workspace settings opens the workspaces board.
   expect(screen.getByRole('button',{name:'工作空间'}).getAttribute('aria-current')).toBe('page');

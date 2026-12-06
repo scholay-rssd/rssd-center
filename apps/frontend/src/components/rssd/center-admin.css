@@ -91,3 +91,6 @@
 .rssd-desktop .ca-board-facts small{font-size:11.5px;line-height:1.5;color:var(--muted)}
 @media(max-width:760px){.rssd-desktop .ca-board-facts{gap:16px}.rssd-desktop .ca-board-facts>div{padding:0;border-left:0}}
 .rssd-desktop .cp-table-wrap+.cp-filter-row{margin-top:24px}
+/* A file picker drawn as the primary button: the label is the control. */
+.rssd-desktop label.cp-primary.ca-inline{padding:8px 12px;border-radius:6px;line-height:1.4;font-size:inherit;color:var(--panel,#fff);cursor:pointer;white-space:nowrap}
+.rssd-desktop .ca-note+.ca-board-facts{margin-top:20px}

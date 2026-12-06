@@ -1,5 +1,5 @@
 'use client';
-// The owner's side of persona voices (rssd/MOUNTS.md): the persona library in settings, and in a section's
+// The owner's side of persona voices (rssd/MOUNTS.md): the persona board with the library, and in a section's
 // rules how a new work gets the persona that writes it and whose name signs it.
 import {useCallback,useEffect,useState} from 'react';
 type Row=Record<string,any>;
@@ -101,7 +101,13 @@ function usedBy(registry:Row[]){
 export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
   const {personas,error:loadError,reload}=usePersonaLibrary(api);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  // How much each persona was used. The library is still shown when this cannot be read.
+  const [usage,setUsage]=useState<{days:number;by:Map<string,Row>}|null>(null),[usageError,setUsageError]=useState('');
+  const loadUsage=useCallback(()=>api('/mounts/personas/usage').then((result:Row)=>{setUsage({days:result.days,by:new Map((result.usage||[]).map((row:Row)=>[row.id,row]))});setUsageError('');}).catch(e=>setUsageError(message(e))),[api]);
+  useEffect(()=>{void loadUsage();},[loadUsage]);
   const {named,all}=usedBy(registry);
+  const active=(personas||[]).filter(row=>row.active),total=(key:string)=>[...(usage?.by.values()||[])].reduce((n,row)=>n+(row[key]||0),0);
+  const day=(value:string)=>new Date(value).toLocaleDateString('zh-CN',{month:'short',day:'numeric'});
   const upload=async(file:File)=>{
     setBusy(true);setError('');setNotice('');
     try{
@@ -126,14 +132,24 @@ export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
     <p className="ca-note">上传文件用 <code>rssd center personas-export --library &lt;人格库目录&gt; --out &lt;文件&gt;</code> 生成。已存的版本不会被改写；人格有修改时要在人格库里升一个版本再上传。</p>
     {(error||loadError)&&<p role="alert" className="cp-notice ca-error">{error||loadError}</p>}
     {notice&&<p role="status" className="cp-notice">{notice}</p>}
+    {usageError&&<p role="alert" className="cp-notice ca-error">使用统计读取失败：{usageError}</p>}
+    {personas&&usage&&<dl className="ca-board-facts">
+      <div><dt>在用人格</dt><dd>{active.length} <span>/ {personas.length}</span></dd><small>{personas.length-active.length} 位已停用</small></div>
+      <div><dt>近 {usage.days} 天写作</dt><dd>{total('recent')}</dd><small>按认领时定下的人格计数</small></div>
+      <div><dt>正在写</dt><dd>{total('writing')}</dd><small>已认领、尚未交稿的作品</small></div>
+      <div><dt>从未用过</dt><dd>{active.filter(row=>!usage.by.has(row.id)).length}</dd><small>在用但还没写过作品的人格</small></div>
+    </dl>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>人格</th><th>署名</th><th>当前版本</th><th>使用的栏目</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>人格</th><th>署名</th><th>当前版本</th><th>使用的栏目</th><th>使用情况</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>{(personas||[]).map(row=><tr key={row.id}>
           <td><strong>{row.id}</strong><small>{row.summary?.core}</small></td>
           <td>{row.founder?.name}</td>
           <td>{row.revision}{row.revisions?.length>1&&<small>共 {row.revisions.length} 个版本</small>}</td>
           <td>{[...(named.get(row.id)||[]),...(row.active?all:[])].join('、')||'—'}</td>
+          <td>{usage&&(usage.by.has(row.id)
+            ?<>已写 {usage.by.get(row.id)!.completed} 篇{usage.by.get(row.id)!.writing>0&&` · 在写 ${usage.by.get(row.id)!.writing} 篇`}<small>近 {usage.days} 天 {usage.by.get(row.id)!.recent} 篇 · 最近 {day(usage.by.get(row.id)!.lastUsedAt)}</small></>
+            :<span className="cp-muted">尚未使用</span>)}</td>
           <td><span className="cp-state">{row.active?'在用':'已停用'}</span></td>
           <td><button className="cp-text-button" disabled={busy} onClick={()=>void retire(row,row.active)}>{row.active?'停用':'恢复'}</button></td>
         </tr>)}</tbody>

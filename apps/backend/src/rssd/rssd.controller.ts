@@ -97,6 +97,7 @@ export class RssdController {
   @Get('/claims/current') async activeClaim(@Req() req: any, @Res() res: any) { res.json(await this.rssd.store.activeClaim(req.rssd)); }
   @Post('/claims/voice') chooseVoice(@Req() req: any, @Body() body: any) { return this.rssd.mounts.chooseVoice(req.rssd, body); }
   @Get('/mounts/personas') personas(@Req() req: any) { return this.rssd.mounts.personas(req.rssd); }
+  @Get('/mounts/personas/usage') personaUsage(@Req() req: any) { return this.rssd.mounts.personaUsage(req.rssd); }
   @Post('/mounts/personas') async savePersonas(@Req() req: any, @Body() body: any, @Res() res: any) { res.status(201).json(await this.rssd.mounts.savePersonas(req.rssd, body)); }
   @Post('/mounts/personas/:id/retire') retirePersona(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.mounts.retirePersona(req.rssd, id, body); }
   @Get('/works') works(@Req() req: any, @Query() query: any) { return this.rssd.store.works(req.rssd, query); }

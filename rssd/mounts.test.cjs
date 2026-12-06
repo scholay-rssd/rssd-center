@@ -227,6 +227,24 @@ test('balanced gives the next work to the persona the section used least; a rele
  assert.equal((await store.submit(f.ctx,f.packet(again,{author:'Research desk'}))).demandState,'completed');
 });
 
+test('the owner sees how much each persona was used; a released claim and a device do not count',async()=>{
+ const f=await fixture({count:2,voice:{mode:'balanced',range:'all'}}),second=await f.device('Second writer');
+ assert.deepEqual(await mounts.personaUsage(f.owner),{days:30,usage:[]});
+ const a=await store.claim(f.ctx,{demandId:(await f.order()).id}),b=await store.claim(second,{demandId:(await f.order()).id});
+ await store.submit(f.ctx,f.packet(a,f.signed(a.payload.voiceDecision)));
+ const released=await store.claim(f.ctx,{demandId:(await f.order()).id});
+ await store.changeDemand(f.ctx,released.id,{action:'release',claimToken:released.claimToken});
+ const {days,usage}=await mounts.personaUsage(f.owner),by=Object.fromEntries(usage.map(row=>[row.id,row]));
+ assert.equal(days,30);assert.deepEqual(usage.map(row=>row.id),['P0001','P0002']);
+ const wrote=by[a.payload.voiceDecision.persona.id],writing=by[b.payload.voiceDecision.persona.id];
+ assert.deepEqual([wrote.completed,wrote.writing,wrote.recent],[1,0,1]);
+ assert.deepEqual([writing.completed,writing.writing,writing.recent],[0,1,1]);
+ assert.ok(new Date(wrote.lastUsedAt).getTime()>Date.now()-60000);
+ // Another organization's works are not counted, and a device may not read the board.
+ assert.deepEqual((await mounts.personaUsage({orgId:randomUUID(),userId:'owner',admin:true,workspaceIds:null})).usage,[]);
+ await assert.rejects(mounts.personaUsage(f.ctx),{code:'forbidden'});
+});
+
 test('the tools: a device may choose, the owner keeps the library',async()=>{
  const f=await fixture({voice:{mode:'choose',range:'all'}}),mcp=new RssdMcp(store,{});
  const device=Object.keys(mcp.definitions(f.ctx)),owner=Object.keys(mcp.definitions(f.owner));
