@@ -809,7 +809,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 3px 14px;
+  padding: 0 3px 8px;
 }
 .cp-calendar-grid > section > header time {
   font-size: 16px;
@@ -855,8 +855,7 @@
   text-align: left;
   color: inherit;
 }
-/* Collapsed: time and state, one line of title, the destination. */
-.cp-event:not([data-expanded]) .cp-entry-title,
+/* Collapsed, a list row keeps its layout and clamps the title to one line. */
 .cp-calendar-row:not([data-expanded]) .cp-entry-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -864,29 +863,52 @@
   line-clamp: 1;
   overflow: hidden;
 }
+/* Collapsed, a calendar entry is one row: time, title, platform mark. The edge
+   colour carries its state; state, destination and language appear when it opens. */
 .center-preview .cp-event:not([data-expanded]) {
-  padding: 7px 8px;
-  margin-bottom: 6px;
-}
-.cp-event:not([data-expanded]) > .cp-entry-open > span {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 3px 7px;
   margin-bottom: 3px;
 }
-.cp-event:not([data-expanded]) .cp-entry-title {
-  line-height: 1.5;
-  margin-bottom: 4px;
+.center-preview .cp-event:not([data-expanded]) > .cp-entry-open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
 }
+.cp-event:not([data-expanded]) > .cp-entry-open > span {
+  flex: none;
+  margin-bottom: 0;
+}
+.cp-event:not([data-expanded]) > .cp-entry-open > span > small,
+.cp-event:not([data-expanded]) .cp-destination-label > span:last-child,
 .cp-event:not([data-expanded]) em {
   display: none;
+}
+.cp-event:not([data-expanded]) .cp-entry-title {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+  line-height: 1.6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.center-preview .cp-event:not([data-expanded]) .cp-destination-label {
+  flex: none;
+  padding-right: 0;
+}
+.center-preview .cp-event:not([data-expanded]) .cp-entry-toggle {
+  position: static;
+  width: 16px;
+  height: 18px;
 }
 .center-preview .cp-event .cp-destination-label {
   gap: 5px;
   padding-right: 20px;
-}
-.cp-event:not([data-expanded]) .cp-destination-label > span:last-child {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .center-preview .cp-entry-toggle {
   width: 22px;
