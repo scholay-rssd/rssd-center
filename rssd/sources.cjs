@@ -1,11 +1,12 @@
 'use strict';
 // RSS sources: which feeds each workspace subscribes to. The list is one catalogue file kept outside the
 // Center (version 1: workspaces, each with folders and feeds) and uploaded whole by the owner. The Center
-// keeps the latest upload and shows it on the RSS 源 board. It does not fetch the feeds: whether a source
-// still answers is not known here.
+// keeps the latest upload and shows it on the RSS 源 board, with what source-activity.cjs has learned about
+// each address: whether it still answers and how recently it had an entry. No entry is kept.
 const {createHash,randomUUID}=require('node:crypto');
 const p=require('./protocol.cjs');
 const {admin}=require('./store.cjs');
+const {activity}=require('./source-activity.cjs');
 const rows=(db,sql,...values)=>db.$queryRawUnsafe(sql,...values);
 const one=async(db,sql,...values)=>(await rows(db,sql,...values))[0]||null;
 const execute=(db,sql,...values)=>db.$executeRawUnsafe(sql,...values);
@@ -51,7 +52,7 @@ function reduce(input){
 const count=catalog=>catalog.spaces.reduce((n,space)=>n+space.feeds.length,0);
 
 class RssdSources{
- constructor(store){this.store=store;this.db=store.db;}
+ constructor(store,{now=Date.now,env=process.env}={}){this.store=store;this.db=store.db;this.now=now;this.env=env;}
  /**
   * Replace the organization's catalogue with an upload. The whole file is checked first, so a file with one
   * unusable entry changes nothing. Uploading the same content again is reported as unchanged. Owner only.
@@ -68,13 +69,14 @@ class RssdSources{
   }
   return {changed:before?.hash!==hash,hash,spaces:catalog.spaces.length,feeds:count(catalog)};
  }
- /** The stored catalogue, for the board. Owner only. */
+ /** The stored catalogue and what is known of each address's activity, for the board. Owner only. */
  async board(ctx){
   admin(ctx);
   const row=await one(this.db,'SELECT hash,catalog,"uploadedAt" FROM rssd_source_catalogs WHERE "orgId"=$1',ctx.orgId);
   if(!row)return {uploaded:false,spaces:[]};
+  const known=await activity(this.db,ctx.orgId,{now:this.now(),env:this.env});
   const catalog=typeof row.catalog==='string'?JSON.parse(row.catalog):row.catalog;
-  return {uploaded:true,hash:row.hash,uploadedAt:new Date(row.uploadedAt).toISOString(),spaces:catalog.spaces};
+  return {uploaded:true,hash:row.hash,uploadedAt:new Date(row.uploadedAt).toISOString(),spaces:catalog.spaces,activity:known};
  }
 }
 

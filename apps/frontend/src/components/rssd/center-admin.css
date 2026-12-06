@@ -118,4 +118,9 @@
 .rssd-desktop .ca-sources td a{color:inherit;text-decoration:none}
 .rssd-desktop .ca-sources td a:hover,.rssd-desktop .ca-sources td a:focus-visible{color:var(--cp-accent);text-decoration:underline}
 .rssd-desktop .ca-sources td .cp-state{margin-left:8px}
+.rssd-desktop .ca-sources-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rssd-desktop .ca-sources .cp-filter-row+.cp-filter-row{margin-top:-6px}
+.rssd-desktop .ca-sources td .cp-state:first-child{margin-left:0}
+.rssd-desktop .ca-sources .cp-table-wrap+.ca-note,.rssd-desktop .ca-sources-more+.ca-note{margin-top:16px}
+.rssd-desktop .ca-sources-list td:nth-child(5),.rssd-desktop .ca-sources-list td:nth-child(6){white-space:nowrap}
 .rssd-desktop .ca-sources-more{display:flex;align-items:center;gap:14px;margin:14px 0 0;font-size:12px;color:var(--muted)}
