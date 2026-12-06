@@ -5,6 +5,8 @@ import type { PreviewData, PreviewDemand, PreviewDestination, PreviewPublication
 export interface LiveCenterActions {
   data: PreviewData;
   loading: boolean;
+  /** What is still being read. A tab whose data has not answered shows that it is reading, not that it is empty. */
+  pending?: { overview: boolean; demands: boolean; calendar: boolean };
   error: string;
   refresh: () => void;
   updateDemand: (task: PreviewDemand) => Promise<void>;

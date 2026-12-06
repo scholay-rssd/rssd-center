@@ -87,6 +87,18 @@ export function Drawer({
   );
 }
 
+/** Placeholder rows for a list that is still being read, so a slow answer is not mistaken for an empty one. */
+export function Loading({ label, rows = 5 }: { label: string; rows?: number }) {
+  return (
+    <div className="cp-loading" role="status" aria-live="polite">
+      <span className="cp-sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <span key={i} className="cp-skeleton" aria-hidden="true" />
+      ))}
+      <p aria-hidden="true">{label}</p>
+    </div>
+  );
+}
 export function Empty({ title, text }: { title: string; text: string }) {
   return (
     <div className="cp-empty">
