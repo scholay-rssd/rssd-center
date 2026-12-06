@@ -1,10 +1,11 @@
 # RSS sources
 
-The RSS 源 board shows which feeds each workspace subscribes to. The list is not
+The RSS 源 board shows which feeds each workspace subscribes to and how each
+source stands. It shows sources only, never their entries. The list is not
 edited in the Center. It is one catalogue file kept with the sites
 (`subscriptions.json`, version 1: workspaces, each with folders and feeds), and
-the owner uploads it whole. Code: `sources.cjs`,
-`apps/frontend/src/components/rssd/sources.tsx`.
+the owner uploads it whole. Code: `sources.cjs`, `source-activity.cjs`,
+`sources-worker.cjs`, `apps/frontend/src/components/rssd/sources.tsx`.
 
 ## What the Center keeps
 
@@ -22,28 +23,71 @@ was. The refusal names the feed by its ID. Uploading the same content again
 changes nothing. Each change is written to `rssd_audit` as
 `sources.catalog.save`.
 
-## What it does not do
+## Activity
 
-The Center does not fetch the feeds. The board says what is subscribed, not
-whether a source still answers or when it last had a new entry; the feeds are
-read by the writing devices. A feed with a connector is served by a local
-service on a writing device and could not be fetched from the Center at all.
+The board also says how each source stands: whether its address still answers
+and how recently it had an entry. A worker (`source-activity.cjs`,
+`sources-worker.cjs`) asks every distinct address of the catalogue from time to
+time and keeps, per address in `rssd_source_activity`:
 
-Fetch state would need a fetcher beside the Center. Two facts from the current
-catalogue matter for that: an address subscribed by several workspaces is one
-feed to fetch, so the fetcher's list is the distinct addresses, with the
-catalogue saying which workspaces use each; and a fetcher that allows an address
-once per account (Miniflux does) cannot mirror the catalogue workspace by
-workspace under one account.
+- when it was last asked and when it last answered with a feed,
+- how many times in a row it failed, the HTTP status and one fixed sentence
+  saying why (never the address or a page's text),
+- how many entries the feed lists and the dates of up to 100 of them,
+- the feed's `ETag` and `Last-Modified`, so an unchanged feed answers 304.
+
+Nothing else of a feed is kept: no title, link or text of an entry. The Center
+shows sources, not what they publish.
+
+From the dates the board derives a state: `active` (an entry in the last 30
+days), `quiet` (in the last 180), `dormant` (longer ago), `undated` (a feed
+whose entries carry no usable date) and `failed` (the last answer was not a
+feed. What was known of its entries stays). It also shows the newest entry's
+date and how many entries fall in the last 7 and 30 days. Those counts come from
+what the feed lists now, so a feed that lists only its last few entries counts
+low.
+
+What is asked:
+
+- An address subscribed by several workspaces is asked once.
+- A feed with a connector is served by a local service on a writing device. It
+  is never asked and shows as 本地连接器.
+- An address whose every subscription is archived is not asked.
+- Only `http(s)` addresses that resolve to the public internet. An address on
+  this host, a private or link-local network, or one that redirects to such a
+  place, is refused before anything is sent.
+
+The checks run from the Center's server. 读取失败 means the Center could not
+read the feed. A writing device on another network may still read it.
+
+### Turning it on
+
+Set `RSSD_SOURCES_PROBE_ENABLED=1` on the Center's container. PM2 starts
+`sources-worker.cjs` under flock (`/config/rssd/sources.lock`). No
+configuration file is needed: the worker reads the stored catalogue of every
+organization. `RSSD_SOURCES_PROBE_HOURS` (1 to 168, default 12) is how often an
+address is asked.
+
+Every five minutes the worker takes the addresses whose turn it is, at most 150
+in a cycle and 20 of one host, asks four hosts side by side and the addresses of
+one host one after another with a second between them. An address that keeps
+failing is asked less often, down to once in four intervals. An address that
+left the catalogue is forgotten on the next cycle. A request gives up after 20
+seconds, 5 redirects or 12 MB.
+
+Without the setting nothing is asked and every source shows 尚未探测. Switched
+off later, the board keeps the state of the last check.
 
 ## API
 
 Both owner only.
 
 - `GET /api/rssd/v1/sources` answers `{uploaded:false, spaces:[]}` or
-  `{uploaded:true, hash, uploadedAt, spaces:[{spaceId, siteId, name, folders:[{id, name, parentId}], feeds:[{id, url, siteUrl, title, folderId, sourceType, refreshIntervalMin, archived, connectorId}]}]}`.
+  `{uploaded:true, hash, uploadedAt, spaces:[{spaceId, siteId, name, folders:[{id, name, parentId}], feeds:[{id, url, siteUrl, title, folderId, sourceType, refreshIntervalMin, archived, connectorId}]}], activity}`.
+  `activity` is `{enabled, intervalHours, addresses:[{url, state, checkedAt, okAt, failures, httpStatus, error, entries, latestEntryAt, recent7, recent30}]}`,
+  one row per address that was asked. A feed is matched to its row by `url`.
 - `POST /api/rssd/v1/sources/catalog` takes the catalogue file as its JSON body
   (up to 4 MB, 50 workspaces, 3,000 feeds in one workspace, 10,000 in all) and
   answers `{changed, hash, spaces, feeds}`.
 
-The catalogue is not exposed to devices or through MCP.
+Neither the catalogue nor the activity is exposed to devices or through MCP.

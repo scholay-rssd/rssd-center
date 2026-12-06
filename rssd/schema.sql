@@ -257,6 +257,13 @@ CREATE TABLE IF NOT EXISTS rssd_source_catalogs (
  "orgId" TEXT PRIMARY KEY,hash TEXT NOT NULL,catalog JSONB NOT NULL,"uploadedBy" TEXT NOT NULL,
  "uploadedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- Source activity: what the Center last learned about each distinct feed address of the catalogue (see
+-- source-activity.cjs). It keeps whether the address answered and the dates of its entries, never an entry.
+CREATE TABLE IF NOT EXISTS rssd_source_activity (
+ "orgId" TEXT NOT NULL,"urlHash" TEXT NOT NULL,url TEXT NOT NULL,"checkedAt" TIMESTAMPTZ(3) NOT NULL,"okAt" TIMESTAMPTZ(3),
+ failures INTEGER NOT NULL DEFAULT 0,"httpStatus" INTEGER,error TEXT,entries INTEGER,dates JSONB NOT NULL DEFAULT '[]'::jsonb,
+ etag TEXT,"lastModified" TEXT,PRIMARY KEY ("orgId","urlHash")
+);
 -- Operations messages: allowlisted maintenance actions relayed to one device (see ops-messages.cjs, OPS-MESSAGES.md).
 CREATE TABLE IF NOT EXISTS rssd_ops_messages (
  "orgId" TEXT NOT NULL,id TEXT NOT NULL,"requestId" TEXT NOT NULL,"requestHash" TEXT NOT NULL,
