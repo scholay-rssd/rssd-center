@@ -58,6 +58,8 @@ export class RssdController {
   @Get('/metrics/overview') @Header('Cache-Control', 'private, no-store') metricsOverview(@Req() req: any, @Query() query: any) { return siteMetrics.overview(this.rssd.store, req.rssd, query); }
   @Get('/metrics/sites/:siteId') @Header('Cache-Control', 'private, no-store') metricsSite(@Req() req: any, @Param('siteId') siteId: string, @Query() query: any) { return siteMetrics.site(this.rssd.store, req.rssd, siteId, query); }
   @Get('/hot') @Header('Cache-Control', 'private, no-store') hotLists(@Req() req: any) { return hot.feed(this.rssd.store, req.rssd); }
+  @Get('/sources') @Header('Cache-Control', 'private, no-store') sources(@Req() req: any) { return this.rssd.sources.board(req.rssd); }
+  @Post('/sources/catalog') async saveSources(@Req() req: any, @Body() body: any, @Res() res: any) { res.status(201).json(await this.rssd.sources.save(req.rssd, body)); }
   @Get('/labels') labels(@Req() req: any) { return this.rssd.labels.feed(req.rssd); }
   @Get('/community') community(@Req() req: any) { return this.rssd.community.status(req.rssd); }
   @Get('/guestbooks') guestbooks(@Req() req: any) { return this.rssd.guestbook.books(req.rssd); }

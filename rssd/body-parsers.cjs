@@ -15,6 +15,10 @@ function registerBodyParsers(app) {
   app.use(['/copilot/{*splat}','/posts','/rssd/v1/submissions','/rssd/v1/drafts','/rssd/v1/media'],(req,res,next)=>{
     json({limit:'50mb'})(req,res,next);
   });
+  // The source catalogue is one file of every workspace's feeds, larger than the default limit.
+  app.use('/rssd/v1/sources/catalog',(req,res,next)=>{
+    json({limit:'4mb'})(req,res,next);
+  });
   app.use('/rssd/public/v1/community/discourse',raw({type:'application/json',limit:'512kb'}));
 }
 

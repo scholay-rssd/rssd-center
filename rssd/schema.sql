@@ -251,6 +251,12 @@ CREATE TABLE IF NOT EXISTS rssd_hot_items (
  PRIMARY KEY ("orgId","sourceId","itemId")
 );
 CREATE INDEX IF NOT EXISTS rssd_hot_items_seen ON rssd_hot_items ("orgId","sourceId","lastSeenAt");
+-- RSS sources: the catalogue of feeds each workspace subscribes to, uploaded whole by the owner. One row per
+-- organization holds the latest upload (see sources.cjs, SOURCES.md).
+CREATE TABLE IF NOT EXISTS rssd_source_catalogs (
+ "orgId" TEXT PRIMARY KEY,hash TEXT NOT NULL,catalog JSONB NOT NULL,"uploadedBy" TEXT NOT NULL,
+ "uploadedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 -- Operations messages: allowlisted maintenance actions relayed to one device (see ops-messages.cjs, OPS-MESSAGES.md).
 CREATE TABLE IF NOT EXISTS rssd_ops_messages (
  "orgId" TEXT NOT NULL,id TEXT NOT NULL,"requestId" TEXT NOT NULL,"requestHash" TEXT NOT NULL,
