@@ -210,3 +210,28 @@ test('moving the calendar shows that the new period is being read',async()=>{
   answerNext();
   await screen.findByText('当前时段没有发布安排');
 });
+
+test('the sidebar groups its tabs, and workspaces, personas and labels are boards of their own',async()=>{
+  mockFetch.mockImplementation(async(path:string)=>path==='/rssd/v1/mounts/personas'?response({personas:[]}):center(path));
+  render(<RssdCenter initialTab="settings"/>);
+  // An earlier link to the workspace settings opens the workspaces board.
+  expect(screen.getByRole('button',{name:'工作空间'}).getAttribute('aria-current')).toBe('page');
+  await screen.findByRole('button',{name:'栏目规则'});
+  const names=(group:string)=>Array.from(screen.getByRole('group',{name:group}).querySelectorAll('button')).map(button=>button.textContent!.replace(/\d+$/,''));
+  expect(names('生产')).toEqual(['全局总览','需求池','作品库','发布日历']);
+  expect(names('看板')).toEqual(['工作空间','人格','流量标签','站点数据']);
+  expect(names('配置')).toEqual(['发布渠道','设置']);
+  // A board chooses its own workspaces, so the shared filter is not offered on it.
+  expect((document.querySelector('.cp-scope') as HTMLElement).hidden).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'人格'}));
+  await screen.findByText('人格库是空的');
+  // Settings no longer holds what became a board.
+  fireEvent.click(screen.getByRole('button',{name:'设置'}));
+  expect(Array.from(screen.getByLabelText('设置分类').querySelectorAll('button')).map(button=>button.textContent)).toEqual(['执行设备','运行状况','留言审核','账号']);
+  cleanup();
+  render(<RssdCenter initialTab="labels"/>);
+  expect(screen.getByRole('button',{name:'流量标签'}).getAttribute('aria-current')).toBe('page');
+  cleanup();
+  render(<RssdCenter initialView="personas"/>);
+  expect(screen.getByRole('button',{name:'人格'}).getAttribute('aria-current')).toBe('page');
+});

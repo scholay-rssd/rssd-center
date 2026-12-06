@@ -65,7 +65,7 @@ export function SectionVoice({section,personas,onChange}:{section:Row;personas:R
     </>}
     {!['none','persona'].includes(mode)&&<>
       <label>署名<select value={byline} onChange={e=>set({byline:e.target.value as 'persona'|'site'})}><option value="persona">署人格的名字（所属创始人格的英文名）</option><option value="site">署站点名，人格只影响写法</option></select></label>
-      {!active.length&&<small className="ca-error">人格库里没有在用的人格。先在“设置 → 人格库”上传人格，否则这个栏目的新作品不会用上人格。</small>}
+      {!active.length&&<small className="ca-error">人格库里没有在用的人格。先在“人格”看板上传人格，否则这个栏目的新作品不会用上人格。</small>}
     </>}
   </div>;
 }

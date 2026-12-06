@@ -7,6 +7,11 @@ export type PreviewTab =
   | "channels"
   | "assistant"
   | "metrics"
+  | "workspaces"
+  | "personas"
+  | "sources"
+  | "labels"
+  | "hot"
   | "settings"
   | "legacy";
 export type DemandState = "queued" | "claimed" | "completed" | "blocked";

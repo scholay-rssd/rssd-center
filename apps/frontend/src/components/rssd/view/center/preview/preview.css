@@ -1775,7 +1775,20 @@
 }
 .cp-side-nav {
   display: grid;
+  align-content: start;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.cp-side-group {
+  display: grid;
   gap: 2px;
+}
+.cp-side-group-title {
+  padding: 0 10px 3px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--muted-2, var(--muted, #999));
 }
 .center-preview .cp-side-nav button {
   display: flex;
@@ -1889,6 +1902,13 @@
     gap: 4px;
     overflow-x: auto;
     padding-bottom: 8px;
+  }
+  /* The bar has one row of tabs; the groups keep their order without their titles. */
+  .cp-side-group {
+    display: contents;
+  }
+  .cp-side-group-title {
+    display: none;
   }
   .center-preview .cp-side-nav button {
     width: auto;
