@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { tr } from "../../uiText";
 import type { LiveCenterActions } from "./live";
 import { monday, publicationLabels, type PreviewData, type PreviewPublication } from "./model";
-import { Empty, shortDate } from "./parts";
+import { Empty, Loading, shortDate } from "./parts";
 import { DestinationIcon } from "./PreviewIcons";
 
 export type CalendarView = "week" | "month" | "list";
@@ -134,6 +134,9 @@ export default function CalendarTab({
     setOverrides({});
     setOpenDays({});
   };
+  // A period that is still being read shows placeholders, so it is not mistaken for one with nothing planned.
+  const reading = Boolean(live?.pending?.calendar);
+  const blank = reading && !calendarItems.length;
   const anyExpanded =
     calendarItems.some((p) => isExpanded(p.id)) ||
     days.some((day) => openDays[day]);
@@ -185,6 +188,11 @@ export default function CalendarTab({
           <button onClick={() => setDate(data.weekStart)}>
             {tr(live ? "本周" : "演示周")}
           </button>
+          {reading && (
+            <span className="cp-calendar-reading" role="status">
+              {tr("正在读取…")}
+            </span>
+          )}
         </div>
         <div className="cp-calendar-tools">
         <button
@@ -251,7 +259,8 @@ export default function CalendarTab({
               )}
             </Entry>
           ))}
-          {!calendarItems.length && (
+          {blank && <Loading label={tr("正在读取发布安排…")} />}
+          {!calendarItems.length && !blank && (
             <Empty
               title={tr("当前时段没有发布安排")}
               text={tr("可切换日期、目的地或工作空间。")}
@@ -274,7 +283,7 @@ export default function CalendarTab({
                 <span key={day}>{tr(day)}</span>
               ))}
             </div>
-            <div className="cp-calendar-grid">
+            <div className="cp-calendar-grid" aria-busy={blank || undefined}>
               {days.map((day) => {
                 const dayItems = calendarItems.filter((p) => p.date === day);
                 const open = isDayOpen(day);
@@ -325,6 +334,10 @@ export default function CalendarTab({
                           </>
                         )}
                       </Entry>
+                    ))}
+                  {blank &&
+                    Array.from({ length: calendarView === "month" ? 1 : 2 }, (_, i) => (
+                      <span key={i} className="cp-skeleton cp-skeleton-event" aria-hidden="true" />
                     ))}
                   {hidden > 0 && (
                     <button

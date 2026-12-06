@@ -1,7 +1,7 @@
 import { tr } from "../../uiText";
 import type { LiveCenterActions } from "./live";
 import { demandLabels, type PreviewDemand, type PreviewSpace, type PreviewTab } from "./model";
-import { Empty, Icon, shortDate } from "./parts";
+import { Empty, Loading, Icon, shortDate } from "./parts";
 
 export default function DemandsTab({
   live,
@@ -147,7 +147,10 @@ export default function DemandsTab({
             ))}
           </tbody>
         </table>
-        {!filteredDemands.length && (
+        {!filteredDemands.length && live?.pending?.demands && (
+          <Loading label={tr("正在读取需求…")} />
+        )}
+        {!filteredDemands.length && !live?.pending?.demands && (
           <Empty
             title={tr("没有匹配的需求")}
             text={tr("试试其他工作空间、状态或搜索词。")}

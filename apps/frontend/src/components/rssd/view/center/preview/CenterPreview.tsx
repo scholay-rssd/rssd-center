@@ -349,6 +349,7 @@ export default function CenterPreview({
         {tab === "channels" && (
           <ChannelsPreview
             liveMode={Boolean(live)}
+            loading={Boolean(live?.pending?.overview)}
             tools={live?.channelTools}
             spaces={spaces}
             destinations={data.destinations}
@@ -527,6 +528,7 @@ export default function CenterPreview({
           </form>
         </Drawer>
       )}
+      {live?.loading && <div className="cp-reading" aria-hidden="true" />}
       </div>
     </main>
   );

@@ -1,7 +1,7 @@
 import { tr } from "../../uiText";
 import type { LiveCenterActions } from "./live";
 import { demandLabels, type PreviewDemand, type PreviewSpace, type PreviewTab } from "./model";
-import { Empty, Icon } from "./parts";
+import { Empty, Icon, Loading } from "./parts";
 import { WorkspaceIcon } from "./PreviewIcons";
 
 export default function OverviewTab({
@@ -35,6 +35,10 @@ export default function OverviewTab({
   setTargetSpace: (workspaceId: string) => void;
   setSelectedTask: (id: string) => void;
 }) {
+  // Until the overview answers, the figures are unknown rather than zero.
+  const reading = Boolean(live?.pending?.overview) && !spaces.length;
+  const figure = (value: number) =>
+    reading ? <span className="cp-skeleton cp-skeleton-figure" aria-hidden="true" /> : value;
   return (
     <>
       <div className="cp-section-heading">
@@ -47,33 +51,33 @@ export default function OverviewTab({
           <Icon kind="arrow" />
         </button>
       </div>
-      <div className="cp-metrics">
+      <div className="cp-metrics" aria-busy={reading || undefined}>
         <div>
           <span>{tr("本周期交稿 / 目标")}</span>
           <strong>
-            {completed}
-            <small> / {total}</small>
+            {figure(completed)}
+            {!reading && <small> / {total}</small>}
           </strong>
           <p>{tr("按作品计数，分发次数单独记录")}</p>
         </div>
         <button onClick={() => taskView("queued")}>
           <span>{tr(demandLabels.queued)}</span>
           <strong>
-            {demandCount("queued")}
+            {figure(demandCount("queued"))}
           </strong>
           <p>{tr("已准备任务说明")}</p>
         </button>
         <button onClick={() => taskView("claimed")}>
           <span>{tr(demandLabels.claimed)}</span>
           <strong>
-            {demandCount("claimed")}
+            {figure(demandCount("claimed"))}
           </strong>
           <p>{tr("由已认领设备继续执行")}</p>
         </button>
         <button onClick={() => taskView("blocked")}>
           <span>{tr(demandLabels.blocked)}</span>
           <strong>
-            {demandCount("blocked")}
+            {figure(demandCount("blocked"))}
           </strong>
           <p>{tr("保留任务与已有结果")}</p>
         </button>
@@ -148,7 +152,10 @@ export default function OverviewTab({
                 ))}
               </tbody>
             </table>
-            {!spaces.length && (
+            {!spaces.length && live?.pending?.overview && (
+              <Loading label={tr("正在读取工作空间…")} rows={4} />
+            )}
+            {!spaces.length && !live?.pending?.overview && (
               <Empty
                 title={tr("请选择工作空间")}
                 text={tr("从右上角选择一个或多个工作空间。")}
@@ -195,7 +202,9 @@ export default function OverviewTab({
               (d.priority === "优先" && d.state === "queued"),
           ) && (
             <p className="cp-muted">
-              {tr("当前范围没有需要优先关注的任务。")}
+              {live?.pending?.demands && !demands.length
+                ? tr("正在读取需求…")
+                : tr("当前范围没有需要优先关注的任务。")}
             </p>
           )}
           <div className="cp-aside-note">

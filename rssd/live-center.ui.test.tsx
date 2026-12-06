@@ -169,3 +169,44 @@ test('an unavailable workspace in a legacy link falls back to authorized workspa
   await waitFor(()=>expect((screen.getByLabelText('工作空间') as HTMLSelectElement).value).toBe(''));
   expect(screen.queryByRole('option',{name:'unavailable'})).toBeNull();
 });
+
+test('a tab that is still being read says so instead of looking empty, and nothing waits for the overview',async()=>{
+  let answerOverview=()=>{},answerDemands=()=>{};
+  mockFetch.mockImplementation((path:string)=>{
+    if(path.startsWith('/rssd/v1/coordination/overview'))return new Promise(resolve=>{answerOverview=()=>resolve(center(path));});
+    if(path.startsWith('/rssd/v1/demands?'))return new Promise(resolve=>{answerDemands=()=>resolve(response([]));});
+    return Promise.resolve(center(path));
+  });
+  const asked=(prefix:string)=>mockFetch.mock.calls.filter(([path])=>String(path).startsWith(prefix)).length;
+  render(<RssdCenter/>);
+  // The tasks and the calendar are asked for while the overview is still unanswered, and the calendar once, for the week it opens on.
+  await waitFor(()=>expect(asked('/rssd/v1/coordination/calendar')).toBe(1));
+  expect(asked('/rssd/v1/demands?')).toBe(1);
+  expect(screen.getAllByText('正在读取工作空间…').length).toBeGreaterThan(0);
+  expect(screen.queryByText('请选择工作空间')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:/需求池/}));
+  expect(screen.getAllByText('正在读取需求…').length).toBeGreaterThan(0);
+  expect(screen.queryByText('没有匹配的需求')).toBeNull();
+  // Once the Center answers with nothing, the tab says it is empty.
+  answerOverview();answerDemands();
+  await screen.findByText('没有匹配的需求');
+  expect(screen.queryByText('正在读取需求…')).toBeNull();
+  expect(asked('/rssd/v1/coordination/calendar')).toBe(1);
+});
+
+test('moving the calendar shows that the new period is being read',async()=>{
+  let answerNext=()=>{};
+  mockFetch.mockImplementation((path:string)=>{
+    if(path.startsWith('/rssd/v1/coordination/calendar')&&mockFetch.mock.calls.filter(([p])=>String(p).startsWith('/rssd/v1/coordination/calendar')).length>1)
+      return new Promise(resolve=>{answerNext=()=>resolve(response({items:[],hasNext:false}));});
+    return Promise.resolve(center(path));
+  });
+  render(<RssdCenter initialView="calendar"/>);
+  fireEvent.click(await screen.findByRole('button',{name:'列表'}));
+  await screen.findByText('Fixture publication');
+  fireEvent.click(screen.getByRole('button',{name:'下一时段'}));
+  expect((await screen.findAllByText('正在读取发布安排…')).length).toBeGreaterThan(0);
+  expect(screen.queryByText('当前时段没有发布安排')).toBeNull();
+  answerNext();
+  await screen.findByText('当前时段没有发布安排');
+});
