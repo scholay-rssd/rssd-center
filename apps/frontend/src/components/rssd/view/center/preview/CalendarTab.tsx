@@ -49,9 +49,10 @@ function Entry({
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    // Collapsed: is the clamp cutting text off? Expanded: is it taller than two lines?
+    // Collapsed: is the text cut off, by the clamp or by the single row? Expanded: is it taller than two lines?
     const measure = () => {
-      if (!expanded) return setClipped(node.scrollHeight > node.clientHeight + 1);
+      if (!expanded)
+        return setClipped(node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1);
       const line = parseFloat(getComputedStyle(node).lineHeight);
       setClipped(!(line > 0) || node.clientHeight > line * 2 + 1);
     };
