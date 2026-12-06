@@ -29,13 +29,14 @@ drawn by the view in `apps/frontend/src/components/rssd/view/`:
 | 发布日历 | The only calendar; a drawer reschedules, retries or opens a publication | view |
 | 工作空间 | Board: every workspace with its sections and site; section rules; create a workspace | `workspaces.tsx`, `configuration.tsx` |
 | 人格 | Board: the persona library, who signs, which sections use a persona | `persona-voice.tsx` |
+| RSS 源 | Board: the feeds each workspace subscribes to, from the catalogue the owner uploads; no fetch state | `sources.tsx` (backend `rssd/sources.cjs`, see `SOURCES.md`) |
 | 流量标签 | Board: hot terms collected per platform | `labels.tsx` |
 | 全网热榜 | Board: the trending boards of other sites, one card per board, read from a NewsNow service beside the Center | `hot.tsx` (backend `rssd/hot.cjs`, see `HOT.md`) |
 | 站点数据 | Board: daily GA4 and Clarity aggregates per site, top pages linked to published works, traffic channels, archive freshness | `site-metrics.tsx` (backend `rssd/site-metrics.cjs`) |
 | 发布渠道 | Destinations and their state; add or edit one, connect social accounts | view, `channels-admin.tsx` |
 | 设置 | Devices, health, guestbook review, account | `settings.tsx`, `health.tsx`, `guestbook.tsx` |
 
-The first four are the 生产 group, the five boards the 看板 group, and the last
+The first four are the 生产 group, the six boards the 看板 group, and the last
 two the 配置 group. A board is handed to the view through `live.boards`; the
 view draws its tab and keeps it mounted once opened.
 
@@ -72,7 +73,7 @@ class on `<body>` (`mode.ts`), toggled from the top bar.
 
 ## Links
 
-`?view=overview|demands|works|calendar|channels|workspaces|personas|labels|hot|metrics|settings`
+`?view=overview|demands|works|calendar|channels|workspaces|personas|sources|labels|hot|metrics|settings`
 selects a tab.
 Earlier `?tab=` links keep working: `goals` opens the goals drawer on the
 overview; `demands`, `works` and `calendar` open their tabs; `publications`

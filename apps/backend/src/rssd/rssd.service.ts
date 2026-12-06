@@ -23,6 +23,7 @@ const { RssdExistingSitePublish } = require('../../../../rssd/existing-site-publ
 const { WritingDefaults } = require('../../../../rssd/writing-defaults.cjs');
 const { RssdAnnotations } = require('../../../../rssd/annotations.cjs');
 const { RssdMounts } = require('../../../../rssd/mounts.cjs');
+const { RssdSources } = require('../../../../rssd/sources.cjs');
 const { RssdOpsMessages } = require('../../../../rssd/ops-messages.cjs');
 
 @Injectable()
@@ -43,6 +44,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly existingSitePublish: any;
   readonly annotations: any;
   readonly mounts: any;
+  readonly sources: any;
   readonly ops: any;
   private opsTimer?: ReturnType<typeof setInterval>;
   private timer?: ReturnType<typeof setInterval>;
@@ -50,6 +52,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.store = new RssdStore(prisma,{writingDefaults:new WritingDefaults()});
     // The store asks the mount library which persona writes a work when a demand is claimed.
     this.mounts = this.store.mounts = new RssdMounts(this.store);
+    this.sources = new RssdSources(this.store);
     this.coordination = new RssdCoordination(this.store);
     this.existingSitePublish = new RssdExistingSitePublish(this.store);
     this.ops = new RssdOpsMessages(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
