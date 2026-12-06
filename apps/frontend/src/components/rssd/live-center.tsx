@@ -16,6 +16,7 @@ import { SettingsPanel, type SettingsSection } from './settings';
 import { WorkspacesBoard } from './workspaces';
 import { PersonaLibrary } from './persona-voice';
 import { CenterLabels } from './labels';
+import { CenterHot } from './hot';
 import { SiteMetricsPanel } from './site-metrics';
 import { GoalsDrawer, NewDemandDrawer } from './planning';
 import { AccountsDrawer, DestinationDrawer } from './channels-admin';
@@ -24,7 +25,7 @@ type Row = Record<string, any>;
 type Kind = 'overview' | 'demands' | 'calendar';
 type Overlay = { kind: 'demand'; source?: DemandSource } | { kind: 'goals'; workspaceId?: string } | { kind: 'destination'; destinationId?: string } | { kind: 'accounts'; focusId?: string } | null;
 const PAGE = 200;
-const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'workspaces', 'personas', 'labels', 'metrics', 'settings'];
+const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'workspaces', 'personas', 'labels', 'hot', 'metrics', 'settings'];
 /** Where each earlier `?tab=` link leads now that its screen is part of the one interface. */
 const movedTabs: Record<string, { view: PreviewTab; section?: SettingsSection; overlay?: 'goals' }> = {
   overview: { view: 'overview' }, goals: { view: 'overview', overlay: 'goals' }, demands: { view: 'demands' }, works: { view: 'works' },
@@ -131,6 +132,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
         { id: 'workspaces', label: '工作空间', render: shown => keep('workspaces', shown, () => <section className="ca-panel" aria-label="工作空间看板"><WorkspacesBoard api={api} registry={registry} overview={base?.overview || null} reload={loadRegistry} onGoals={workspaceId => setOverlay({ kind: 'goals', workspaceId })} initialWorkspace={initialWorkspace} /></section>) },
         { id: 'personas', label: '人格', render: shown => keep('personas', shown, () => <section className="ca-panel" aria-label="人格看板"><PersonaLibrary api={api} registry={registry} /></section>) },
         { id: 'labels', label: '流量标签', render: shown => keep('labels', shown, () => <section className="ca-panel" aria-label="流量标签看板"><CenterLabels api={api} /></section>) },
+        { id: 'hot', label: '全网热榜', render: shown => keep('hot', shown, () => <section className="ca-panel" aria-label="全网热榜看板"><CenterHot api={api} /></section>) },
       ],
       settings: shown => keep('settings', shown, () => <SettingsPanel api={api} registry={registry} initialSection={moved?.section} workspaceId={initialWorkspace} />),
       metrics: shown => keep('metrics', shown, () => <SiteMetricsPanel api={api} />),

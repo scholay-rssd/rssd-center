@@ -94,3 +94,22 @@
 /* A file picker drawn as the primary button: the label is the control. */
 .rssd-desktop label.cp-primary.ca-inline{padding:8px 12px;border-radius:6px;line-height:1.4;font-size:inherit;color:var(--panel,#fff);cursor:pointer;white-space:nowrap}
 .rssd-desktop .ca-note+.ca-board-facts{margin-top:20px}
+/* 全网热榜 (hot.tsx): one card per board, a title per line. */
+.rssd-desktop .ca-hot-tools{display:flex;align-items:center;gap:10px;flex:none}
+.rssd-desktop .ca-hot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;align-items:start}
+.rssd-desktop .ca-hot-card{display:grid;gap:8px;min-width:0;padding:14px 16px 12px;border:1px solid var(--cp-line);border-radius:8px;background:var(--cp-surface)}
+.rssd-desktop .ca-hot-card header{display:flex;align-items:baseline;gap:10px}
+.rssd-desktop .ca-hot-card h3{margin:0;font-size:14px;font-weight:600}
+.rssd-desktop .ca-hot-card header time{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap}
+.rssd-desktop .ca-hot-card ol{display:grid;margin:0;padding:0;list-style:none}
+.rssd-desktop .ca-hot-card li{display:flex;align-items:baseline;gap:8px;min-width:0;padding:6px 0;border-top:1px solid var(--cp-line);font-size:13px;line-height:1.45}
+.rssd-desktop .ca-hot-card li:first-child{border-top:0}
+.rssd-desktop .ca-hot-card li>a,.rssd-desktop .ca-hot-card li>span:not(.ca-hot-rank){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);text-decoration:none}
+.rssd-desktop .ca-hot-card li>a:hover,.rssd-desktop .ca-hot-card li>a:focus-visible{color:var(--cp-accent);text-decoration:underline}
+.rssd-desktop .ca-hot-rank{flex:none;width:18px;text-align:right;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rssd-desktop .ca-hot-rank[data-top]{color:var(--cp-accent);font-weight:600}
+.rssd-desktop .ca-hot-card li em{flex:none;padding:0 4px;border:1px solid currentColor;border-radius:4px;font-style:normal;font-size:10.5px;line-height:1.5;color:var(--cp-accent)}
+.rssd-desktop .ca-hot-card li small{flex:none;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--muted)}
+.rssd-desktop .ca-hot-card>.cp-text-button{justify-self:start}
+.rssd-desktop .ca-hot-card>.ca-note{margin:0}
+@media(max-width:760px){.rssd-desktop .ca-hot-tools{flex-wrap:wrap}.rssd-desktop .ca-hot-grid{grid-template-columns:minmax(0,1fr)}}

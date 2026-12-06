@@ -237,6 +237,20 @@ CREATE TABLE IF NOT EXISTS rssd_site_metrics_runs (
  "startedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"finishedAt" TIMESTAMPTZ(3),PRIMARY KEY ("orgId",id)
 );
 CREATE INDEX IF NOT EXISTS rssd_site_metrics_runs_source ON rssd_site_metrics_runs ("orgId",source,"startedAt");
+-- Hot lists: the trending boards of other sites, read from a NewsNow service (see hot.cjs, HOT.md). A source row is
+-- the state of the reads of one board, and an item row is one title on one board, moved to each read it appears in. The
+-- items of a board's latest read are the ones whose "lastSeenAt" equals the source's "lastSuccessAt".
+CREATE TABLE IF NOT EXISTS rssd_hot_sources (
+ "orgId" TEXT NOT NULL,"sourceId" TEXT NOT NULL,state TEXT NOT NULL CHECK (state IN ('ready','failed')),
+ "lastAttemptAt" TIMESTAMPTZ(3) NOT NULL,"lastSuccessAt" TIMESTAMPTZ(3),"listedAt" TIMESTAMPTZ(3),items INTEGER NOT NULL DEFAULT 0,
+ failures INTEGER NOT NULL DEFAULT 0,error TEXT,PRIMARY KEY ("orgId","sourceId")
+);
+CREATE TABLE IF NOT EXISTS rssd_hot_items (
+ "orgId" TEXT NOT NULL,"sourceId" TEXT NOT NULL,"itemId" TEXT NOT NULL,title TEXT NOT NULL,url TEXT,"mobileUrl" TEXT,info TEXT,
+ rank INTEGER NOT NULL,"bestRank" INTEGER NOT NULL,"firstSeenAt" TIMESTAMPTZ(3) NOT NULL,"lastSeenAt" TIMESTAMPTZ(3) NOT NULL,
+ PRIMARY KEY ("orgId","sourceId","itemId")
+);
+CREATE INDEX IF NOT EXISTS rssd_hot_items_seen ON rssd_hot_items ("orgId","sourceId","lastSeenAt");
 -- Operations messages: allowlisted maintenance actions relayed to one device (see ops-messages.cjs, OPS-MESSAGES.md).
 CREATE TABLE IF NOT EXISTS rssd_ops_messages (
  "orgId" TEXT NOT NULL,id TEXT NOT NULL,"requestId" TEXT NOT NULL,"requestHash" TEXT NOT NULL,
