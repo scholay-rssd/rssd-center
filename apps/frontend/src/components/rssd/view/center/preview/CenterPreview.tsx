@@ -84,18 +84,35 @@ export default function CenterPreview({
   useEffect(()=>{if(!live)return;setData(live.data);setScope(old=>{const ids=live.data.spaces.map(s=>s.id);if(!liveLoaded.current&&ids.length){liveLoaded.current=true;return initialWorkspace&&ids.includes(initialWorkspace)?[initialWorkspace]:ids;}return old.filter(id=>ids.includes(id));});},[live?.data]);
   useEffect(()=>{if(live&&targetSpace){live.manage('goals',targetSpace);setTargetSpace(null);}},[targetSpace,live]);
   const hasAssistant = !live || Boolean(live.assistant);
-  const shownTabs: Array<[PreviewTab, string]> = [
-    tabs[0],
-    tabs[1],
-    ...(live?.works ? [["works", "作品库"] as [PreviewTab, string]] : []),
-    tabs[2],
-    tabs[3],
-    ...(hasAssistant ? [tabs[4]] : []),
-    ...(live?.settings ? [["settings", "设置"] as [PreviewTab, string]] : []),
-    ...(live?.legacy ? [[legacyTab[0], live.legacyLabel || legacyTab[1]] as [PreviewTab, string]] : []),
-  ];
-  // The tabs that list work across workspaces; the library and settings choose their own.
-  const scoped = tab !== "works" && tab !== "settings" && tab !== "legacy";
+  // The sidebar groups its tabs: the work itself, the boards that watch it, and what configures it.
+  const groups = (
+    [
+      [
+        "生产",
+        [
+          tabs[0],
+          tabs[1],
+          ...(live?.works ? [["works", "作品库"] as [PreviewTab, string]] : []),
+          tabs[2],
+          ...(hasAssistant ? [tabs[4]] : []),
+          ...(live?.legacy ? [[legacyTab[0], live.legacyLabel || legacyTab[1]] as [PreviewTab, string]] : []),
+        ],
+      ],
+      [
+        "看板",
+        [
+          ...(live?.boards || []).map((board) => [board.id, board.label] as [PreviewTab, string]),
+          ...(live?.metrics ? [["metrics", "站点数据"] as [PreviewTab, string]] : []),
+        ],
+      ],
+      [
+        "配置",
+        [tabs[3], ...(live?.settings ? [["settings", "设置"] as [PreviewTab, string]] : [])],
+      ],
+    ] as Array<[string, Array<[PreviewTab, string]>]>
+  ).filter(([, items]) => items.length);
+  // The tabs that list work across workspaces; the library, the boards and settings choose their own.
+  const scoped = ["overview", "demands", "calendar", "channels", "assistant"].includes(tab);
   const scopeName =
     scope.length === data.spaces.length
       ? tr("全部工作空间")
@@ -198,16 +215,23 @@ export default function CenterPreview({
           </span>
         </div>
         <nav className="cp-side-nav" aria-label={tr("中心功能")}>
-          {shownTabs.map(([id, label]) => (
-            <button
-              key={id}
-              aria-current={tab === id ? "page" : undefined}
-              onClick={() => changeTab(id)}
-            >
-              <NavigationIcon tab={id} />
-              {tr(label)}
-              {id === "demands" && <span>{demandCount("queued")}</span>}
-            </button>
+          {groups.map(([name, items]) => (
+            <div key={name} className="cp-side-group" role="group" aria-label={tr(name)}>
+              <span className="cp-side-group-title" aria-hidden="true">
+                {tr(name)}
+              </span>
+              {items.map(([id, label]) => (
+                <button
+                  key={id}
+                  aria-current={tab === id ? "page" : undefined}
+                  onClick={() => changeTab(id)}
+                >
+                  <NavigationIcon tab={id} />
+                  {tr(label)}
+                  {id === "demands" && <span>{demandCount("queued")}</span>}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="cp-side-foot">
@@ -286,6 +310,14 @@ export default function CenterPreview({
       {live?.works && (
         <div hidden={tab !== "works"}>{live.works(tab === "works")}</div>
       )}
+      {live?.metrics && (
+        <div hidden={tab !== "metrics"}>{live.metrics(tab === "metrics")}</div>
+      )}
+      {live?.boards?.map((board) => (
+        <div key={board.id} hidden={tab !== board.id}>
+          {board.render(tab === board.id)}
+        </div>
+      ))}
       {live?.settings && (
         <div hidden={tab !== "settings"}>{live.settings(tab === "settings")}</div>
       )}
@@ -345,6 +377,7 @@ export default function CenterPreview({
         {tab === "channels" && (
           <ChannelsPreview
             liveMode={Boolean(live)}
+            loading={Boolean(live?.pending?.overview)}
             tools={live?.channelTools}
             spaces={spaces}
             destinations={data.destinations}
@@ -390,8 +423,11 @@ export default function CenterPreview({
             setSelectedTask(null);
             setNotice(tr("任务调整已应用到预览，未提交中心。"));
           }}
-          onRelease={live?.releaseDemand && (task.state === "claimed" || task.state === "blocked") ? () => {
+          onRelease={live?.releaseDemand && (task.state === "claimed" || task.state === "blocked" && !task.setAside) ? () => {
             void live.releaseDemand!(task).then(()=>{setSelectedTask(null);setNotice(tr("认领已释放，任务回到待领取。"));}).catch(e=>setNotice(e instanceof Error ? e.message : String(e)));
+          } : undefined}
+          onCancel={live?.cancelDemand && task.setAside ? () => {
+            void live.cancelDemand!(task).then(()=>{setSelectedTask(null);setNotice(tr("任务已撤销。"));}).catch(e=>setNotice(e instanceof Error ? e.message : String(e)));
           } : undefined}
           onClaim={live && !live.claim ? undefined : () => {
             if(live){void live.claim!(task).then(()=>{setSelectedTask(null);setNotice(tr("已请求本机执行，请查看实际认领状态。"));}).catch(e=>setNotice(String(e)));return;}
@@ -523,6 +559,7 @@ export default function CenterPreview({
           </form>
         </Drawer>
       )}
+      {live?.loading && <div className="cp-reading" aria-hidden="true" />}
       </div>
     </main>
   );

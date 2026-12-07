@@ -16,6 +16,10 @@ function admin(ctx) { if (!ctx?.admin || !ctx.orgId) p.fail('Owner access requir
 function safeDemand(row) { if (!row) return null; const {claimToken, ...rest} = row; return rest; }
 const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
 const DEMAND_STATES = ['queued','claimed','blocked','completed','cancelled'];
+// A claim fails with these when the fault lies with one demand or its section, not with the claim: the section is no
+// longer in its workspace, the published rules have none for it that resolve, or the rules the demand froze on an
+// earlier claim no longer validate. Such a demand is set aside; any other failure fails the claim.
+const UNCLAIMABLE = ['section_removed','writing_defaults_scope','writing_defaults_invalid'];
 // One implementation decides whether a topic repeats: contracts/topic-repeat.mjs in the rssd repository,
 // copied here unchanged. It is an ES module, so it is loaded once on first use.
 let topicRepeat;
@@ -110,8 +114,14 @@ class RssdStore {
     admin(ctx); const value=p.workspace(input);p.integer(baseRevision,'baseRevision');
     return this.transaction(async db => {
       await lock(db,ctx.orgId+':workspace:'+value.id);
-      const old=await one(db,'SELECT revision FROM rssd_workspaces WHERE "orgId"=$1 AND id=$2',ctx.orgId,value.id);
+      const old=await one(db,'SELECT revision,payload FROM rssd_workspaces WHERE "orgId"=$1 AND id=$2',ctx.orgId,value.id);
       if ((old?.revision || 0)!==baseRevision) p.fail('Workspace changed; reload before saving',409,'revision_conflict');
+      // A section leaves its workspace only once none of its demands is open: no claim could place a queued one, and
+      // the device holding one could no longer deliver it.
+      const removed=(old?.payload.sections||[]).map(s=>s.id).filter(id=>!value.sections.some(s=>s.id===id));
+      const open=removed.length?await rows(db,`SELECT "sectionId",count(*)::int AS count FROM rssd_demands WHERE "orgId"=$1 AND "workspaceId"=$2
+        AND state IN ('queued','claimed','blocked') AND "sectionId" IN (SELECT jsonb_array_elements_text($3::jsonb)) GROUP BY "sectionId" ORDER BY "sectionId"`,ctx.orgId,value.id,encoded(removed)):[];
+      if(open.length)p.fail('A section with open demands cannot be removed; finish or cancel them first: '+open.map(row=>row.sectionId+' ('+row.count+')').join(', '),409,'section_in_use');
       for(const section of value.sections) await this.validateTargets(db,ctx,value.id,section.policy);
       const result=await one(db,`INSERT INTO rssd_workspaces ("orgId",id,revision,payload) VALUES ($1,$2,$3,$4::jsonb)
         ON CONFLICT ("orgId",id) DO UPDATE SET revision=EXCLUDED.revision,payload=EXCLUDED.payload,"updatedAt"=CURRENT_TIMESTAMP RETURNING *`,ctx.orgId,value.id,baseRevision+1,encoded(value));
@@ -124,34 +134,51 @@ class RssdStore {
       if(!destination || !destination.workspaceIds.includes(workspaceId)) p.fail('Destination is not configured for this workspace',400,'invalid_destination');
     }
   }
+  /**
+   * A device's workspace scope as {allWorkspaces, workspaceIds}. "All" covers every workspace of the organization,
+   * including ones created later; otherwise at least one listed workspace, each of which must exist.
+   */
+  async workerScope(db, ctx, input) {
+    if(input.allWorkspaces!==undefined&&typeof input.allWorkspaces!=='boolean')p.fail('Invalid allWorkspaces option');
+    if(input.allWorkspaces===true)return {allWorkspaces:true,workspaceIds:[]};
+    const workspaceIds=[...new Set(p.array(input.workspaceIds,'workspaceIds').map(x=>p.id(x)))].sort();
+    if(!workspaceIds.length)p.fail('Select at least one workspace');
+    for(const workspaceId of workspaceIds)await this.workspace(db,ctx,workspaceId);
+    return {allWorkspaces:false,workspaceIds};
+  }
+  /** The workspaces a device row may use now: every current workspace for an all-workspaces device. */
+  async workerWorkspaces(db, worker) {
+    if(!worker.allWorkspaces)return Array.isArray(worker.workspaceIds)?worker.workspaceIds:[];
+    return (await rows(db,'SELECT id FROM rssd_workspaces WHERE "orgId"=$1 ORDER BY id',worker.orgId)).map(row=>row.id);
+  }
   async createWorker(ctx, input) {
     admin(ctx);const name=p.text(input.name,'worker name',200);
-    const workspaceIds=[...new Set(p.array(input.workspaceIds,'workspaceIds').map(x=>p.id(x)))];
-    if(!workspaceIds.length)p.fail('Select at least one workspace');
-    for(const workspaceId of workspaceIds)await this.workspace(this.db,ctx,workspaceId);
-    // "RSSD Center": the key also opens the Center's own data in Obsidian (topic pool, publications, overview) for
-    // its workspaces. It is a grant like publication scheduling, so it shows and can be revoked with the device.
+    // Every device key opens the Center view of its workspaces, so the former `center` option is accepted
+    // for older clients and ignored.
     if(input.center!==undefined&&typeof input.center!=='boolean')p.fail('Invalid center option');
-    const id=randomUUID(),token='rssd_device_'+randomBytes(36).toString('base64url'),center=input.center===true;
+    const scope=await this.workerScope(this.db,ctx,input);
+    const id=randomUUID(),token='rssd_device_'+randomBytes(36).toString('base64url');
     await this.transaction(async db=>{
-      await execute(db,'INSERT INTO rssd_workers ("orgId",id,name,"tokenHash","workspaceIds") VALUES ($1,$2,$3,$4,$5::jsonb)',ctx.orgId,id,name,p.hash(token),encoded(workspaceIds));
-      if(center)await execute(db,`INSERT INTO rssd_worker_grants ("orgId",id,"workerId",operation,"workspaceIds","destinationIds","grantedBy") VALUES ($1,$2,$3,'center',$4::jsonb,'[]'::jsonb,$5)`,
-        ctx.orgId,randomUUID(),id,encoded([...workspaceIds].sort()),ctx.userId||'owner');
+      await execute(db,'INSERT INTO rssd_workers ("orgId",id,name,"tokenHash","workspaceIds","allWorkspaces") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',ctx.orgId,id,name,p.hash(token),encoded(scope.workspaceIds),scope.allWorkspaces);
+      await audit(db,ctx,'worker.create',{id,name,...scope});
     });
-    return {id,name,workspaceIds,center,token};
+    return {id,name,...scope,center:true,token};
   }
   async authenticate(token) {
     if(typeof token!=='string'||!/^rssd_device_[A-Za-z0-9_-]{48}$/.test(token))p.fail('Invalid device credential',401,'unauthorized');
     const worker=await one(this.db,'SELECT * FROM rssd_workers WHERE "tokenHash"=$1 AND "revokedAt" IS NULL',p.hash(token));
     if(!worker)p.fail('Device credential revoked or unknown',401,'unauthorized');
     const grants=await rows(this.db,'SELECT id,operation,"workspaceIds","destinationIds" FROM rssd_worker_grants WHERE "orgId"=$1 AND "workerId"=$2 AND "revokedAt" IS NULL ORDER BY "createdAt",id',worker.orgId,worker.id);
-    return {orgId:worker.orgId,workerId:worker.id,workspaceIds:worker.workspaceIds,admin:false,grants};
+    // workspaceIds is always the expanded list, so every scope check keeps working with an array, and a workspace
+    // created later is in scope on the next request of an all-workspaces device. Every key opens the Center view.
+    return {orgId:worker.orgId,workerId:worker.id,workspaceIds:await this.workerWorkspaces(this.db,worker),allWorkspaces:worker.allWorkspaces===true,center:true,admin:false,grants};
   }
   async workers(ctx) {
     admin(ctx);
-    const list=await rows(this.db,'SELECT id,name,"workspaceIds",state,details,"heartbeatAt","revokedAt" FROM rssd_workers WHERE "orgId"=$1 ORDER BY "createdAt"',ctx.orgId);
+    const list=await rows(this.db,'SELECT id,name,"workspaceIds","allWorkspaces",state,details,"heartbeatAt","revokedAt","updatedAt" FROM rssd_workers WHERE "orgId"=$1 ORDER BY "createdAt"',ctx.orgId);
     const grants=await rows(this.db,'SELECT id,"workerId",operation,"workspaceIds","destinationIds","grantedBy","revokedAt","createdAt" FROM rssd_worker_grants WHERE "orgId"=$1 ORDER BY "createdAt",id',ctx.orgId);
-    return list.map(worker=>({...worker,grants:grants.filter(grant=>grant.workerId===worker.id)}));
+    const all=(await rows(this.db,'SELECT id FROM rssd_workspaces WHERE "orgId"=$1 ORDER BY id',ctx.orgId)).map(row=>row.id);
+    return list.map(worker=>({...worker,effectiveWorkspaceIds:worker.allWorkspaces?all:worker.workspaceIds,grants:grants.filter(grant=>grant.workerId===worker.id)}));
   }
   async expireStaleClaims(db,orgId) {
     const expired=await rows(db,`UPDATE rssd_demands SET state='queued',"workerId"=NULL,"claimToken"=NULL,generation=generation+1,
@@ -176,6 +203,10 @@ class RssdStore {
   }
   async createDemand(ctx,input) {
     const value=p.demand(input);const storeOnly=storeOnlyAsserted(input);
+    // Who placed the order: the caller says person or agent; the Center, not the caller, names the device.
+    // An order the owner places in the Center without saying is a person's.
+    if(value.origin){delete value.origin.workerId;if(ctx.workerId)value.origin.workerId=ctx.workerId;}
+    else if(!ctx.workerId&&ctx.userId)value.origin={by:'person'};
     if(storeOnly){
       if(!ctx.workerId)p.fail('Store-only translate requires a device credential',403,'forbidden');
       if(value.kind!=='translate')p.fail('storeOnly is only valid on translate demands',400,'store_only_unsupported');
@@ -184,6 +215,9 @@ class RssdStore {
     if(allowRepeat&&!ctx.admin)p.fail('Only the owner may queue a repeated topic',403,'forbidden');
     const {section}=await this.demandSection(this.db,ctx,value);
     await this.writable(this.db,ctx,value.workspaceId);
+    // A write demand's claim freezes the published writing rules of its section. Where they have none for the
+    // section that resolve no claim could, so the demand is refused here rather than queued.
+    if(value.kind==='write'&&this.writingDefaults)await this.writingDefaults.sectionRules(value.workspaceId,value.sectionId);
     if(!value.source){
       // The repeat check and the insert share one lock per section, so two devices cannot queue the same
       // topic at once. An identity that already exists is reported as before, without a repeat check.
@@ -351,23 +385,35 @@ class RssdStore {
           if(!targetedStoreOnly && storeOnly)p.fail('Demand is not a store-only translate',409,'not_store_only');
         }
       }
-      const demand=await one(db,`SELECT * FROM rssd_demands d WHERE "orgId"=$1 AND state='queued'
-        AND "workspaceId" IN (SELECT jsonb_array_elements_text($2::jsonb))
-        AND NOT EXISTS (SELECT 1 FROM rssd_migrations m WHERE m."orgId"=d."orgId" AND m."workspaceId"=d."workspaceId" AND m.state<>'active')
-        AND ($3::text IS NULL OR id=$3) AND ($4='[]' OR "sectionId" IN (SELECT jsonb_array_elements_text($4::jsonb)))
-        AND (
-          ($5::boolean AND payload->>'storeOnly'='true')
-          OR (NOT $5::boolean AND coalesce(payload->>'storeOnly','')<>'true')
-        )
-        ORDER BY priority DESC,(coalesce(payload->>'storeOnlyWorkerId','')=$6) DESC,"createdAt",id FOR UPDATE SKIP LOCKED LIMIT 1`,ctx.orgId,encoded(workspaceIds),demandId,encoded(sectionIds),storeOnly,ctx.workerId);
+      // Demands set aside for their section return to the queue once it is back in its workspace or has writing rules.
+      await this.returnSetAside(db,ctx,workspaceIds);
+      // A demand whose section is no longer in its workspace, or whose writing rules cannot be frozen, could never be
+      // claimed. A claim that names it says why; any other claim sets it aside and takes the next one, so such a
+      // demand cannot stop every later claim.
+      let demand,placed,writingDefaults=null;
+      for(;;){
+        demand=await one(db,`SELECT * FROM rssd_demands d WHERE "orgId"=$1 AND state='queued'
+          AND "workspaceId" IN (SELECT jsonb_array_elements_text($2::jsonb))
+          AND NOT EXISTS (SELECT 1 FROM rssd_migrations m WHERE m."orgId"=d."orgId" AND m."workspaceId"=d."workspaceId" AND m.state<>'active')
+          AND ($3::text IS NULL OR id=$3) AND ($4='[]' OR "sectionId" IN (SELECT jsonb_array_elements_text($4::jsonb)))
+          AND (
+            ($5::boolean AND payload->>'storeOnly'='true')
+            OR (NOT $5::boolean AND coalesce(payload->>'storeOnly','')<>'true')
+          )
+          ORDER BY priority DESC,(coalesce(payload->>'storeOnlyWorkerId','')=$6) DESC,"createdAt",id FOR UPDATE SKIP LOCKED LIMIT 1`,ctx.orgId,encoded(workspaceIds),demandId,encoded(sectionIds),storeOnly,ctx.workerId);
+        if(!demand)break;
+        try{placed=await this.claimSection(db,ctx,demand);writingDefaults=this.writingDefaults?await this.writingDefaults.freeze(demand):null;break;}
+        catch(error){if(demandId||!UNCLAIMABLE.includes(error?.code))throw error;await this.setAside(db,ctx,demand,error);}
+      }
       if(!demand){
         if(demandId){
-          const held=await one(db,'SELECT id,state FROM rssd_demands WHERE "orgId"=$1 AND id=$2',ctx.orgId,demandId);
+          const held=await one(db,`SELECT state,"workspaceId",payload->>'setAside' AS "setAside",payload->>'lastError' AS "lastError" FROM rssd_demands WHERE "orgId"=$1 AND id=$2`,ctx.orgId,demandId);
+          if(held?.setAside && ctx.workspaceIds.includes(held.workspaceId))p.fail('Demand is set aside: '+held.lastError,409,held.setAside);
           if(held && ['claimed','blocked'].includes(held.state))p.fail('Demand is claimed by another device',409,'claim_conflict');
         }
         return null;
       }
-      const {row,section}=await this.demandSection(db,ctx,demand);
+      const {row,section}=placed;
       const destinations=[];
       for(const target of section.policy.targets){
         const destination=await one(db,'SELECT id,name,kind,config FROM rssd_destinations WHERE "orgId"=$1 AND id=$2',ctx.orgId,target.destinationId);
@@ -375,7 +421,6 @@ class RssdStore {
         const channel=destination.kind==='postiz'?await one(db,'SELECT "providerIdentifier" FROM "Integration" WHERE "organizationId"=$1 AND id=$2',ctx.orgId,destination.config.integrationId):null;
         destinations.push({...target,name:destination.name,kind:destination.kind,...(channel?{platform:channel.providerIdentifier}:{})});
       }
-      const writingDefaults=this.writingDefaults?await this.writingDefaults.freeze(demand):null;
       // Which persona writes this work is decided now and frozen with the other rules. A decision left by an
       // earlier claim that was released is not carried over.
       const {voiceDecision:_,personaRecordVersion:_format,...queued}=demand.payload;
@@ -391,6 +436,64 @@ class RssdStore {
       return this.mounts?this.mounts.attach(db,ctx.orgId,result):result;
     });
   }
+  /**
+   * The workspace and section a claim places a demand in (demandSection). A demand whose section is no longer in its
+   * workspace, nor among the retired sections an imported work may still use, fails with section_removed (409): no
+   * claim can place it until the section is back. Workspaces are never deleted, so not_found means the section.
+   */
+  async claimSection(db,ctx,demand) {
+    try{return await this.demandSection(db,ctx,demand);}
+    catch(error){if(error?.code!=='not_found')throw error;p.fail('Section '+demand.workspaceId+'/'+demand.sectionId+' is no longer in its Center workspace',409,'section_removed');}
+  }
+  /**
+   * Sets aside a queued demand that no claim can take: it becomes blocked, held by no device, with the reason in
+   * `lastError` and the error code in `setAside`. Where the fault lies with its section (section_removed,
+   * writing_defaults_scope), every queued demand there that a claim would set aside for the same reason goes with
+   * it, so no claim works through them one by one. Set-aside demands have no claim expiry, so expiry never returns
+   * them to the queue; those of a section return once it is back in its workspace or the published rules resolve
+   * there again (returnSetAside). The owner may also release or cancel one, and a device may cancel one.
+   */
+  async setAside(db,ctx,demand,error) {
+    const reason=String(error.message).slice(0,2000);
+    // Only demands a claim would plainly set aside go with it; any other is left for a claim to reach. A section no
+    // longer in its workspace places nothing but an English translation of a Chinese edition, which an imported work
+    // may still claim in a retired section (workSection). A section without rules stops the write demands with no
+    // rules frozen and no edition delivered, whose claim would freeze its current rules (WritingDefaults.freeze).
+    const ids=(await rows(db,`SELECT id FROM rssd_demands WHERE "orgId"=$1 AND state='queued' AND (id=$2 OR ("workspaceId"=$4 AND "sectionId"=$5 AND (
+        ($3::text='section_removed' AND NOT (kind='translate' AND payload->'source'->>'locale'='zh-CN'))
+        OR ($3::text='writing_defaults_scope' AND kind='write' AND NOT (payload ? 'writingDefaults') AND coalesce(payload->'submittedLocales','[]'::jsonb)='[]'::jsonb))))
+      FOR UPDATE SKIP LOCKED`,ctx.orgId,demand.id,error.code,demand.workspaceId,demand.sectionId)).map(row=>row.id);
+    await execute(db,`UPDATE rssd_demands SET state='blocked',"workerId"=NULL,"claimToken"=NULL,generation=generation+1,
+      payload=(payload - 'claimExpiresAt') || jsonb_build_object('lastError',$3::text,'setAside',$4::text),"updatedAt"=CURRENT_TIMESTAMP
+      WHERE "orgId"=$1 AND id IN (SELECT jsonb_array_elements_text($2::jsonb))`,ctx.orgId,encoded(ids),reason,error.code);
+    await audit(db,{orgId:ctx.orgId,userId:'center'},'demand.set-aside',{ids,workerId:ctx.workerId,code:error.code,reason});
+  }
+  /**
+   * Returns to the queue the demands in these workspaces that were set aside for their section, once that is put
+   * right: those set aside because the section had left its workspace once it is back there (section_removed), and
+   * those set aside because the published rules had none for it once those resolve there (writing_defaults_scope;
+   * while the rules cannot be read, none of these returns). Only demands that return are locked.
+   */
+  async returnSetAside(db,ctx,workspaceIds) {
+    const sections=await rows(db,`SELECT DISTINCT d."workspaceId",d."sectionId",d.payload->>'setAside' AS code,
+      w.payload->'sections' @> jsonb_build_array(jsonb_build_object('id',d."sectionId")) AS present
+      FROM rssd_demands d JOIN rssd_workspaces w ON w."orgId"=d."orgId" AND w.id=d."workspaceId" WHERE d."orgId"=$1 AND d.state='blocked'
+      AND d.payload->>'setAside' IN ('section_removed','writing_defaults_scope') AND d."workspaceId" IN (SELECT jsonb_array_elements_text($2::jsonb))`,ctx.orgId,encoded(workspaceIds));
+    const ready=sections.filter(s=>s.code==='section_removed'&&s.present);
+    const unruled=this.writingDefaults?sections.filter(s=>s.code==='writing_defaults_scope'):[];
+    if(unruled.length){
+      let catalog=null;
+      try{catalog=await this.writingDefaults.catalog();}catch(e){if(e.code!=='writing_defaults_unavailable')throw e;}
+      if(catalog)for(const s of unruled)
+        if(await this.writingDefaults.sectionRules(s.workspaceId,s.sectionId,catalog).then(()=>true,e=>{if(e.code!=='writing_defaults_scope')throw e;return false;}))ready.push(s);
+    }
+    if(!ready.length)return;
+    const returned=await rows(db,`UPDATE rssd_demands SET state='queued',generation=generation+1,payload=(payload - 'setAside') || jsonb_build_object('lastError',NULL),
+      "updatedAt"=CURRENT_TIMESTAMP WHERE "orgId"=$1 AND id IN (SELECT id FROM rssd_demands WHERE "orgId"=$1 AND state='blocked'
+      AND (payload->>'setAside')||' '||"workspaceId"||'/'||"sectionId" IN (SELECT jsonb_array_elements_text($2::jsonb)) FOR UPDATE SKIP LOCKED) RETURNING id`,
+      ctx.orgId,encoded(ready.map(s=>s.code+' '+s.workspaceId+'/'+s.sectionId)));
+    if(returned.length)await audit(db,{orgId:ctx.orgId,userId:'center'},'demand.return',{ids:returned.map(row=>row.id)});
+  }
   async activeClaim(ctx) {
     if(!ctx.workerId)p.fail('Device authentication required',403);
     return this.transaction(async db=>{
@@ -404,16 +507,19 @@ class RssdStore {
     return this.transaction(async db=>{
       const demand=await one(db,'SELECT * FROM rssd_demands WHERE "orgId"=$1 AND id=$2 FOR UPDATE',ctx.orgId,id);
       if(!demand)p.fail('Demand not found',404);scope(ctx,demand.workspaceId);
-      // A device may withdraw a demand nobody has claimed in a workspace it is authorized for, as it may
-      // create and edit one. A store-only translate is withdrawn only by the device that created or last held it.
-      const withdraw=input.action==='cancel'&&demand.state==='queued'&&!demand.workerId&&Boolean(ctx.workerId)
+      // A device may withdraw a demand no device holds in a workspace it is authorized for, as it may create
+      // and edit one: a queued demand, or one the Center set aside. A store-only translate is withdrawn only by
+      // the device that created or last held it.
+      const withdraw=input.action==='cancel'&&(demand.state==='queued'||demand.state==='blocked'&&Boolean(demand.payload?.setAside))&&!demand.workerId&&Boolean(ctx.workerId)
         &&(demand.payload?.storeOnly!==true||demand.payload.storeOnlyWorkerId===ctx.workerId);
       if(!ctx.admin && !withdraw && (demand.workerId!==ctx.workerId || demand.claimToken!==input.claimToken))p.fail('Claim no longer belongs to this device',409,'claim_revoked');
       if(withdraw)await this.writable(db,ctx,demand.workspaceId);
       if(['completed','cancelled'].includes(demand.state))p.fail('Demand is already closed',409);
       const clear=['release','cancel'].includes(input.action),state={release:'queued',cancel:'cancelled',blocked:'blocked',resume:'claimed'}[input.action];
       if(!clear&&!demand.workerId)p.fail('Demand is not claimed',409);
-      const payload={...demand.payload,lastError:input.action==='blocked'?p.text(input.message,'message',2000):null};
+      // A demand the Center set aside stops being set aside once it is released or cancelled.
+      const {setAside:_aside,...kept}=demand.payload;
+      const payload={...kept,lastError:input.action==='blocked'?p.text(input.message,'message',2000):null};
       if(input.action==='resume')payload.claimExpiresAt=new Date(Date.now()+CLAIM_TTL_MS).toISOString();
       const result=await one(db,`UPDATE rssd_demands SET state=$3,"workerId"=$4,"claimToken"=$5,payload=$6::jsonb,
         generation=generation+$7,"updatedAt"=CURRENT_TIMESTAMP WHERE "orgId"=$1 AND id=$2 RETURNING *`,ctx.orgId,id,state,clear?null:demand.workerId,clear?null:demand.claimToken,encoded(payload),clear?1:0);
@@ -492,10 +598,10 @@ class RssdStore {
       }
 
       const target = await one(db,
-        'SELECT id,"workspaceIds","revokedAt" FROM rssd_workers WHERE "orgId"=$1 AND id=$2',
+        'SELECT "orgId",id,"workspaceIds","allWorkspaces","revokedAt" FROM rssd_workers WHERE "orgId"=$1 AND id=$2',
         ctx.orgId, toWorkerId);
       if (!target || target.revokedAt) p.fail('Target device not found', 404, 'not_found');
-      if (!Array.isArray(target.workspaceIds) || !target.workspaceIds.includes(demand.workspaceId)) {
+      if (!(await this.workerWorkspaces(db, target)).includes(demand.workspaceId)) {
         p.fail('Target device lacks workspace access', 403, 'forbidden');
       }
 

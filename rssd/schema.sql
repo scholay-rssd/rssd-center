@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS rssd_workers (
   "revokedAt" TIMESTAMPTZ(3), "heartbeatAt" TIMESTAMPTZ(3),
   "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY ("orgId", id)
 );
+-- A device's scope is either every workspace of the organization, including ones created later, or the
+-- listed workspaceIds. updatedAt fences concurrent permission edits.
+ALTER TABLE rssd_workers ADD COLUMN IF NOT EXISTS "allWorkspaces" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE rssd_workers ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
 CREATE TABLE IF NOT EXISTS rssd_demands (
   "orgId" TEXT NOT NULL, id TEXT NOT NULL, "workspaceId" TEXT NOT NULL, "sectionId" TEXT NOT NULL,
   kind TEXT NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', priority INTEGER NOT NULL DEFAULT 0,
@@ -218,4 +222,61 @@ CREATE TABLE IF NOT EXISTS rssd_mounts (
  "orgId" TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,version INTEGER NOT NULL,
  hash TEXT NOT NULL,entry JSONB NOT NULL,content JSONB NOT NULL,"retiredAt" TIMESTAMPTZ(3),
  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",kind,id,revision)
+);
+-- Site metrics: daily aggregates archived from GA4 and Clarity (see site-metrics.cjs).
+CREATE TABLE IF NOT EXISTS rssd_site_metrics_daily (
+ "orgId" TEXT NOT NULL,source TEXT NOT NULL CHECK (source IN ('ga4','clarity','gsc')),day DATE NOT NULL,
+ "siteId" TEXT NOT NULL,path TEXT NOT NULL,segment TEXT NOT NULL DEFAULT '',metrics JSONB NOT NULL,"runId" TEXT NOT NULL,
+ "fetchedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",source,day,"siteId",path,segment)
+);
+CREATE INDEX IF NOT EXISTS rssd_site_metrics_site_day ON rssd_site_metrics_daily ("orgId","siteId",day);
+CREATE TABLE IF NOT EXISTS rssd_site_metrics_runs (
+ "orgId" TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,"windowStart" DATE NOT NULL,"windowEnd" DATE NOT NULL,
+ state TEXT NOT NULL CHECK (state IN ('running','succeeded','failed','partial')),rows INTEGER NOT NULL DEFAULT 0,
+ truncated BOOLEAN NOT NULL DEFAULT false,quota JSONB NOT NULL DEFAULT '{}',error TEXT,
+ "startedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"finishedAt" TIMESTAMPTZ(3),PRIMARY KEY ("orgId",id)
+);
+CREATE INDEX IF NOT EXISTS rssd_site_metrics_runs_source ON rssd_site_metrics_runs ("orgId",source,"startedAt");
+-- Hot lists: the trending boards of other sites, read from a NewsNow service (see hot.cjs, HOT.md). A source row is
+-- the state of the reads of one board, and an item row is one title on one board, moved to each read it appears in. The
+-- items of a board's latest read are the ones whose "lastSeenAt" equals the source's "lastSuccessAt".
+CREATE TABLE IF NOT EXISTS rssd_hot_sources (
+ "orgId" TEXT NOT NULL,"sourceId" TEXT NOT NULL,state TEXT NOT NULL CHECK (state IN ('ready','failed')),
+ "lastAttemptAt" TIMESTAMPTZ(3) NOT NULL,"lastSuccessAt" TIMESTAMPTZ(3),"listedAt" TIMESTAMPTZ(3),items INTEGER NOT NULL DEFAULT 0,
+ failures INTEGER NOT NULL DEFAULT 0,error TEXT,PRIMARY KEY ("orgId","sourceId")
+);
+CREATE TABLE IF NOT EXISTS rssd_hot_items (
+ "orgId" TEXT NOT NULL,"sourceId" TEXT NOT NULL,"itemId" TEXT NOT NULL,title TEXT NOT NULL,url TEXT,"mobileUrl" TEXT,info TEXT,
+ rank INTEGER NOT NULL,"bestRank" INTEGER NOT NULL,"firstSeenAt" TIMESTAMPTZ(3) NOT NULL,"lastSeenAt" TIMESTAMPTZ(3) NOT NULL,
+ PRIMARY KEY ("orgId","sourceId","itemId")
+);
+CREATE INDEX IF NOT EXISTS rssd_hot_items_seen ON rssd_hot_items ("orgId","sourceId","lastSeenAt");
+-- RSS sources: the catalogue of feeds each workspace subscribes to, uploaded whole by the owner. One row per
+-- organization holds the latest upload (see sources.cjs, SOURCES.md).
+CREATE TABLE IF NOT EXISTS rssd_source_catalogs (
+ "orgId" TEXT PRIMARY KEY,hash TEXT NOT NULL,catalog JSONB NOT NULL,"uploadedBy" TEXT NOT NULL,
+ "uploadedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+-- Source activity: what the Center last learned about each distinct feed address of the catalogue (see
+-- source-activity.cjs). It keeps whether the address answered and the dates of its entries, never an entry.
+CREATE TABLE IF NOT EXISTS rssd_source_activity (
+ "orgId" TEXT NOT NULL,"urlHash" TEXT NOT NULL,url TEXT NOT NULL,"checkedAt" TIMESTAMPTZ(3) NOT NULL,"okAt" TIMESTAMPTZ(3),
+ failures INTEGER NOT NULL DEFAULT 0,"httpStatus" INTEGER,error TEXT,entries INTEGER,dates JSONB NOT NULL DEFAULT '[]'::jsonb,
+ etag TEXT,"lastModified" TEXT,PRIMARY KEY ("orgId","urlHash")
+);
+-- Operations messages: allowlisted maintenance actions relayed to one device (see ops-messages.cjs, OPS-MESSAGES.md).
+CREATE TABLE IF NOT EXISTS rssd_ops_messages (
+ "orgId" TEXT NOT NULL,id TEXT NOT NULL,"requestId" TEXT NOT NULL,"requestHash" TEXT NOT NULL,
+ "targetWorkerId" TEXT NOT NULL,"senderActor" TEXT NOT NULL,action TEXT NOT NULL,params JSONB NOT NULL,
+ state TEXT NOT NULL CHECK (state IN ('queued','delivered','acknowledged','done','failed','refused','expired','cancelled')),
+ deliveries JSONB NOT NULL DEFAULT '[]',"nextDeliveryAt" TIMESTAMPTZ(3),"ackTokenHash" TEXT,"acknowledgedAt" TIMESTAMPTZ(3),
+ result JSONB,"resultHash" TEXT,"resultAt" TIMESTAMPTZ(3),stale BOOLEAN NOT NULL DEFAULT false,"expiresAt" TIMESTAMPTZ(3) NOT NULL,
+ "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("orgId",id),UNIQUE ("orgId","requestId")
+);
+CREATE INDEX IF NOT EXISTS rssd_ops_messages_target ON rssd_ops_messages ("orgId","targetWorkerId",state,"createdAt");
+CREATE INDEX IF NOT EXISTS rssd_ops_messages_due ON rssd_ops_messages ("nextDeliveryAt") WHERE "nextDeliveryAt" IS NOT NULL;
+CREATE TABLE IF NOT EXISTS rssd_ops_webhooks (
+ "orgId" TEXT NOT NULL,"workerId" TEXT NOT NULL,url TEXT NOT NULL,"sealedKey" TEXT NOT NULL,enabled BOOLEAN NOT NULL DEFAULT true,
+ "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId","workerId")
 );

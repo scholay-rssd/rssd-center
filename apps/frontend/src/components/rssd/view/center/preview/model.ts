@@ -6,6 +6,12 @@ export type PreviewTab =
   | "calendar"
   | "channels"
   | "assistant"
+  | "metrics"
+  | "workspaces"
+  | "personas"
+  | "sources"
+  | "labels"
+  | "hot"
   | "settings"
   | "legacy";
 export type DemandState = "queued" | "claimed" | "completed" | "blocked";
@@ -28,6 +34,10 @@ export interface PreviewDemand {
   due: string;
   languages: string[];
   owner?: string;
+  /** Why a blocked task waits, as the Center recorded it. */
+  reason?: string;
+  /** Set when the Center set the task aside because its section left its workspace or its writing rules cannot be frozen: the error code. */
+  setAside?: string;
   angle: string;
   outline: string[];
   requirements: string;

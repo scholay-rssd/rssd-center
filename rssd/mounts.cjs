@@ -98,6 +98,19 @@ class RssdMounts {
   return {personas:[...byId.values()]};
  }
 
+ /**
+  * How much each persona has been used, for the owner's board: the works it wrote, the works it is writing
+  * now, the works of the last `days` days and when it was last given a work. Counted from the decision
+  * frozen with each claim, so a released claim does not count. A persona that was never used has no row.
+  */
+ async personaUsage(ctx){
+  admin(ctx);
+  const usage=await rows(this.db,`SELECT payload->'voiceDecision'->'persona'->>'id' AS id,count(*) FILTER (WHERE state='completed')::int AS completed,
+    count(*) FILTER (WHERE state IN ('claimed','blocked'))::int AS writing,count(*) FILTER (WHERE "updatedAt">CURRENT_TIMESTAMP-make_interval(days=>$2))::int AS recent,max("updatedAt") AS "lastUsedAt"
+    FROM rssd_demands WHERE "orgId"=$1 AND state IN ('claimed','blocked','completed') AND payload->'voiceDecision'->>'state'='chosen' GROUP BY 1 ORDER BY 1`,ctx.orgId,USAGE_DAYS);
+  return {days:USAGE_DAYS,usage};
+ }
+
  /** An order may only name a persona that can be picked now. */
  async requirePersona(db,orgId,id){
   if(!(await this.library(db,orgId)).some(entry=>entry.active&&entry.id===id))p.fail('The order names a persona the library does not have or has retired',409,'unknown_persona');

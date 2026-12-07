@@ -1,5 +1,6 @@
 import { tr } from "../../uiText";
 import { useState, type ReactNode } from "react";
+import { Loading } from "./parts";
 import { DestinationIcon } from "./PreviewIcons";
 import AppIcon from "../../components/Icon";
 import type {
@@ -11,6 +12,7 @@ import type {
 export default function ChannelsPreview({
   spaces,
   liveMode=false,
+  loading=false,
   destinations,
   publications,
   onManage,
@@ -18,6 +20,8 @@ export default function ChannelsPreview({
   tools,
 }: {
   liveMode?:boolean;
+  /** The channels have not answered yet. */
+  loading?:boolean;
   /** Channel actions of a real Center; replaces the note that management happens elsewhere. */
   tools?: ReactNode;
   spaces: PreviewSpace[];
@@ -161,7 +165,10 @@ export default function ChannelsPreview({
             ))}
           </tbody>
         </table>
-        {!visible.length && (
+        {!visible.length && loading && (
+          <Loading label={tr("正在读取发布渠道…")} rows={4} />
+        )}
+        {!visible.length && !loading && (
           <p className="cp-empty">{tr("当前范围没有对应渠道。")}</p>
         )}
       </div>

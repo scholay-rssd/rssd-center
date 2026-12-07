@@ -70,6 +70,29 @@ export function NavigationIcon({ tab }: { tab: PreviewTab }) {
         <path d="M7 3v4m10-4v4M3 11h18M7 15h2m6 0h2M7 18h2" />
       </svg>
     );
+  if (tab === "personas" || tab === "hot")
+    return (
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {tab === "personas" ? (
+          <>
+            <circle cx="12" cy="8" r="3.5" />
+            <path d="M5 20c.6-3.6 3.4-5.5 7-5.5s6.4 1.9 7 5.5" />
+          </>
+        ) : (
+          <path d="M12 3c.5 3.2 4.5 5 4.5 9.5a4.5 4.5 0 0 1-9 0c0-1.6.7-2.8 1.7-3.8.3 1.3 1 2 1.8 2.3C10.5 8.5 10.8 5.5 12 3Z" />
+        )}
+      </svg>
+    );
   return (
     <AppIcon
       name={
@@ -81,7 +104,11 @@ export function NavigationIcon({ tab }: { tab: PreviewTab }) {
           legacy: "folder",
           works: "file",
           settings: "settings",
-        }[tab] as "grid" | "inbox" | "send" | "sparkle" | "folder" | "file" | "settings"
+          metrics: "chart",
+          workspaces: "home",
+          sources: "rss",
+          labels: "tag",
+        }[tab] as "grid" | "inbox" | "send" | "sparkle" | "folder" | "file" | "settings" | "chart" | "home" | "rss" | "tag"
       }
       size={18}
     />

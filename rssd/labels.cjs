@@ -1,5 +1,5 @@
 'use strict';
-const fs=require('node:fs/promises'),path=require('node:path'),p=require('./protocol.cjs');
+const fs=require('node:fs/promises'),path=require('node:path'),p=require('./protocol.cjs'),{labelsPlan,planBudget}=require('./labels-schedule.cjs');
 async function configuration(file=process.env.RSSD_LABELS_CONFIG){
  if(!file)p.fail('标签缓存尚未迁移到中心',503,'labels_unavailable');
  const info=await fs.stat(file);if(info.size>16384||process.platform!=='win32'&&(info.mode&0o077))throw Error('Labels configuration must be private');
@@ -17,7 +17,9 @@ class RssdLabels{
   const {labelsFeed}=await import('./legacy-labels/labels-store.mjs');
   const {DatabaseSync}=await import('node:sqlite');
   if(this.cached?.path!==config.database){this.cached?.db.close();this.cached={path:config.database,db:new DatabaseSync(config.database,{readOnly:true})};}
-  return labelsFeed(this.cached.db,now);
+  // A bad collectAt or monthLimitMicros stops the board, as it stops the worker.
+  const feed=labelsFeed(this.cached.db,now);
+  return {...feed,budget:planBudget(feed.budget,labelsPlan(config))};
  }
  close(){this.cached?.db.close();this.cached=null;}
 }

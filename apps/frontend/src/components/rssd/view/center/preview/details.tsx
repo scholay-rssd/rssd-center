@@ -17,6 +17,7 @@ export function TaskDetail({
   onUpdate,
   onClaim,
   onRelease,
+  onCancel,
   liveMode=false,
 }: {
   liveMode?: boolean;
@@ -28,6 +29,8 @@ export function TaskDetail({
   onClaim?: () => void;
   /** Present for a claimed or stopped task that can be returned to the pool. */
   onRelease?: () => void;
+  /** Present for a task the Center set aside, which the owner may withdraw. */
+  onCancel?: () => void;
 }) {
   const [priority, setPriority] = useState(task.priority),
     [due, setDue] = useState(task.due);
@@ -48,11 +51,17 @@ export function TaskDetail({
         </div>
         <dl className="cp-facts">
           <dt>{tr("执行设备")}</dt>
-          <dd>{task.owner || tr("等待设备认领")}</dd>
+          <dd>{task.owner || tr(task.state === "blocked" ? "无" : "等待设备认领")}</dd>
           <dt>{tr("任务编号")}</dt>
           <dd>{task.id}</dd>
           <dt>{tr("计划交稿")}</dt>
           <dd>{task.due}</dd>
+          {task.reason && (
+            <>
+              <dt>{tr("待处理原因")}</dt>
+              <dd>{task.reason}</dd>
+            </>
+          )}
         </dl>
         <section>
           <h3>{tr("写作角度")}</h3>
@@ -88,7 +97,15 @@ export function TaskDetail({
           <h3>{tr("调整任务")}</h3>
           {!editable && (
             <p className="cp-muted">
-              {tr("已进入执行的任务保持原要求。本页仍可查看认领时的任务说明。")}
+              {tr(
+                task.setAside === "section_removed"
+                  ? "本栏目已从工作空间移除。栏目重新加入工作空间后，此任务会自动回到需求池。"
+                  : task.setAside === "writing_defaults_scope"
+                    ? "本栏目恢复可用的写作配置后，此任务会自动回到需求池。"
+                    : task.setAside
+                      ? "此任务此前认领时冻结的写作规则已无法通过校验，不能再被领取。"
+                      : "已进入执行的任务保持原要求。本页仍可查看认领时的任务说明。",
+              )}
             </p>
           )}
           <div>
@@ -120,6 +137,11 @@ export function TaskDetail({
             {onRelease && (
               <button type="button" onClick={onRelease}>
                 {tr("释放认领")}
+              </button>
+            )}
+            {onCancel && (
+              <button type="button" onClick={onCancel}>
+                {tr("撤销任务")}
               </button>
             )}
             {onClaim && (

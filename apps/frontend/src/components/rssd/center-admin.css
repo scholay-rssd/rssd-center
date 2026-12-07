@@ -69,3 +69,58 @@
 .rssd-desktop .center-preview-drawer textarea{border:1px solid var(--cp-line);border-radius:6px;padding:8px 10px;background:var(--cp-surface);color:var(--ink);font:inherit;font-size:13px}
 /* Platform logos beside account names and on the connect buttons. */
 .rssd-desktop .ca-item strong img,.rssd-desktop .ca-providers button img{width:18px;height:18px;border-radius:4px;vertical-align:-4px;margin-right:7px;display:inline-block}
+/* 站点数据 (site-metrics.tsx). */
+.rssd-desktop .ca-link{border:0;background:none;padding:0;font:inherit;color:var(--cp-accent);cursor:pointer}
+.rssd-desktop .ca-metrics h3{font-size:14px;font-weight:600;margin:26px 0 10px}
+.rssd-desktop .ca-metrics-fresh{display:grid;gap:4px;margin:0 0 10px}
+.rssd-desktop .ca-metrics-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;margin:16px 0}
+.rssd-desktop .ca-metrics-card{display:grid;gap:4px;text-align:left;border:1px solid var(--cp-line);border-radius:8px;padding:14px 16px;background:var(--cp-surface);color:var(--ink);cursor:pointer}
+.rssd-desktop .ca-metrics-card:hover,.rssd-desktop .ca-metrics-card:focus-visible{border-color:var(--cp-accent)}
+.rssd-desktop .ca-metrics-card span{font-size:12px;color:var(--muted)}
+.rssd-desktop .ca-metrics-card strong{font-size:28px;font-weight:500;letter-spacing:-0.03em;font-variant-numeric:tabular-nums}
+.rssd-desktop .ca-metrics-card small{font-size:11.5px;color:var(--muted);line-height:1.5}
+.rssd-desktop .ca-spark{width:100%;height:28px;margin-top:6px;color:var(--cp-accent)}
+.rssd-desktop .ca-metrics td a{overflow-wrap:anywhere}
+/* A board's headline figures: a row of labelled values above its tables. */
+.rssd-desktop .ca-board-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin:0 0 22px;padding:2px 0 20px;border-bottom:1px solid var(--cp-line)}
+.rssd-desktop .ca-board-facts>div{display:grid;align-content:start;gap:6px;padding:0 22px;border-left:1px solid var(--cp-line)}
+.rssd-desktop .ca-board-facts>div:first-child{padding-left:0;border-left:0}
+.rssd-desktop .ca-board-facts dt{font-size:12px;color:var(--muted)}
+.rssd-desktop .ca-board-facts dd{margin:0;font-size:24px;font-weight:500;letter-spacing:-0.03em;font-variant-numeric:tabular-nums}
+.rssd-desktop .ca-board-facts dd span{font-size:14px;font-weight:400;color:var(--muted)}
+.rssd-desktop .ca-board-facts small{font-size:11.5px;line-height:1.5;color:var(--muted)}
+@media(max-width:760px){.rssd-desktop .ca-board-facts{gap:16px}.rssd-desktop .ca-board-facts>div{padding:0;border-left:0}}
+.rssd-desktop .cp-table-wrap+.cp-filter-row{margin-top:24px}
+/* A file picker drawn as the primary button: the label is the control. */
+.rssd-desktop label.cp-primary.ca-inline{padding:8px 12px;border-radius:6px;line-height:1.4;font-size:inherit;color:var(--panel,#fff);cursor:pointer;white-space:nowrap}
+.rssd-desktop .ca-note+.ca-board-facts{margin-top:20px}
+/* 全网热榜 (hot.tsx): one card per board, a title per line. */
+.rssd-desktop .ca-hot-tools{display:flex;align-items:center;gap:10px;flex:none}
+.rssd-desktop .ca-hot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;align-items:start}
+.rssd-desktop .ca-hot-card{display:grid;gap:8px;min-width:0;padding:14px 16px 12px;border:1px solid var(--cp-line);border-radius:8px;background:var(--cp-surface)}
+.rssd-desktop .ca-hot-card header{display:flex;align-items:baseline;gap:10px}
+.rssd-desktop .ca-hot-card h3{margin:0;font-size:14px;font-weight:600}
+.rssd-desktop .ca-hot-card header time{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap}
+.rssd-desktop .ca-hot-card ol{display:grid;margin:0;padding:0;list-style:none}
+.rssd-desktop .ca-hot-card li{display:flex;align-items:baseline;gap:8px;min-width:0;padding:6px 0;border-top:1px solid var(--cp-line);font-size:13px;line-height:1.45}
+.rssd-desktop .ca-hot-card li:first-child{border-top:0}
+.rssd-desktop .ca-hot-card li>a,.rssd-desktop .ca-hot-card li>span:not(.ca-hot-rank){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);text-decoration:none}
+.rssd-desktop .ca-hot-card li>a:hover,.rssd-desktop .ca-hot-card li>a:focus-visible{color:var(--cp-accent);text-decoration:underline}
+.rssd-desktop .ca-hot-rank{flex:none;width:18px;text-align:right;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rssd-desktop .ca-hot-rank[data-top]{color:var(--cp-accent);font-weight:600}
+.rssd-desktop .ca-hot-card li em{flex:none;padding:0 4px;border:1px solid currentColor;border-radius:4px;font-style:normal;font-size:10.5px;line-height:1.5;color:var(--cp-accent)}
+.rssd-desktop .ca-hot-card li small{flex:none;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--muted)}
+.rssd-desktop .ca-hot-card>.cp-text-button{justify-self:start}
+.rssd-desktop .ca-hot-card>.ca-note{margin:0}
+@media(max-width:760px){.rssd-desktop .ca-hot-tools{flex-wrap:wrap}.rssd-desktop .ca-hot-grid{grid-template-columns:minmax(0,1fr)}}
+/* RSS 源 (sources.tsx). */
+.rssd-desktop .ca-sources td small{overflow-wrap:anywhere}
+.rssd-desktop .ca-sources td a{color:inherit;text-decoration:none}
+.rssd-desktop .ca-sources td a:hover,.rssd-desktop .ca-sources td a:focus-visible{color:var(--cp-accent);text-decoration:underline}
+.rssd-desktop .ca-sources td .cp-state{margin-left:8px}
+.rssd-desktop .ca-sources-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rssd-desktop .ca-sources .cp-filter-row+.cp-filter-row{margin-top:-6px}
+.rssd-desktop .ca-sources td .cp-state:first-child{margin-left:0}
+.rssd-desktop .ca-sources .cp-table-wrap+.ca-note,.rssd-desktop .ca-sources-more+.ca-note{margin-top:16px}
+.rssd-desktop .ca-sources-list td:nth-child(5),.rssd-desktop .ca-sources-list td:nth-child(6){white-space:nowrap}
+.rssd-desktop .ca-sources-more{display:flex;align-items:center;gap:14px;margin:14px 0 0;font-size:12px;color:var(--muted)}

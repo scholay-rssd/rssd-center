@@ -38,6 +38,24 @@ device credential. Write claims freeze the full selected rules, also when a dema
 claimed before rules existed is claimed again after a release or expiry; a demand
 keeps the rules frozen by its first such claim. Translations, updates, resumed claims
 and write demands that already delivered an edition keep their previous contract.
+A new write demand is refused with `writing_defaults_scope` (409) where the active
+catalog has no rules for its section that resolve (the section is not listed, or its
+rules there fail validation), and with `writing_defaults_unavailable` (503) while the
+catalog cannot be read; goals queue none there and say why. A queued demand whose
+rules cannot be frozen when a claim reaches it is set aside: it becomes `blocked`,
+held by no device, with the reason in `payload.lastError` and the error code in
+`payload.setAside`, and the claim takes the next demand. Where its section has no
+rules (`writing_defaults_scope`), every queued demand there that needs them is set
+aside with it, and they return to the queue at the first claim in their workspace
+after a catalog resolves the section again. One whose rules, frozen by an earlier
+claim, no longer validate (`writing_defaults_invalid`) stays aside and no longer
+counts toward its goal. A claim that names a demand by `demandId` gets the 409 and
+changes nothing. The owner may cancel a set-aside demand (撤销任务 in the work
+centre) or release it, and a device may cancel it. A queued demand whose section
+has left its Center workspace is set aside the same way (`section_removed`) and
+returns at the first claim in its workspace after the section is back; a workspace
+save that would drop a section with queued, claimed or blocked demands is refused
+with `section_in_use` (409).
 New baseline-bound publications check the claimed baseline,
 actual notebook image references and captions. Draft storage remains available.
 The portable contract and fingerprint are maintained by core's

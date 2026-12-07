@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
-import type { PreviewData, PreviewDemand, PreviewDestination, PreviewPublication } from "./model";
+import type { PreviewData, PreviewDemand, PreviewDestination, PreviewPublication, PreviewTab } from "./model";
 
 /** What the scheduling view needs from a real Center; without it the view runs on sample data. */
 export interface LiveCenterActions {
   data: PreviewData;
   loading: boolean;
+  /** What is still being read. A tab whose data has not answered shows that it is reading, not that it is empty. */
+  pending?: { overview: boolean; demands: boolean; calendar: boolean };
   error: string;
   refresh: () => void;
   updateDemand: (task: PreviewDemand) => Promise<void>;
@@ -17,6 +19,10 @@ export interface LiveCenterActions {
   tools?: ReactNode;
   /** The works library and editor tab; receives whether it is open and stays mounted. */
   works?: (shown:boolean)=>ReactNode;
+  /** The site metrics tab (站点数据); receives whether it is open and stays mounted. */
+  metrics?: (shown:boolean)=>ReactNode;
+  /** Boards, each a tab of its own in the sidebar's 看板 group; a board receives whether it is open and stays mounted. */
+  boards?: Array<{ id: PreviewTab; label: string; render: (shown: boolean) => ReactNode }>;
   /** The settings tab; receives whether it is open and stays mounted. */
   settings?: (shown:boolean)=>ReactNode;
   /** Drawers the Center opens itself; drawn inside the view so they share its palette. */
@@ -25,6 +31,8 @@ export interface LiveCenterActions {
   newDemand?: () => void;
   /** Give a claimed or stopped task back to the pool. */
   releaseDemand?: (task: PreviewDemand) => Promise<void>;
+  /** Withdraw a task the Center set aside. */
+  cancelDemand?: (task: PreviewDemand) => Promise<void>;
   /** Actions shown beside the channel filters. */
   channelTools?: ReactNode;
   /** Open the configuration of one channel. */

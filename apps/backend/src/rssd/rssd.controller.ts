@@ -1,9 +1,13 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, UseFilters, UseGuards, Header, Catch, ExceptionFilter, ArgumentsHost } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, Res, UseFilters, UseGuards, Header, Catch, ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
 import { Throttle } from '@nestjs/throttler';
 import { RssdService } from './rssd.service';
 const { ProtocolError } = require('../../../../rssd/protocol.cjs');
 const { health } = require('../../../../rssd/health.cjs');
+const { RssdSiteMetrics } = require('../../../../rssd/site-metrics.cjs');
+const siteMetrics = new RssdSiteMetrics();
+const { RssdHot } = require('../../../../rssd/hot.cjs');
+const hot = new RssdHot();
 
 @Catch(ProtocolError)
 export class RssdProtocolFilter implements ExceptionFilter {
@@ -50,6 +54,12 @@ export class RssdController {
   }
   @Get('/identity') identity(@Req() req: any) { return {protocolVersion: 1, ...req.rssd}; }
   @Get('/health') health(@Req() req: any) { return health(this.rssd.store, req.rssd); }
+  @Get('/metrics/freshness') @Header('Cache-Control', 'private, no-store') metricsFreshness(@Req() req: any) { return siteMetrics.freshness(this.rssd.store, req.rssd); }
+  @Get('/metrics/overview') @Header('Cache-Control', 'private, no-store') metricsOverview(@Req() req: any, @Query() query: any) { return siteMetrics.overview(this.rssd.store, req.rssd, query); }
+  @Get('/metrics/sites/:siteId') @Header('Cache-Control', 'private, no-store') metricsSite(@Req() req: any, @Param('siteId') siteId: string, @Query() query: any) { return siteMetrics.site(this.rssd.store, req.rssd, siteId, query); }
+  @Get('/hot') @Header('Cache-Control', 'private, no-store') hotLists(@Req() req: any) { return hot.feed(this.rssd.store, req.rssd); }
+  @Get('/sources') @Header('Cache-Control', 'private, no-store') sources(@Req() req: any) { return this.rssd.sources.board(req.rssd); }
+  @Post('/sources/catalog') async saveSources(@Req() req: any, @Body() body: any, @Res() res: any) { res.status(201).json(await this.rssd.sources.save(req.rssd, body)); }
   @Get('/labels') labels(@Req() req: any) { return this.rssd.labels.feed(req.rssd); }
   @Get('/community') community(@Req() req: any) { return this.rssd.community.status(req.rssd); }
   @Get('/guestbooks') guestbooks(@Req() req: any) { return this.rssd.guestbook.books(req.rssd); }
@@ -71,9 +81,18 @@ export class RssdController {
   @Post('/workspaces') workspace(@Req() req: any, @Body() body: any) { return this.rssd.store.saveWorkspace(req.rssd, body.workspace, body.baseRevision); }
   @Get('/workers') workers(@Req() req: any) { return this.rssd.store.workers(req.rssd); }
   @Post('/workers') createWorker(@Req() req: any, @Body() body: any) { return this.rssd.store.createWorker(req.rssd, body); }
+  @Patch('/workers/:id') updateWorker(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.coordination.updateWorker(req.rssd, {...body, workerId: id}); }
   @Post('/workers/:id/revoke') revokeWorker(@Req() req: any, @Param('id') id: string) { return this.rssd.store.revokeWorker(req.rssd, id); }
   @Post('/workers/:id/grants') grantWorker(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.coordination.grantCapability(req.rssd, {...body, workerId: id}); }
   @Post('/workers/:id/grants/:grantId/revoke') revokeGrant(@Req() req: any, @Param('grantId') grantId: string, @Body() body: any) { return this.rssd.coordination.revokeCapability(req.rssd, {...body, id: grantId}); }
+  @Get('/workers/:id/ops-webhook') @Header('Cache-Control', 'no-store') opsWebhook(@Req() req: any, @Param('id') id: string) { return this.rssd.ops.webhook(req.rssd, id); }
+  @Put('/workers/:id/ops-webhook') @Header('Cache-Control', 'no-store') setOpsWebhook(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.ops.setWebhook(req.rssd, id, body); }
+  @Get('/ops/messages') @Header('Cache-Control', 'no-store') opsMessages(@Req() req: any, @Query() query: any) { return this.rssd.ops.list(req.rssd, query); }
+  @Post('/ops/messages') async sendOpsMessage(@Req() req: any, @Body() body: any, @Res() res: any) { res.status(201).json(await this.rssd.ops.send(req.rssd, body)); }
+  @Post('/ops/messages/next') @Header('Cache-Control', 'no-store') async nextOpsMessage(@Req() req: any, @Res() res: any) { const taken = await this.rssd.ops.next(req.rssd); if (!taken) { res.status(204).end(); return; } res.status(200).json(taken); }
+  @Get('/ops/messages/:id') @Header('Cache-Control', 'no-store') opsMessage(@Req() req: any, @Param('id') id: string) { return this.rssd.ops.get(req.rssd, id); }
+  @Post('/ops/messages/:id/cancel') cancelOpsMessage(@Req() req: any, @Param('id') id: string) { return this.rssd.ops.cancel(req.rssd, id); }
+  @Post('/ops/messages/:id/result') reportOpsMessage(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.ops.result(req.rssd, id, body); }
   @Post('/heartbeat') heartbeat(@Req() req: any, @Body() body: any) { return this.rssd.store.heartbeat(req.rssd, body); }
   @Get('/demands') demands(@Req() req: any, @Query() query: any) { return this.rssd.store.demands(req.rssd, query); }
   @Post('/demands') createDemand(@Req() req: any, @Body() body: any) { return this.rssd.store.createDemand(req.rssd, body); }
@@ -83,6 +102,7 @@ export class RssdController {
   @Get('/claims/current') async activeClaim(@Req() req: any, @Res() res: any) { res.json(await this.rssd.store.activeClaim(req.rssd)); }
   @Post('/claims/voice') chooseVoice(@Req() req: any, @Body() body: any) { return this.rssd.mounts.chooseVoice(req.rssd, body); }
   @Get('/mounts/personas') personas(@Req() req: any) { return this.rssd.mounts.personas(req.rssd); }
+  @Get('/mounts/personas/usage') personaUsage(@Req() req: any) { return this.rssd.mounts.personaUsage(req.rssd); }
   @Post('/mounts/personas') async savePersonas(@Req() req: any, @Body() body: any, @Res() res: any) { res.status(201).json(await this.rssd.mounts.savePersonas(req.rssd, body)); }
   @Post('/mounts/personas/:id/retire') retirePersona(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.mounts.retirePersona(req.rssd, id, body); }
   @Get('/works') works(@Req() req: any, @Query() query: any) { return this.rssd.store.works(req.rssd, query); }

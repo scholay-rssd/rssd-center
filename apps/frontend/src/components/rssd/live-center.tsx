@@ -2,29 +2,36 @@
 // The /rssd page: the whole Center in one interface. The work-centre view
 // (./view) draws the tabs; this file supplies the Center's data and actions
 // and the screens the view leaves to it (works, settings, drawers).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import './view/fonts.css';
 import './view/tokens.css';
 import './live-center.css';
 import CenterPreview from './view/center/preview/CenterPreview';
 import { emptyLiveCenter, mapLiveCenter } from './view/center/preview/mapLive';
-import { dayKey, type PreviewDemand, type PreviewDestination, type PreviewPublication, type PreviewTab } from './view/center/preview/model';
+import { addDays, dayKey, monday, type PreviewDemand, type PreviewDestination, type PreviewPublication, type PreviewTab } from './view/center/preview/model';
 import { useRssdApi } from './api';
 import { type Mode, useShellMode } from './mode';
 import { WorksPanel, type DemandSource } from './works';
 import { SettingsPanel, type SettingsSection } from './settings';
+import { WorkspacesBoard } from './workspaces';
+import { PersonaLibrary } from './persona-voice';
+import { CenterLabels } from './labels';
+import { CenterHot } from './hot';
+import { CenterSources } from './sources';
+import { SiteMetricsPanel } from './site-metrics';
 import { GoalsDrawer, NewDemandDrawer } from './planning';
 import { AccountsDrawer, DestinationDrawer } from './channels-admin';
 
 type Row = Record<string, any>;
+type Kind = 'overview' | 'demands' | 'calendar';
 type Overlay = { kind: 'demand'; source?: DemandSource } | { kind: 'goals'; workspaceId?: string } | { kind: 'destination'; destinationId?: string } | { kind: 'accounts'; focusId?: string } | null;
 const PAGE = 200;
-const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'settings'];
+const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'workspaces', 'personas', 'sources', 'labels', 'hot', 'metrics', 'settings'];
 /** Where each earlier `?tab=` link leads now that its screen is part of the one interface. */
 const movedTabs: Record<string, { view: PreviewTab; section?: SettingsSection; overlay?: 'goals' }> = {
   overview: { view: 'overview' }, goals: { view: 'overview', overlay: 'goals' }, demands: { view: 'demands' }, works: { view: 'works' },
   calendar: { view: 'calendar' }, publications: { view: 'calendar' }, destinations: { view: 'channels' },
-  workers: { view: 'settings', section: 'devices' }, settings: { view: 'settings', section: 'workspaces' }, health: { view: 'settings', section: 'health' }, guestbooks: { view: 'settings', section: 'guestbooks' }, labels: { view: 'settings', section: 'labels' },
+  workers: { view: 'settings', section: 'devices' }, settings: { view: 'workspaces' }, health: { view: 'settings', section: 'health' }, guestbooks: { view: 'settings', section: 'guestbooks' }, labels: { view: 'labels' },
 };
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -35,24 +42,30 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
   // Each kind of Center data loads on its own, so moving the calendar or searching does not re-read the rest.
   const [base, setBase] = useState<{ overview: Row; channels: Row } | null>(null), [demands, setDemands] = useState<Row[]>([]), [calendar, setCalendar] = useState<Row>({ items: [] }), [registry, setRegistry] = useState<Row[]>([]);
   const [limit, setLimit] = useState(PAGE), [search, setSearch] = useState(''), [applied, setApplied] = useState(''), [more, setMore] = useState(false);
-  const [range, setRange] = useState(() => ({ from: new Date(Date.now() - 31 * 86400000).toISOString(), to: new Date(Date.now() + 62 * 86400000).toISOString() }));
+  // Starts on the week the calendar opens with, so its first request is the one the view shows.
+  const [range, setRange] = useState(() => { const from = monday(dayKey(new Date())); return { from: new Date(from + 'T00:00:00').toISOString(), to: new Date(addDays(from, 7) + 'T00:00:00').toISOString() }; });
+  // What is being read, and what has answered at least once: until then a tab shows that it is reading, not that it is empty.
+  const [flight, setFlight] = useState({ overview: 0, demands: 0, calendar: 0 }), [settled, setSettled] = useState({ overview: false, demands: false, calendar: false });
+  const during = useCallback(async <T,>(kind: Kind, work: () => Promise<T>): Promise<T> => {
+    setFlight(f => ({ ...f, [kind]: f[kind] + 1 }));
+    try { return await work(); } finally { setFlight(f => ({ ...f, [kind]: f[kind] - 1 })); setSettled(s => s[kind] ? s : { ...s, [kind]: true }); }
+  }, []);
   const [busy, setBusy] = useState(0), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [overlay, setOverlay] = useState<Overlay>(accountsAdded ? { kind: 'accounts' } : moved?.overlay === 'goals' ? { kind: 'goals', workspaceId: initialWorkspace } : null);
-  const seq = useRef({ base: 0, demands: 0, calendar: 0 }), ready = useRef(false), opened = useRef({ works: view === 'works', settings: view === 'settings' });
+  const seq = useRef({ base: 0, demands: 0, calendar: 0 }), opened = useRef<Record<string, boolean>>({});
   // A retry of the same change reuses its request id, so the Center applies it once.
   const pending = useRef<{ fingerprint: string; requestId: string } | null>(null);
   const requestId = (fingerprint: string) => { if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, requestId: crypto.randomUUID() }; return pending.current.requestId; };
   const track = useCallback(async (work: () => Promise<unknown>) => { setBusy(n => n + 1); setError(''); try { await work(); } catch (e) { setError(message(e)); } finally { setBusy(n => n - 1); } }, []);
   const loadRegistry = useCallback(async () => { setRegistry((await api('/registry')).workspaces); }, [api]);
-  const loadBase = useCallback(async () => {
+  const loadBase = useCallback(() => during('overview', async () => {
     const id = ++seq.current.base;
     try {
       const [overview, channels] = await Promise.all([api('/coordination/overview'), api('/coordination/channels')]);
-      if (id !== seq.current.base) return false;
-      setBase({ overview, channels }); ready.current = true; return true;
+      if (id === seq.current.base) setBase({ overview, channels });
     } catch (e) { if (id === seq.current.base) { setBase(null); setDemands([]); setCalendar({ items: [] }); } throw e; }
-  }, [api]);
-  const loadDemands = useCallback(async () => {
+  }), [api, during]);
+  const loadDemands = useCallback(() => during('demands', async () => {
     const id = ++seq.current.demands, all: Row[] = []; let full = true;
     try {
       for (let offset = 0; offset < limit && full; offset += PAGE) {
@@ -61,17 +74,20 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
       }
       if (id === seq.current.demands) { setDemands(all); setMore(full); setApplied(search); }
     } catch (e) { if (id === seq.current.demands) { setDemands([]); setMore(false); } throw e; }
-  }, [api, limit, search]);
-  const loadCalendar = useCallback(async () => {
+  }), [api, during, limit, search]);
+  const loadCalendar = useCallback(() => during('calendar', async () => {
     const id = ++seq.current.calendar;
     try { const result = await api('/coordination/calendar?' + new URLSearchParams({ limit: '200', ...range })); if (id === seq.current.calendar) setCalendar(result); }
     catch (e) { if (id === seq.current.calendar) setCalendar({ items: [] }); throw e; }
-  }, [api, range]);
+  }), [api, during, range]);
   const latest = useRef({ loadDemands, loadCalendar }); latest.current = { loadDemands, loadCalendar };
-  const refresh = useCallback(() => track(async () => { if (await loadBase()) await Promise.all([latest.current.loadDemands(), latest.current.loadCalendar(), loadRegistry()]); }), [track, loadBase, loadRegistry]);
-  useEffect(() => { void refresh(); const current = seq.current; return () => { current.base++; current.demands++; current.calendar++; }; }, [refresh]);
-  useEffect(() => { if (ready.current) void track(loadDemands); }, [loadDemands, track]);
-  useEffect(() => { if (ready.current) void track(loadCalendar); }, [loadCalendar, track]);
+  // Each kind is asked for at once: the calendar and the tasks do not wait for the overview to answer.
+  const loadShared = useCallback(() => track(() => Promise.all([loadBase(), loadRegistry()])), [track, loadBase, loadRegistry]);
+  const refresh = useCallback(() => track(() => Promise.all([loadBase(), latest.current.loadDemands(), latest.current.loadCalendar(), loadRegistry()])), [track, loadBase, loadRegistry]);
+  useEffect(() => { void loadShared(); const current = seq.current; return () => { current.base++; current.demands++; current.calendar++; }; }, [loadShared]);
+  useEffect(() => { void track(loadDemands); }, [loadDemands, track]);
+  useEffect(() => { void track(loadCalendar); }, [loadCalendar, track]);
+  const reading = useMemo(() => ({ overview: !settled.overview || flight.overview > 0, demands: !settled.demands || flight.demands > 0, calendar: !settled.calendar || flight.calendar > 0 }), [flight, settled]);
   const mapped = useMemo(() => {
     if (!base) return { data: emptyLiveCenter(), error: '' };
     try { return { data: mapLiveCenter(base.overview, demands, calendar, base.channels), error: '' }; }
@@ -83,6 +99,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
     await api('/demands/' + encodeURIComponent(task.id) + '/definition', 'PATCH', { requestId: requestId(JSON.stringify([task.id, old.generation, changes])), baseGeneration: old.generation, changes }); pending.current = null; await track(loadDemands);
   };
   const releaseDemand = async (task: PreviewDemand) => { await api('/demands/' + encodeURIComponent(task.id), 'PATCH', { action: 'release' }); await refresh(); };
+  const cancelDemand = async (task: PreviewDemand) => { await api('/demands/' + encodeURIComponent(task.id), 'PATCH', { action: 'cancel' }); await refresh(); };
   const schedule = async (item: PreviewPublication, scheduledAt: string) => {
     const record = item.record; if (!record) throw Error('请重新加载发布日历');
     const body = { expectedUpdatedAt: record.updatedAt, scheduledAt };
@@ -96,6 +113,8 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
   const manage = (tab: string, workspaceId?: string) => { if (tab === 'goals') setOverlay({ kind: 'goals', workspaceId: workspaceId && workspaceId !== '__postiz__' ? workspaceId : undefined }); };
   const manageChannel = (destination: PreviewDestination) => setOverlay(destination.record?.destinationId ? { kind: 'destination', destinationId: destination.record.destinationId } : { kind: 'accounts', focusId: destination.record?.integrationId });
   const close = () => setOverlay(null);
+  // A tab's screen is mounted on first visit, then kept so an open manuscript or form survives a look at another tab.
+  const keep = (id: string, shown: boolean, screen: () => ReactNode) => { if (shown) opened.current[id] = true; return opened.current[id] ? screen() : null; };
   const overlays = <>
     {notice && <p className="cp-notice ca-toast" role="status">{notice}<button onClick={() => setNotice('')}>知道了</button></p>}
     {overlay?.kind === 'demand' && base && <NewDemandDrawer api={api} workspaces={base.overview.workspaces} source={overlay.source} onClose={close} onCreated={text => { close(); setNotice(text); void refresh(); }} />}
@@ -105,14 +124,21 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
   </>;
   return <div className="rssd-desktop" data-mode={mode}>
     <CenterPreview initialTab={view} initialWorkspace={initialWorkspace} live={{
-      data: mapped.data, loading: busy > 0, error: error || mapped.error, refresh: () => void refresh(), updateDemand, manage, schedule, retry, overlays,
+      data: mapped.data, loading: busy > 0, pending: reading, error: error || mapped.error, refresh: () => void refresh(), updateDemand, manage, schedule, retry, overlays,
       tools: <button onClick={toggleMode}>{mode === 'dark' ? '浅色' : '深色'}</button>,
-      newDemand: base ? () => setOverlay({ kind: 'demand' }) : undefined, releaseDemand,
+      newDemand: base ? () => setOverlay({ kind: 'demand' }) : undefined, releaseDemand, cancelDemand,
       channelTools: <><button onClick={() => setOverlay({ kind: 'accounts' })}>社交账号</button><button className="cp-primary" onClick={() => setOverlay({ kind: 'destination' })}>添加发布渠道</button></>,
       manageChannel,
-      // Each is mounted on first visit, then kept so an open manuscript or form survives a look at another tab.
-      works: shown => { if (shown) opened.current.works = true; return opened.current.works ? <WorksPanel api={api} registry={registry} initialWorkspace={initialWorkspace} onDeriveDemand={source => setOverlay({ kind: 'demand', source })} /> : null; },
-      settings: shown => { if (shown) opened.current.settings = true; return opened.current.settings ? <SettingsPanel api={api} registry={registry} reloadRegistry={loadRegistry} initialSection={moved?.section} workspaceId={initialWorkspace} /> : null; },
+      works: shown => keep('works', shown, () => <WorksPanel api={api} registry={registry} initialWorkspace={initialWorkspace} onDeriveDemand={source => setOverlay({ kind: 'demand', source })} />),
+      boards: [
+        { id: 'workspaces', label: '工作空间', render: shown => keep('workspaces', shown, () => <section className="ca-panel" aria-label="工作空间看板"><WorkspacesBoard api={api} registry={registry} overview={base?.overview || null} reload={loadRegistry} onGoals={workspaceId => setOverlay({ kind: 'goals', workspaceId })} initialWorkspace={initialWorkspace} /></section>) },
+        { id: 'personas', label: '人格', render: shown => keep('personas', shown, () => <section className="ca-panel" aria-label="人格看板"><PersonaLibrary api={api} registry={registry} /></section>) },
+        { id: 'sources', label: 'RSS 源', render: shown => keep('sources', shown, () => <section className="ca-panel" aria-label="RSS 源看板"><CenterSources api={api} /></section>) },
+        { id: 'labels', label: '流量标签', render: shown => keep('labels', shown, () => <section className="ca-panel" aria-label="流量标签看板"><CenterLabels api={api} /></section>) },
+        { id: 'hot', label: '全网热榜', render: shown => keep('hot', shown, () => <section className="ca-panel" aria-label="全网热榜看板"><CenterHot api={api} /></section>) },
+      ],
+      settings: shown => keep('settings', shown, () => <SettingsPanel api={api} registry={registry} initialSection={moved?.section} workspaceId={initialWorkspace} />),
+      metrics: shown => keep('metrics', shown, () => <SiteMetricsPanel api={api} />),
       search: setSearch, appliedSearch: applied, loadMore: more ? () => setLimit(n => n + PAGE) : undefined, calendarTruncated: Boolean(calendar.hasNext),
       calendarRange: (from, to) => setRange(old => { const next = { from: new Date(from + 'T00:00:00').toISOString(), to: new Date(to + 'T00:00:00').toISOString() }; return old.from === next.from && old.to === next.to ? old : next; }),
     }} />

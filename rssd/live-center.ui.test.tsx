@@ -53,6 +53,40 @@ test('the work-centre view shows Center data and saves a task edit once across a
   expect(mockFetch.mock.calls.some(([path])=>/\/works\?|\/workers$/.test(String(path)))).toBe(false);
 });
 
+test('a task the Center set aside says why it waits and can be withdrawn',async()=>{
+  const reason='Section one/methods has no enabled writing defaults in the published catalog fixture.2';
+  const aside={...demand,state:'blocked',workerId:null,payload:{...demand.payload,lastError:reason,setAside:'writing_defaults_scope'}},patches:any[]=[];
+  mockFetch.mockImplementation(async(path:string,options:any)=>{
+    if(options?.method==='PATCH'){patches.push({path,body:JSON.parse(options.body)});return response({});}
+    return path.startsWith('/rssd/v1/demands?')?response([aside]):center(path);
+  });
+  render(<RssdCenter/>);
+  fireEvent.click(screen.getByRole('button',{name:/需求池/}));
+  fireEvent.click(await screen.findByRole('button',{name:'Fixture demand'}));
+  // No device holds it, and the drawer gives the Center's reason and says it comes back by itself.
+  expect(screen.queryByText(/等待(设备)?认领/)).toBeNull();
+  expect(screen.getByText('待处理原因').nextElementSibling?.textContent).toBe(reason);
+  expect(screen.getByText('本栏目恢复可用的写作配置后，此任务会自动回到需求池。')).toBeTruthy();
+  expect(screen.queryByText(/已进入执行的任务/)).toBeNull();
+  // Releasing it would change nothing, so the owner is offered withdrawing it instead.
+  expect(screen.queryByRole('button',{name:'释放认领'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'撤销任务'}));
+  await waitFor(()=>expect(patches).toEqual([{path:'/rssd/v1/demands/d1',body:{action:'cancel'}}]));
+});
+
+test('a task set aside because its section left the workspace says it returns once the section is back',async()=>{
+  const reason='Section one/tutorials is no longer in its Center workspace';
+  const aside={...demand,sectionId:'tutorials',state:'blocked',workerId:null,payload:{...demand.payload,lastError:reason,setAside:'section_removed'}};
+  mockFetch.mockImplementation(async(path:string)=>path.startsWith('/rssd/v1/demands?')?response([aside]):center(path));
+  render(<RssdCenter/>);
+  fireEvent.click(screen.getByRole('button',{name:/需求池/}));
+  fireEvent.click(await screen.findByRole('button',{name:'Fixture demand'}));
+  expect(screen.getByText('待处理原因').nextElementSibling?.textContent).toBe(reason);
+  expect(screen.getByText('本栏目已从工作空间移除。栏目重新加入工作空间后，此任务会自动回到需求池。')).toBeTruthy();
+  expect(screen.queryByText(/写作配置后|写作规则已无法/)).toBeNull();
+  expect(screen.getByRole('button',{name:'撤销任务'})).toBeTruthy();
+});
+
 test('earlier links open their screen in the one interface',async()=>{
   mockFetch.mockImplementation(async(path:string)=>path==='/rssd/v1/workers'?response([{id:'w1',name:'Fixture device',workspaceIds:['one'],state:'idle'}]):center(path));
   render(<RssdCenter initialTab="workers" initialWorkspace="one"/>);
@@ -168,4 +202,73 @@ test('an unavailable workspace in a legacy link falls back to authorized workspa
   await screen.findByRole('option',{name:'One'});
   await waitFor(()=>expect((screen.getByLabelText('工作空间') as HTMLSelectElement).value).toBe(''));
   expect(screen.queryByRole('option',{name:'unavailable'})).toBeNull();
+});
+
+test('a tab that is still being read says so instead of looking empty, and nothing waits for the overview',async()=>{
+  let answerOverview=()=>{},answerDemands=()=>{};
+  mockFetch.mockImplementation((path:string)=>{
+    if(path.startsWith('/rssd/v1/coordination/overview'))return new Promise(resolve=>{answerOverview=()=>resolve(center(path));});
+    if(path.startsWith('/rssd/v1/demands?'))return new Promise(resolve=>{answerDemands=()=>resolve(response([]));});
+    return Promise.resolve(center(path));
+  });
+  const asked=(prefix:string)=>mockFetch.mock.calls.filter(([path])=>String(path).startsWith(prefix)).length;
+  render(<RssdCenter/>);
+  // The tasks and the calendar are asked for while the overview is still unanswered, and the calendar once, for the week it opens on.
+  await waitFor(()=>expect(asked('/rssd/v1/coordination/calendar')).toBe(1));
+  expect(asked('/rssd/v1/demands?')).toBe(1);
+  expect(screen.getAllByText('正在读取工作空间…').length).toBeGreaterThan(0);
+  expect(screen.queryByText('请选择工作空间')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:/需求池/}));
+  expect(screen.getAllByText('正在读取需求…').length).toBeGreaterThan(0);
+  expect(screen.queryByText('没有匹配的需求')).toBeNull();
+  // Once the Center answers with nothing, the tab says it is empty.
+  answerOverview();answerDemands();
+  await screen.findByText('没有匹配的需求');
+  expect(screen.queryByText('正在读取需求…')).toBeNull();
+  expect(asked('/rssd/v1/coordination/calendar')).toBe(1);
+});
+
+test('moving the calendar shows that the new period is being read',async()=>{
+  let answerNext=()=>{};
+  mockFetch.mockImplementation((path:string)=>{
+    if(path.startsWith('/rssd/v1/coordination/calendar')&&mockFetch.mock.calls.filter(([p])=>String(p).startsWith('/rssd/v1/coordination/calendar')).length>1)
+      return new Promise(resolve=>{answerNext=()=>resolve(response({items:[],hasNext:false}));});
+    return Promise.resolve(center(path));
+  });
+  render(<RssdCenter initialView="calendar"/>);
+  fireEvent.click(await screen.findByRole('button',{name:'列表'}));
+  await screen.findByText('Fixture publication');
+  fireEvent.click(screen.getByRole('button',{name:'下一时段'}));
+  expect((await screen.findAllByText('正在读取发布安排…')).length).toBeGreaterThan(0);
+  expect(screen.queryByText('当前时段没有发布安排')).toBeNull();
+  answerNext();
+  await screen.findByText('当前时段没有发布安排');
+});
+
+test('the sidebar groups its tabs, and workspaces, personas and labels are boards of their own',async()=>{
+  mockFetch.mockImplementation(async(path:string)=>path.startsWith('/rssd/v1/mounts/personas')?response({personas:[],days:30,usage:[]}):center(path));
+  render(<RssdCenter initialTab="settings"/>);
+  // An earlier link to the workspace settings opens the workspaces board.
+  expect(screen.getByRole('button',{name:'工作空间'}).getAttribute('aria-current')).toBe('page');
+  await screen.findByRole('button',{name:'栏目规则'});
+  const names=(group:string)=>Array.from(screen.getByRole('group',{name:group}).querySelectorAll('button')).map(button=>button.textContent!.replace(/\d+$/,''));
+  expect(names('生产')).toEqual(['全局总览','需求池','作品库','发布日历']);
+  expect(names('看板')).toEqual(['工作空间','人格','RSS 源','流量标签','全网热榜','站点数据']);
+  expect(names('配置')).toEqual(['发布渠道','设置']);
+  // A board chooses its own workspaces, so the shared filter is not offered on it.
+  expect((document.querySelector('.cp-scope') as HTMLElement).hidden).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'人格'}));
+  await screen.findByText('人格库是空的');
+  // Settings no longer holds what became a board.
+  fireEvent.click(screen.getByRole('button',{name:'设置'}));
+  expect(Array.from(screen.getByLabelText('设置分类').querySelectorAll('button')).map(button=>button.textContent)).toEqual(['执行设备','运行状况','留言审核','账号']);
+  cleanup();
+  render(<RssdCenter initialTab="labels"/>);
+  expect(screen.getByRole('button',{name:'流量标签'}).getAttribute('aria-current')).toBe('page');
+  cleanup();
+  render(<RssdCenter initialView="personas"/>);
+  expect(screen.getByRole('button',{name:'人格'}).getAttribute('aria-current')).toBe('page');
+  cleanup();
+  render(<RssdCenter initialView="hot"/>);
+  expect(screen.getByRole('button',{name:'全网热榜'}).getAttribute('aria-current')).toBe('page');
 });

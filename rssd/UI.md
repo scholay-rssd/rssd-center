@@ -16,8 +16,10 @@ sidebar's controls appear only where they do something: the workspace filter
 on the tabs that list work across workspaces (overview, tasks, calendar,
 channels), and theme and refresh always. Loading shows on the refresh button,
 not as a banner. Below 860px the sidebar becomes a compact bar with the
-navigation scrolling sideways. The tabs, drawn by the view in
-`apps/frontend/src/components/rssd/view/`:
+navigation scrolling sideways. The sidebar groups the tabs under three small
+titles: 生产 (the work itself), 看板 (boards that watch it) and 配置 (what
+configures it); the compact bar keeps the order and drops the titles. The tabs,
+drawn by the view in `apps/frontend/src/components/rssd/view/`:
 
 | Tab | What it holds | Source |
 | --- | --- | --- |
@@ -25,8 +27,18 @@ navigation scrolling sideways. The tabs, drawn by the view in
 | 需求池 | Tasks; add a task, edit a queued one, release a claim | view, `planning.tsx` |
 | 作品库 | Works, the language editor, images, per-platform text | `works.tsx`, `platform-content.tsx` |
 | 发布日历 | The only calendar; a drawer reschedules, retries or opens a publication | view |
+| 工作空间 | Board: every workspace with its sections and site; section rules; create a workspace | `workspaces.tsx`, `configuration.tsx` |
+| 人格 | Board: the persona library, who signs, which sections use a persona | `persona-voice.tsx` |
+| RSS 源 | Board: the feeds each workspace subscribes to, from the catalogue the owner uploads, and how each source stands (active, quiet, dormant, failing). Sources only, no entries | `sources.tsx` (backend `rssd/sources.cjs`, `rssd/source-activity.cjs`, see `SOURCES.md`) |
+| 流量标签 | Board: hot terms collected per platform | `labels.tsx` |
+| 全网热榜 | Board: the trending boards of other sites, one card per board, read from a NewsNow service beside the Center | `hot.tsx` (backend `rssd/hot.cjs`, see `HOT.md`) |
+| 站点数据 | Board: daily GA4 and Clarity aggregates per site, top pages linked to published works, traffic channels, archive freshness | `site-metrics.tsx` (backend `rssd/site-metrics.cjs`) |
 | 发布渠道 | Destinations and their state; add or edit one, connect social accounts | view, `channels-admin.tsx` |
-| 设置 | Devices, workspaces and section rules, health, guestbook review, labels, account | `settings.tsx`, `configuration.tsx`, `health.tsx`, `guestbook.tsx`, `labels.tsx` |
+| 设置 | Devices, health, guestbook review, account | `settings.tsx`, `health.tsx`, `guestbook.tsx` |
+
+The first four are the 生产 group, the six boards the 看板 group, and the last
+two the 配置 group. A board is handed to the view through `live.boards`; the
+view draws its tab and keeps it mounted once opened.
 
 `live-center.tsx` supplies the data and actions through the signed-in owner's
 `/rssd/v1` session and opens the drawers. `/rssd/authorize` (device consent)
@@ -61,11 +73,13 @@ class on `<body>` (`mode.ts`), toggled from the top bar.
 
 ## Links
 
-`?view=overview|demands|works|calendar|channels|settings` selects a tab.
+`?view=overview|demands|works|calendar|channels|workspaces|personas|sources|labels|hot|metrics|settings`
+selects a tab.
 Earlier `?tab=` links keep working: `goals` opens the goals drawer on the
 overview; `demands`, `works` and `calendar` open their tabs; `publications`
-opens the calendar; `destinations` opens the channels; `workers`, `settings`,
-`health`, `guestbooks` and `labels` open the matching settings section.
+opens the calendar; `destinations` opens the channels; `settings` opens the
+workspaces board and `labels` the labels board; `workers`, `health` and
+`guestbooks` open the matching settings section.
 
 `workspaceId` in an earlier link selects that workspace in the library or the
 shared overview, tasks, calendar and channels filter. Unknown workspaces fall

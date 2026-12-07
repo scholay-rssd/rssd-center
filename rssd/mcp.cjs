@@ -5,7 +5,7 @@ const {schedulingGranted}=require('./store.cjs');
 const string={type:'string'},number={type:'integer'},object={type:'object'};
 const schema=(properties={},required=[])=>({type:'object',properties,required,additionalProperties:false});
 class RssdMcp {
- constructor(store,coordination,existingSitePublish){this.store=store;this.coordination=coordination;this._existingSitePublish=existingSitePublish;}
+ constructor(store,coordination,existingSitePublish,ops){this.store=store;this.coordination=coordination;this._existingSitePublish=existingSitePublish;this.ops=ops||null;}
  existingSitePublish(){
   if(this._existingSitePublish)return this._existingSitePublish;
   const {RssdExistingSitePublish}=require('./existing-site-publish.cjs');
@@ -25,7 +25,7 @@ class RssdMcp {
   };
   const writes={
    rssd_edit_demand:['Edit a queued demand using its generation and a stable requestId; claimed rules are frozen',schema({id:string,baseGeneration:number,requestId:string,changes:object},['id','baseGeneration','requestId','changes']),(a)=>this.coordination.editDemand(ctx,a.id,a)],
-   rssd_create_demand:['Create one queued demand; a write demand that repeats a work or open demand of its section is refused with topic_repeat, and may state workType (article or note), adaptedFrom {workId,revision} for a note rewritten from an article, topicKey, and lead {provider,platformId,term,observedAt,url} naming what prompted the topic (a lead is never a source); voice names the persona that writes it as {persona:id}, or is "none" for no persona, whatever the section says; translation of an existing work binds the source revision and hash, skips locales that already exist, and reuses an open task. storeOnly=true freezes a center-only English continuation that cannot be claimed or published by default consumers',schema({workspaceId:string,sectionId:string,kind:string,title:string,brief:string,requiredLocales:{type:'array',items:string},source:object,priority:number,id:string,storeOnly:{type:'boolean'},workType:string,adaptedFrom:object,topicKey:string,lead:object,voice:{oneOf:[string,object]}},['workspaceId','sectionId','title']),(a)=>this.store.createDemand(ctx,a)],
+   rssd_create_demand:['Create one queued demand; a write demand that repeats a work or open demand of its section is refused with topic_repeat, one in a section for which the published writing rules have none that resolve with writing_defaults_scope, and any write demand while those rules cannot be read with writing_defaults_unavailable; a write demand may state workType (article or note), adaptedFrom {workId,revision} for a note rewritten from an article, topicKey, and lead {provider,platformId,term,observedAt,url} naming what prompted the topic (a lead is never a source); voice names the persona that writes it as {persona:id}, or is "none" for no persona, whatever the section says; translation of an existing work binds the source revision and hash, skips locales that already exist, and reuses an open task. storeOnly=true freezes a center-only English continuation that cannot be claimed or published by default consumers; origin says who placed it, {by:"person"} or {by:"agent",agentId,agentName,modelId,modelName,runId}, and the Center adds the device',schema({workspaceId:string,sectionId:string,kind:string,title:string,brief:string,requiredLocales:{type:'array',items:string},source:object,priority:number,id:string,storeOnly:{type:'boolean'},workType:string,adaptedFrom:object,topicKey:string,lead:object,voice:{oneOf:[string,object]},origin:object},['workspaceId','sectionId','title']),(a)=>this.store.createDemand(ctx,a)],
   };
   if(ctx.admin&&this.store.mounts){
    reads.rssd_personas=['Read the persona library: each persona, its newest revision, the founder who signs and whether it is in use. No persona content',schema(),()=>this.store.mounts.personas(ctx)];
@@ -49,6 +49,20 @@ class RssdMcp {
    writes.rssd_release=['Explicitly release this device claim; preserve local work before releasing',schema({id:string,claimToken:string},['id','claimToken']),(a)=>this.store.changeDemand(ctx,a.id,{action:'release',claimToken:a.claimToken})];
    writes.rssd_submit=['Submit a claimed work with original requestId, claimToken and base revisions; query receipt after timeout',schema({packet:object},['packet']),(a)=>this.store.submit(ctx,a.packet)];
   }
+  // Operations messages (OPS-MESSAGES.md). Webhook keys are set in the owner's browser only, never as tool arguments.
+  if(this.ops&&(ctx.admin||ctx.workerId)){
+   const granted=operation=>(ctx.grants||[]).some(grant=>grant.operation===operation);
+   reads.rssd_ops_list=['List operations messages this identity sent or receives; state is a comma-separated list, stale=true finds messages to follow up by email',schema({state:string,targetWorkerId:string,updatedSince:string,stale:{type:'boolean'},limit:number}),(a)=>this.ops.list(ctx,a)];
+   reads.rssd_ops_get=['Read one operations message with its pushes and reported result',schema({id:string},['id']),(a)=>this.ops.get(ctx,a.id)];
+   if(ctx.admin||granted('opsDispatch')){
+    writes.rssd_ops_send=['Send one allowlisted maintenance action (install_release, resume_demand, status_report) to a device that receives operations messages; requestId makes it replayable',schema({requestId:string,targetWorkerId:string,action:string,params:object,expiresAt:string},['requestId','targetWorkerId','action']),(a)=>this.ops.send(ctx,a)];
+    writes.rssd_ops_cancel=['Withdraw an operations message nobody has taken yet; the owner may also close a taken one that was never reported',schema({id:string},['id']),(a)=>this.ops.cancel(ctx,a.id)];
+   }
+   if(ctx.workerId&&granted('opsReceive')){
+    writes.rssd_ops_next=['Take the oldest operations message for this device and its one-time ackToken; null when there is none. Act only on the allowlisted action and its parameters',schema(),()=>this.ops.next(ctx)];
+    writes.rssd_ops_result=['Report a taken operations message as done, failed or refused with its ackToken; never include credentials in the result',schema({id:string,ackToken:string,state:string,result:object},['id','ackToken','state']),(a)=>this.ops.result(ctx,a.id,a)];
+   }
+  }
   return Object.fromEntries([...Object.entries(reads).map(([k,v])=>[k,{description:v[0],inputSchema:v[1],run:v[2],readOnly:true}]),...Object.entries(writes).map(([k,v])=>[k,{description:v[0],inputSchema:v[1],run:v[2],readOnly:false}])]);
  }
  async handle(ctx,message){
@@ -61,7 +75,7 @@ class RssdMcp {
   if(message.method==='initialize')return result({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(message.params?.protocolVersion)?message.params.protocolVersion:'2025-11-25',capabilities:{tools:{listChanged:false}},serverInfo:{name:'RSSD Center',version:'1.1.0'},instructions:'Use the center as the only authority for claims and publishing. Query original receipts after timeout. Never put credentials in tool arguments.'});
   if(message.method==='ping')return result({});
   const definitions=this.definitions(ctx);
-  if(message.method==='tools/list')return result({tools:Object.entries(definitions).filter(([name])=>name!=='rssd_schedule_publication'||schedulingGranted(ctx)).map(([name,d])=>({name,description:d.description,inputSchema:d.inputSchema,annotations:{readOnlyHint:d.readOnly,destructiveHint:!d.readOnly,idempotentHint:d.readOnly||['rssd_edit_demand','rssd_save_goal','rssd_schedule_publication','rssd_submit','rssd_create_demand','rssd_grant_capability','rssd_revoke_capability','rssd_publish_existing_english_site','rssd_transfer_store_only','rssd_save_personas','rssd_retire_persona','rssd_choose_voice'].includes(name),openWorldHint:!d.readOnly}}))});
+  if(message.method==='tools/list')return result({tools:Object.entries(definitions).filter(([name])=>name!=='rssd_schedule_publication'||schedulingGranted(ctx)).map(([name,d])=>({name,description:d.description,inputSchema:d.inputSchema,annotations:{readOnlyHint:d.readOnly,destructiveHint:!d.readOnly,idempotentHint:d.readOnly||['rssd_edit_demand','rssd_save_goal','rssd_schedule_publication','rssd_submit','rssd_create_demand','rssd_grant_capability','rssd_revoke_capability','rssd_publish_existing_english_site','rssd_transfer_store_only','rssd_save_personas','rssd_retire_persona','rssd_choose_voice','rssd_ops_send','rssd_ops_cancel','rssd_ops_result'].includes(name),openWorldHint:!d.readOnly}}))});
   if(message.method!=='tools/call')return error(-32601,'Method not found',id);
   const name=message.params?.name,d=definitions[name],args=message.params?.arguments||{};
   if(!d)return error(-32602,'Unknown or unavailable tool',id);
