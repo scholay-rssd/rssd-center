@@ -47,6 +47,38 @@ test('goal maintainer serializes concurrent runs and counts a bilingual work onc
  const goal=(await coord.goals(f.owner))[0];assert.equal(goal.completed,1);assert.equal(goal.pending,1);assert.equal(goal.published,0);
  assert.equal((await coord.maintainGoal(f.owner.orgId,'weekly',now)).created,0);assert.equal((await store.publications(f.owner)).length,0);
 });
+test('a goal queues no write demands where the published writing rules have none for its section that resolve, and says why',async()=>{
+ // Published rules with rules for the `enabled` sections, or that cannot be read while `readable` is false.
+ const enabled=new Set(),state={readable:true};
+ const writingDefaults={sectionRules:async(workspaceId,sectionId)=>{
+  if(!state.readable)throw Object.assign(Error('Published writing defaults are unavailable'),{status:503,code:'writing_defaults_unavailable'});
+  if(!enabled.has(workspaceId+'/'+sectionId))throw Object.assign(Error('Section '+workspaceId+'/'+sectionId+' has no enabled writing defaults'),{status:409,code:'writing_defaults_scope'});
+ }};
+ const goals=new RssdCoordination(new RssdStore(db,{writingDefaults})),f=await fixture();
+ await goals.saveGoal(f.owner,{id:'rules',baseRevision:0,requestId:randomUUID(),goal:{workspaceId:'a',sectionId:'news',period:'week',timezone:'Asia/Tokyo',target:2,title:'Goal brief',requiredLocales:['zh-CN'],enabled:true}});
+ const queued=async()=>store.demands(f.owner,{workspaceId:'a'});
+ const waiting=await goals.maintainGoal(f.owner.orgId,'rules');
+ assert.equal(waiting.state,'writing_defaults_scope');assert.equal(waiting.created,0);assert.match(waiting.reason,/没有本栏目可用的写作配置/);assert.equal((await queued()).length,0);
+ assert.equal((await goals.goals(f.owner,{workspaceId:'a'}))[0].status.state,'writing_defaults_scope');
+ enabled.add('a/news');state.readable=false;
+ const unreadable=await goals.maintainGoal(f.owner.orgId,'rules');
+ assert.equal(unreadable.state,'writing_defaults_unavailable');assert.equal(unreadable.created,0);assert.match(unreadable.reason,/暂不可用/);
+ state.readable=true;
+ const ready=await goals.maintainGoal(f.owner.orgId,'rules');assert.equal(ready.state,'ready');assert.equal(ready.created,2);assert.equal((await queued()).length,2);
+ // Its demands cover the goal, but once the section loses its rules they cannot be claimed, and the goal says so.
+ enabled.delete('a/news');
+ const covered=await goals.maintainGoal(f.owner.orgId,'rules');
+ assert.equal(covered.state,'writing_defaults_scope');assert.equal(covered.created,0);assert.equal(covered.pending,2);
+ // A claim would set them aside; an edit of one so set aside says why it is refused.
+ const [first]=await queued();
+ await db.$executeRawUnsafe(`UPDATE rssd_demands SET state='blocked',payload=payload || '{"setAside":"writing_defaults_scope","lastError":"Section a/news has no enabled writing defaults"}'::jsonb WHERE "orgId"=$1 AND id=$2`,f.owner.orgId,first.id);
+ await assert.rejects(goals.editDemand(f.owner,first.id,{baseGeneration:first.generation,requestId:randomUUID(),changes:{priority:3}}),error=>error.code==='demand_frozen'&&error.message.includes('Section a/news'));
+ // One set aside because the rules it froze no longer validate never returns by itself, so the goal replaces it.
+ enabled.add('a/news');
+ await db.$executeRawUnsafe(`UPDATE rssd_demands SET payload=payload || '{"setAside":"writing_defaults_invalid"}'::jsonb WHERE "orgId"=$1 AND id=$2`,f.owner.orgId,first.id);
+ const replaced=await goals.maintainGoal(f.owner.orgId,'rules');
+ assert.equal(replaced.state,'ready');assert.equal(replaced.pending,1);assert.equal(replaced.created,1);
+});
 test('unified calendar preserves native posts and scoped channels without leaking unmapped accounts',async()=>{
  const f=await fixture(),integration=randomUUID();await db.$executeRawUnsafe('INSERT INTO "Integration" (id,"internalId","organizationId",name,"providerIdentifier",type,token) VALUES ($1,$1,$2,$3,$4,$5,$6)',integration,f.owner.orgId,'Private social','linkedin','social','never-return-this');
  const post=randomUUID();await db.$executeRawUnsafe('INSERT INTO "Post" (id,"organizationId","integrationId",state,"publishDate",content,"group","updatedAt") VALUES ($1,$2,$3,\'QUEUE\',CURRENT_TIMESTAMP,$4,$1,CURRENT_TIMESTAMP)',post,f.owner.orgId,integration,'Original native post');

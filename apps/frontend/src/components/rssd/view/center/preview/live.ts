@@ -31,6 +31,8 @@ export interface LiveCenterActions {
   newDemand?: () => void;
   /** Give a claimed or stopped task back to the pool. */
   releaseDemand?: (task: PreviewDemand) => Promise<void>;
+  /** Withdraw a task the Center set aside. */
+  cancelDemand?: (task: PreviewDemand) => Promise<void>;
   /** Actions shown beside the channel filters. */
   channelTools?: ReactNode;
   /** Open the configuration of one channel. */

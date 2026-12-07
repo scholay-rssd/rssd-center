@@ -53,6 +53,27 @@ test('the work-centre view shows Center data and saves a task edit once across a
   expect(mockFetch.mock.calls.some(([path])=>/\/works\?|\/workers$/.test(String(path)))).toBe(false);
 });
 
+test('a task the Center set aside says why it waits and can be withdrawn',async()=>{
+  const reason='Section one/methods has no enabled writing defaults in the published catalog fixture.2';
+  const aside={...demand,state:'blocked',workerId:null,payload:{...demand.payload,lastError:reason,setAside:'writing_defaults_scope'}},patches:any[]=[];
+  mockFetch.mockImplementation(async(path:string,options:any)=>{
+    if(options?.method==='PATCH'){patches.push({path,body:JSON.parse(options.body)});return response({});}
+    return path.startsWith('/rssd/v1/demands?')?response([aside]):center(path);
+  });
+  render(<RssdCenter/>);
+  fireEvent.click(screen.getByRole('button',{name:/需求池/}));
+  fireEvent.click(await screen.findByRole('button',{name:'Fixture demand'}));
+  // No device holds it, and the drawer gives the Center's reason and says it comes back by itself.
+  expect(screen.queryByText(/等待(设备)?认领/)).toBeNull();
+  expect(screen.getByText('待处理原因').nextElementSibling?.textContent).toBe(reason);
+  expect(screen.getByText('本栏目恢复可用的写作配置后，此任务会自动回到需求池。')).toBeTruthy();
+  expect(screen.queryByText(/已进入执行的任务/)).toBeNull();
+  // Releasing it would change nothing, so the owner is offered withdrawing it instead.
+  expect(screen.queryByRole('button',{name:'释放认领'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'撤销任务'}));
+  await waitFor(()=>expect(patches).toEqual([{path:'/rssd/v1/demands/d1',body:{action:'cancel'}}]));
+});
+
 test('earlier links open their screen in the one interface',async()=>{
   mockFetch.mockImplementation(async(path:string)=>path==='/rssd/v1/workers'?response([{id:'w1',name:'Fixture device',workspaceIds:['one'],state:'idle'}]):center(path));
   render(<RssdCenter initialTab="workers" initialWorkspace="one"/>);

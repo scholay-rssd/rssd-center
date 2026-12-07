@@ -75,7 +75,7 @@ class RssdCoordination {
   return this.once(ctx,input.requestId,{action:'demand.edit',id,...input},async db=>{
    const old=await one(db,'SELECT * FROM rssd_demands WHERE "orgId"=$1 AND id=$2 FOR UPDATE',ctx.orgId,id);
    if(old.generation!==input.baseGeneration)p.fail('需求已变化，请保留修改并重新加载',409,'revision_conflict');
-   if(old.state!=='queued')p.fail('认领后写作规则已冻结',409,'demand_frozen');
+   if(old.state!=='queued')p.fail(old.payload.setAside?'需求已被中心搁置，不能修改：'+old.payload.lastError:'认领后写作规则已冻结',409,'demand_frozen');
    if(['storeOnly','storeOnlyWorkerId'].some(key=>Object.prototype.hasOwnProperty.call(input.changes||{},key)))
     p.fail('Store-only intent is frozen',409,'identity_conflict');
    if(old.payload.storeOnly===true && ['source','kind','workspaceId','sectionId'].some(key=>Object.prototype.hasOwnProperty.call(input.changes||{},key)))
@@ -111,8 +111,9 @@ class RssdCoordination {
  }
  async progress(db,goal,now=new Date()){
   const period=windowFor(goal.payload.timezone,goal.payload.period,now);
+  // A demand set aside because the rules it froze no longer validate never returns by itself, so it covers nothing.
   const counts=await one(db,`SELECT count(DISTINCT payload->>'workId') FILTER (WHERE state='completed')::int AS completed,
-   count(*) FILTER (WHERE state IN ('queued','claimed','blocked'))::int AS pending FROM rssd_demands WHERE "orgId"=$1 AND payload->>'goalId'=$2 AND payload->>'goalPeriod'=$3`,goal.orgId,goal.id,period.start);
+   count(*) FILTER (WHERE state IN ('queued','claimed','blocked') AND coalesce(payload->>'setAside','')<>'writing_defaults_invalid')::int AS pending FROM rssd_demands WHERE "orgId"=$1 AND payload->>'goalId'=$2 AND payload->>'goalPeriod'=$3`,goal.orgId,goal.id,period.start);
   const publications=await one(db,`SELECT count(*)::int AS count FROM rssd_publications WHERE "orgId"=$1 AND state IN ('published','legacy_published') AND "workId" IN (SELECT payload->>'workId' FROM rssd_demands WHERE "orgId"=$1 AND payload->>'goalId'=$2 AND payload->>'goalPeriod'=$3)`,goal.orgId,goal.id,period.start);
   return {period,completed:counts.completed,pending:counts.pending,published:publications.count};
  }
@@ -143,12 +144,19 @@ class RssdCoordination {
    const ctx={orgId,admin:true,workspaceIds:null,userId:'center-goal-maintainer'};
    try{await this.store.writable(db,ctx,goal.workspaceId);}catch(e){if(e.code==='migration_staged')return {state:'migration_staged',created:0};throw e;}
    const {row}=await this.store.workspace(db,ctx,goal.workspaceId,goal.sectionId),progress=await this.progress(db,goal,now);
-   const deficit=Math.max(0,goal.payload.target-progress.completed-progress.pending),created=Math.min(deficit,20);
+   const deficit=Math.max(0,goal.payload.target-progress.completed-progress.pending);
+   // Goal demands are write demands. Where the published writing rules have none for the section that resolve,
+   // or cannot be read, none of them could be claimed, so the goal queues none and says why. It says so also
+   // when it needs none, since demands it queued earlier may be set aside for the same reason.
+   const unwritable=this.store.writingDefaults?await this.store.writingDefaults.sectionRules(goal.workspaceId,goal.sectionId)
+    .then(()=>null,e=>{if(!['writing_defaults_scope','writing_defaults_unavailable'].includes(e.code))throw e;return e.code;}):null;
+   const created=unwritable?0:Math.min(deficit,20);
    for(let i=0;i<created;i++){
     const demand=p.demand({workspaceId:goal.workspaceId,sectionId:goal.sectionId,title:goal.payload.title,brief:goal.payload.brief,requiredLocales:goal.payload.requiredLocales});
     await x(db,`INSERT INTO rssd_demands ("orgId",id,"workspaceId","sectionId",kind,title,priority,payload) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,orgId,demand.id,goal.workspaceId,goal.sectionId,demand.kind,demand.title,demand.priority,json({...demand,goalId:id,goalRevision:goal.revision,goalPeriod:progress.period.start,goalTimezone:goal.payload.timezone,goalPeriodEnd:progress.period.end,workspaceRevision:row.revision}));
    }
-   const result={state:'ready',created,reason:created?'目标尚有缺口，补充待领取需求':'已有完成作品及在途任务覆盖目标',...progress,checkedAt:now.toISOString()};
+   const reason=unwritable==='writing_defaults_scope'?'线上写作默认值没有本栏目可用的写作配置，暂不补充需求':unwritable?'线上写作默认值暂不可用，暂不补充需求':created?'目标尚有缺口，补充待领取需求':'已有完成作品及在途任务覆盖目标';
+   const result={state:unwritable||'ready',created,reason,...progress,checkedAt:now.toISOString()};
    await x(db,'UPDATE rssd_goals SET status=$3::jsonb WHERE "orgId"=$1 AND id=$2',orgId,id,json(result));
    if(created)await audit(db,ctx,'goal.refill',{id,...result});return result;
   });

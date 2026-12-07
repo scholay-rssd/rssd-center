@@ -423,8 +423,11 @@ export default function CenterPreview({
             setSelectedTask(null);
             setNotice(tr("任务调整已应用到预览，未提交中心。"));
           }}
-          onRelease={live?.releaseDemand && (task.state === "claimed" || task.state === "blocked") ? () => {
+          onRelease={live?.releaseDemand && (task.state === "claimed" || task.state === "blocked" && !task.setAside) ? () => {
             void live.releaseDemand!(task).then(()=>{setSelectedTask(null);setNotice(tr("认领已释放，任务回到待领取。"));}).catch(e=>setNotice(e instanceof Error ? e.message : String(e)));
+          } : undefined}
+          onCancel={live?.cancelDemand && task.setAside ? () => {
+            void live.cancelDemand!(task).then(()=>{setSelectedTask(null);setNotice(tr("任务已撤销。"));}).catch(e=>setNotice(e instanceof Error ? e.message : String(e)));
           } : undefined}
           onClaim={live && !live.claim ? undefined : () => {
             if(live){void live.claim!(task).then(()=>{setSelectedTask(null);setNotice(tr("已请求本机执行，请查看实际认领状态。"));}).catch(e=>setNotice(String(e)));return;}

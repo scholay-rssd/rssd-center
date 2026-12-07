@@ -22,6 +22,17 @@ test('publishing is atomic and retains immutable catalogs; an old claim keeps it
  assert.equal(await service.freeze({...demand,kind:'translate'}),null);
  assert.equal(JSON.parse(await readFile(join(root,first.catalogHash+'.json'))).hash,first.catalogHash);
  await assert.rejects(service.resolve('fixture','retired'),e=>e.status===404);
+ // A section the catalog does not enable has no rules to freeze, nor have rules frozen earlier that no longer validate.
+ const current=await service.sectionRules('fixture','section');assert.equal(current.sectionId,'section');assert.equal(current.version,'fixture.2');
+ await assert.rejects(service.sectionRules('fixture','retired'),e=>e.status===409&&e.code==='writing_defaults_scope'&&e.message.includes('fixture/retired')&&e.message.includes('fixture.2'));
+ await assert.rejects(service.freeze({...demand,sectionId:'retired'}),{status:409,code:'writing_defaults_scope'});
+ await assert.rejects(service.freeze({...demand,generation:1,payload:{writingDefaults:{...baseline,instructions:'Edited after the claim'}}}),{status:409,code:'writing_defaults_invalid'});
+ await assert.rejects(service.freeze({...demand,sectionId:'retired',generation:1,payload:{writingDefaults:baseline}}),{status:409,code:'writing_defaults_invalid'});
+ // Nor has a section the catalog lists with rules that do not resolve: here a skill named twice, which publishing accepts.
+ const {hash:_,...broken}=fixture('fixture.3');broken.workspaces[0].sections[0].skillIds=['fixture-skill','fixture-skill'];
+ await writeFile(input,JSON.stringify({...broken,hash:rules.hash(broken)}));await publish(input,active);
+ await assert.rejects(service.sectionRules('fixture','section'),e=>e.status===409&&e.code==='writing_defaults_scope'&&/fixture\/section .*fixture\.3 do not resolve: 写作技能重复/.test(e.message));
+ await assert.rejects(service.freeze(demand),{status:409,code:'writing_defaults_scope'});
 });
 test('a new writing delivery needs its actual baseline and a captioned image in the public body',()=>{
  const b=rules.resolve(fixture(),'fixture','section'),ref={baselineHash:b.hash,catalogHash:b.catalogHash,sourceCommit:b.source.commit};

@@ -99,6 +99,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
     await api('/demands/' + encodeURIComponent(task.id) + '/definition', 'PATCH', { requestId: requestId(JSON.stringify([task.id, old.generation, changes])), baseGeneration: old.generation, changes }); pending.current = null; await track(loadDemands);
   };
   const releaseDemand = async (task: PreviewDemand) => { await api('/demands/' + encodeURIComponent(task.id), 'PATCH', { action: 'release' }); await refresh(); };
+  const cancelDemand = async (task: PreviewDemand) => { await api('/demands/' + encodeURIComponent(task.id), 'PATCH', { action: 'cancel' }); await refresh(); };
   const schedule = async (item: PreviewPublication, scheduledAt: string) => {
     const record = item.record; if (!record) throw Error('请重新加载发布日历');
     const body = { expectedUpdatedAt: record.updatedAt, scheduledAt };
@@ -125,7 +126,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
     <CenterPreview initialTab={view} initialWorkspace={initialWorkspace} live={{
       data: mapped.data, loading: busy > 0, pending: reading, error: error || mapped.error, refresh: () => void refresh(), updateDemand, manage, schedule, retry, overlays,
       tools: <button onClick={toggleMode}>{mode === 'dark' ? '浅色' : '深色'}</button>,
-      newDemand: base ? () => setOverlay({ kind: 'demand' }) : undefined, releaseDemand,
+      newDemand: base ? () => setOverlay({ kind: 'demand' }) : undefined, releaseDemand, cancelDemand,
       channelTools: <><button onClick={() => setOverlay({ kind: 'accounts' })}>社交账号</button><button className="cp-primary" onClick={() => setOverlay({ kind: 'destination' })}>添加发布渠道</button></>,
       manageChannel,
       works: shown => keep('works', shown, () => <WorksPanel api={api} registry={registry} initialWorkspace={initialWorkspace} onDeriveDemand={source => setOverlay({ kind: 'demand', source })} />),
