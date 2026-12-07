@@ -14,6 +14,8 @@ const p=require('./protocol.cjs');
 const {RssdGuestbook}=require('./guestbook.cjs');
 const {RssdEditorial,archiveBundle,legacyFingerprint}=require('./editorial.cjs');
 const {RssdEditorialActions}=require('./editorial-actions.cjs');
+const {WritingDefaults,publish:publishWritingDefaults}=require('./writing-defaults.cjs');
+const rules=require('./writing-defaults-v1.cjs');
 let pool,db,store;
 function adapter(client) {
   return {$queryRawUnsafe:async(sql,...values)=>(await client.query(sql,values)).rows,
@@ -1422,6 +1424,73 @@ test('expired claims return to the queue for a later device without letting the 
  assert.equal(await store.activeClaim(f.ctx),null);
  const next=await store.claim(otherCtx,{demandId:claim.id});assert.ok(next);assert.notEqual(next.claimToken,claim.claimToken);
  await assert.rejects(store.submit(f.ctx,{...f.packet,demandId:claim.id,claimToken:claim.claimToken}),{code:'claim_revoked'});
+});
+
+// A Center whose published writing rules enable the `research` sections named in each release.
+async function writingRulesFixture(t){
+ const root=await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(),'rssd-writing-scope-'));t.after(()=>fs.promises.rm(root,{recursive:true,force:true}));
+ const active=path.join(root,'active.json'),input=path.join(root,'catalog.json'),content='Synthetic writing instructions',policy='Synthetic public/private protocol';
+ const release=async(version,sections)=>{
+  const body={schemaVersion:1,version,source:{repository:'scholay-rssd/rssd',commit:'a'.repeat(40),files:[{path:'contracts/fixture.cjs',sha256:'b'.repeat(64)}]},writingPolicy:{version:'fixture',instructions:policy,sha256:rules.textHash(policy)},
+   skills:[{id:'fixture-skill',name:'fixture-skill',version,content,contentHash:rules.textHash(content)}],references:[{path:'fixture/images.md',content,contentHash:rules.textHash(content)}],
+   workspaces:[{workspaceId:'research',siteId:'research',name:'Research',sections:sections.map(id=>({id,name:id,mode:'design',familyId:'visual',scope:'Describe the actual fixture',requiredElements:['actual object'],skillIds:['fixture-skill'],referencePaths:['fixture/images.md'],images:{minimum:1,sourceMode:'actual-object',dataFigures:'computed-only'}}))}]};
+  await fs.promises.writeFile(input,JSON.stringify({...body,hash:rules.hash(body)}));await publishWritingDefaults(input,active);
+ };
+ const center=new RssdStore(db,{writingDefaults:new WritingDefaults({file:active})});
+ const owner={orgId:randomUUID(),userId:'owner',admin:true,workspaceIds:null};
+ await center.saveWorkspace(owner,{id:'research',name:'Research',sections:['methods','tutorials'].map(id=>({id,name:id,policy:{version:1,targets:[]}}))});
+ const device=async name=>center.authenticate((await center.createWorker(owner,{name,workspaceIds:['research']})).token);
+ return {center,owner,release,device,demand:id=>db.$queryRawUnsafe('SELECT * FROM rssd_demands WHERE "orgId"=$1 AND id=$2',owner.orgId,id).then(rows=>rows[0])};
+}
+
+test('a write demand needs writing rules for its section; one queued before they were dropped is set aside and stops no other claim',async t=>{
+ const {center,owner,release,device,demand}=await writingRulesFixture(t),ctx=await device('Writer'),second=await device('Second writer'),third=await device('Third writer');
+ const write=(sectionId,title,extra={})=>center.createDemand(owner,{workspaceId:'research',sectionId,title,...extra});
+ // Without published rules no write demand can be queued, since none could be claimed.
+ await assert.rejects(write('methods','Before any rules'),{status:503,code:'writing_defaults_unavailable'});
+ await release('fixture.1',['methods','tutorials']);
+ const stranded=await write('tutorials','Stranded tutorial',{priority:5}),writable=await write('methods','Methods article');
+ // An earlier claim made before rules existed was released: it left its expiry behind and froze nothing.
+ await db.$executeRawUnsafe('UPDATE rssd_demands SET payload=payload || $3::jsonb WHERE "orgId"=$1 AND id=$2',owner.orgId,stranded.id,JSON.stringify({claimExpiresAt:new Date(Date.now()-1000).toISOString()}));
+ // A translation needs no writing rules, so its section may lack them.
+ const workId=randomUUID();
+ await center.submit(owner,{requestId:randomUUID(),workId,workspaceId:'research',sectionId:'tutorials',editions:[{locale:'zh-CN',title:'教程',bodyMarkdown:'中文正文。'}]},{publish:false});
+ // The next release drops the tutorials section.
+ await release('fixture.2',['methods']);
+ await assert.rejects(write('tutorials','New tutorial'),error=>error.status===409&&error.code==='writing_defaults_scope'&&error.message.includes('research/tutorials')&&error.message.includes('fixture.2'));
+ const translation=await center.createDemand(owner,{workspaceId:'research',sectionId:'tutorials',kind:'translate',title:'Tutorial in English',requiredLocales:['en'],source:{workId,locale:'zh-CN',revision:1}});
+ assert.equal(translation.status,'created');
+ // A claim that names the stranded demand says why and changes nothing.
+ await assert.rejects(center.claim(ctx,{demandId:stranded.id}),{status:409,code:'writing_defaults_scope'});
+ assert.equal((await demand(stranded.id)).state,'queued');
+ // Any other claim sets it aside and takes the next demand, with that section's rules frozen.
+ const claim=await center.claim(ctx);
+ assert.equal(claim.id,writable.id);assert.equal(claim.payload.writingDefaults.sectionId,'methods');assert.equal(claim.payload.writingDefaults.version,'fixture.2');
+ const aside=await demand(stranded.id);
+ assert.equal(aside.state,'blocked');assert.equal(aside.workerId,null);assert.equal(aside.claimToken,null);assert.equal(aside.generation,stranded.generation+1);
+ assert.match(aside.payload.lastError,/research\/tutorials.*fixture\.2/);assert.equal('claimExpiresAt' in aside.payload,false);
+ const [audit]=await db.$queryRawUnsafe(`SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action='demand.set-aside'`,owner.orgId);
+ assert.equal(audit.actor,'center');assert.equal(audit.payload.id,stranded.id);assert.equal(audit.payload.workerId,ctx.workerId);
+ // Later claims pass it, and an expiry check never returns it to the queue.
+ const translating=await center.claim(second);assert.equal(translating.id,translation.id);assert.equal(translating.payload.writingDefaults,undefined);
+ assert.equal(await center.claim(third),null);assert.equal((await demand(stranded.id)).state,'blocked');
+ // Once a release enables the section again, the owner returns it to the queue and it is claimed as usual.
+ await release('fixture.3',['methods','tutorials']);
+ await center.changeDemand(owner,stranded.id,{action:'release'});
+ const resumed=await center.claim(third);
+ assert.equal(resumed.id,stranded.id);assert.equal(resumed.payload.writingDefaults.sectionId,'tutorials');assert.equal(resumed.payload.writingDefaults.version,'fixture.3');
+});
+
+test('a demand whose frozen writing rules no longer validate is set aside with the reason',async t=>{
+ const {center,owner,release,device,demand}=await writingRulesFixture(t),ctx=await device('Writer');
+ await release('fixture.1',['methods']);
+ const broken=await center.createDemand(owner,{workspaceId:'research',sectionId:'methods',title:'Broken rules',priority:5}),sound=await center.createDemand(owner,{workspaceId:'research',sectionId:'methods',title:'Sound rules'});
+ // Rules frozen by an earlier claim that was released, then changed so that they fail their own hash.
+ const frozen=await center.writingDefaults.freeze({workspaceId:'research',sectionId:'methods',kind:'write',payload:{}});
+ await db.$executeRawUnsafe('UPDATE rssd_demands SET payload=payload || $3::jsonb WHERE "orgId"=$1 AND id=$2',owner.orgId,broken.id,JSON.stringify({writingDefaults:{...frozen,instructions:'Edited after the claim'}}));
+ await assert.rejects(center.claim(ctx,{demandId:broken.id}),{status:409,code:'writing_defaults_invalid'});
+ assert.equal((await center.claim(ctx)).id,sound.id);
+ const aside=await demand(broken.id);assert.equal(aside.state,'blocked');assert.match(aside.payload.lastError,/do not validate/);
 });
 
 async function storeOnlyEnglishFixture(){

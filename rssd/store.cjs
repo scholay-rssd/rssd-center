@@ -16,6 +16,9 @@ function admin(ctx) { if (!ctx?.admin || !ctx.orgId) p.fail('Owner access requir
 function safeDemand(row) { if (!row) return null; const {claimToken, ...rest} = row; return rest; }
 const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
 const DEMAND_STATES = ['queued','claimed','blocked','completed','cancelled'];
+// Freezing a demand's writing rules fails with these for that demand alone: its section is not enabled by the
+// published rules, or the rules it froze earlier no longer validate. Any other failure fails the claim.
+const UNCLAIMABLE = ['writing_defaults_scope','writing_defaults_invalid'];
 // One implementation decides whether a topic repeats: contracts/topic-repeat.mjs in the rssd repository,
 // copied here unchanged. It is an ES module, so it is loaded once on first use.
 let topicRepeat;
@@ -205,6 +208,9 @@ class RssdStore {
     if(allowRepeat&&!ctx.admin)p.fail('Only the owner may queue a repeated topic',403,'forbidden');
     const {section}=await this.demandSection(this.db,ctx,value);
     await this.writable(this.db,ctx,value.workspaceId);
+    // A write demand's claim freezes the published writing rules of its section. Where they do not enable the
+    // section no claim could, so the demand is refused here rather than queued.
+    if(value.kind==='write'&&this.writingDefaults)await this.writingDefaults.requireSection(value.workspaceId,value.sectionId);
     if(!value.source){
       // The repeat check and the insert share one lock per section, so two devices cannot queue the same
       // topic at once. An identity that already exists is reported as before, without a repeat check.
@@ -372,15 +378,23 @@ class RssdStore {
           if(!targetedStoreOnly && storeOnly)p.fail('Demand is not a store-only translate',409,'not_store_only');
         }
       }
-      const demand=await one(db,`SELECT * FROM rssd_demands d WHERE "orgId"=$1 AND state='queued'
-        AND "workspaceId" IN (SELECT jsonb_array_elements_text($2::jsonb))
-        AND NOT EXISTS (SELECT 1 FROM rssd_migrations m WHERE m."orgId"=d."orgId" AND m."workspaceId"=d."workspaceId" AND m.state<>'active')
-        AND ($3::text IS NULL OR id=$3) AND ($4='[]' OR "sectionId" IN (SELECT jsonb_array_elements_text($4::jsonb)))
-        AND (
-          ($5::boolean AND payload->>'storeOnly'='true')
-          OR (NOT $5::boolean AND coalesce(payload->>'storeOnly','')<>'true')
-        )
-        ORDER BY priority DESC,(coalesce(payload->>'storeOnlyWorkerId','')=$6) DESC,"createdAt",id FOR UPDATE SKIP LOCKED LIMIT 1`,ctx.orgId,encoded(workspaceIds),demandId,encoded(sectionIds),storeOnly,ctx.workerId);
+      // A demand whose writing rules cannot be frozen could never be claimed. A claim that names it says why;
+      // any other claim sets it aside and takes the next one, so such a demand cannot stop every later claim.
+      let demand,writingDefaults=null;
+      for(;;){
+        demand=await one(db,`SELECT * FROM rssd_demands d WHERE "orgId"=$1 AND state='queued'
+          AND "workspaceId" IN (SELECT jsonb_array_elements_text($2::jsonb))
+          AND NOT EXISTS (SELECT 1 FROM rssd_migrations m WHERE m."orgId"=d."orgId" AND m."workspaceId"=d."workspaceId" AND m.state<>'active')
+          AND ($3::text IS NULL OR id=$3) AND ($4='[]' OR "sectionId" IN (SELECT jsonb_array_elements_text($4::jsonb)))
+          AND (
+            ($5::boolean AND payload->>'storeOnly'='true')
+            OR (NOT $5::boolean AND coalesce(payload->>'storeOnly','')<>'true')
+          )
+          ORDER BY priority DESC,(coalesce(payload->>'storeOnlyWorkerId','')=$6) DESC,"createdAt",id FOR UPDATE SKIP LOCKED LIMIT 1`,ctx.orgId,encoded(workspaceIds),demandId,encoded(sectionIds),storeOnly,ctx.workerId);
+        if(!demand)break;
+        try{writingDefaults=this.writingDefaults?await this.writingDefaults.freeze(demand):null;break;}
+        catch(error){if(demandId||!UNCLAIMABLE.includes(error?.code))throw error;await this.setAside(db,ctx,demand,error.message);}
+      }
       if(!demand){
         if(demandId){
           const held=await one(db,'SELECT id,state FROM rssd_demands WHERE "orgId"=$1 AND id=$2',ctx.orgId,demandId);
@@ -396,7 +410,6 @@ class RssdStore {
         const channel=destination.kind==='postiz'?await one(db,'SELECT "providerIdentifier" FROM "Integration" WHERE "organizationId"=$1 AND id=$2',ctx.orgId,destination.config.integrationId):null;
         destinations.push({...target,name:destination.name,kind:destination.kind,...(channel?{platform:channel.providerIdentifier}:{})});
       }
-      const writingDefaults=this.writingDefaults?await this.writingDefaults.freeze(demand):null;
       // Which persona writes this work is decided now and frozen with the other rules. A decision left by an
       // earlier claim that was released is not carried over.
       const {voiceDecision:_,personaRecordVersion:_format,...queued}=demand.payload;
@@ -411,6 +424,18 @@ class RssdStore {
       await audit(db,ctx,'demand.claim',{id:demand.id,generation:result.generation});
       return this.mounts?this.mounts.attach(db,ctx.orgId,result):result;
     });
+  }
+  /**
+   * Sets aside a queued demand that no claim can take: it becomes blocked, held by no device, with the reason in
+   * `lastError`. Without a claim expiry it never returns to the queue by itself; the owner cancels it, or releases
+   * it once the cause is gone.
+   */
+  async setAside(db,ctx,demand,message) {
+    const reason=String(message).slice(0,2000);
+    const result=await one(db,`UPDATE rssd_demands SET state='blocked',"workerId"=NULL,"claimToken"=NULL,generation=generation+1,
+      payload=(payload - 'claimExpiresAt') || jsonb_build_object('lastError',$3::text),"updatedAt"=CURRENT_TIMESTAMP
+      WHERE "orgId"=$1 AND id=$2 AND state='queued' RETURNING generation`,ctx.orgId,demand.id,reason);
+    await audit(db,{orgId:ctx.orgId,userId:'center'},'demand.set-aside',{id:demand.id,generation:result.generation,workerId:ctx.workerId,reason});
   }
   async activeClaim(ctx) {
     if(!ctx.workerId)p.fail('Device authentication required',403);

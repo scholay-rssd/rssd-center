@@ -143,12 +143,19 @@ class RssdCoordination {
    const ctx={orgId,admin:true,workspaceIds:null,userId:'center-goal-maintainer'};
    try{await this.store.writable(db,ctx,goal.workspaceId);}catch(e){if(e.code==='migration_staged')return {state:'migration_staged',created:0};throw e;}
    const {row}=await this.store.workspace(db,ctx,goal.workspaceId,goal.sectionId),progress=await this.progress(db,goal,now);
-   const deficit=Math.max(0,goal.payload.target-progress.completed-progress.pending),created=Math.min(deficit,20);
+   const deficit=Math.max(0,goal.payload.target-progress.completed-progress.pending);
+   // Goal demands are write demands. Where the published writing rules do not enable the section, or cannot be
+   // read, none of them could be claimed, so the goal queues none and says why.
+   let unwritable=null;
+   if(deficit&&this.store.writingDefaults)try{await this.store.writingDefaults.requireSection(goal.workspaceId,goal.sectionId);}
+   catch(e){if(!['writing_defaults_scope','writing_defaults_unavailable'].includes(e.code))throw e;unwritable=e.code;}
+   const created=unwritable?0:Math.min(deficit,20);
    for(let i=0;i<created;i++){
     const demand=p.demand({workspaceId:goal.workspaceId,sectionId:goal.sectionId,title:goal.payload.title,brief:goal.payload.brief,requiredLocales:goal.payload.requiredLocales});
     await x(db,`INSERT INTO rssd_demands ("orgId",id,"workspaceId","sectionId",kind,title,priority,payload) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,orgId,demand.id,goal.workspaceId,goal.sectionId,demand.kind,demand.title,demand.priority,json({...demand,goalId:id,goalRevision:goal.revision,goalPeriod:progress.period.start,goalTimezone:goal.payload.timezone,goalPeriodEnd:progress.period.end,workspaceRevision:row.revision}));
    }
-   const result={state:'ready',created,reason:created?'目标尚有缺口，补充待领取需求':'已有完成作品及在途任务覆盖目标',...progress,checkedAt:now.toISOString()};
+   const reason=unwritable==='writing_defaults_scope'?'线上写作默认值没有启用本栏目，暂不补充需求':unwritable?'线上写作默认值暂不可用，暂不补充需求':created?'目标尚有缺口，补充待领取需求':'已有完成作品及在途任务覆盖目标';
+   const result={state:unwritable||'ready',created,reason,...progress,checkedAt:now.toISOString()};
    await x(db,'UPDATE rssd_goals SET status=$3::jsonb WHERE "orgId"=$1 AND id=$2',orgId,id,json(result));
    if(created)await audit(db,ctx,'goal.refill',{id,...result});return result;
   });

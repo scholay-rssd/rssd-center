@@ -22,6 +22,12 @@ test('publishing is atomic and retains immutable catalogs; an old claim keeps it
  assert.equal(await service.freeze({...demand,kind:'translate'}),null);
  assert.equal(JSON.parse(await readFile(join(root,first.catalogHash+'.json'))).hash,first.catalogHash);
  await assert.rejects(service.resolve('fixture','retired'),e=>e.status===404);
+ // A section the catalog does not enable, or rules frozen earlier that no longer validate, cannot be frozen.
+ assert.equal((await service.requireSection('fixture','section')).version,'fixture.2');
+ await assert.rejects(service.requireSection('fixture','retired'),e=>e.status===409&&e.code==='writing_defaults_scope'&&e.message.includes('fixture/retired')&&e.message.includes('fixture.2'));
+ await assert.rejects(service.freeze({...demand,sectionId:'retired'}),{status:409,code:'writing_defaults_scope'});
+ await assert.rejects(service.freeze({...demand,generation:1,payload:{writingDefaults:{...baseline,instructions:'Edited after the claim'}}}),{status:409,code:'writing_defaults_invalid'});
+ await assert.rejects(service.freeze({...demand,sectionId:'retired',generation:1,payload:{writingDefaults:baseline}}),{status:409,code:'writing_defaults_invalid'});
 });
 test('a new writing delivery needs its actual baseline and a captioned image in the public body',()=>{
  const b=rules.resolve(fixture(),'fixture','section'),ref={baselineHash:b.hash,catalogHash:b.catalogHash,sourceCommit:b.source.commit};

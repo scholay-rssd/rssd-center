@@ -15,15 +15,27 @@ class WritingDefaults {
   try{return rules.resolve(await this.catalog(),workspaceId,sectionId);}
   catch(e){if(e.status)throw e;throw new ProtocolError('Enabled writing scope not found',404,'writing_defaults_scope');}
  }
+ // A new write demand needs rules for its section, since its claim freezes them. Returns the active catalog,
+ // or refuses a section that catalog does not enable.
+ async requireSection(workspaceId,sectionId){
+  const c=await this.catalog();
+  if(!c.workspaces.find(w=>w.workspaceId===workspaceId)?.sections.some(s=>s.id===sectionId))throw new ProtocolError('Section '+workspaceId+'/'+sectionId+' has no enabled writing defaults in the published catalog '+c.version,409,'writing_defaults_scope');
+  return c;
+ }
  async freeze(demand){
   // A demand keeps the rules an earlier claim froze. Translations and updates continue existing work, and a
   // write demand that has already delivered an edition continues under the contract that edition was written
   // to: both stay without rules. Any other write claim freezes the current rules, including a demand released
   // or expired after an earlier claim that predates frozen rules, since nothing was delivered under that claim.
-  if(demand.payload?.writingDefaults)return rules.snapshot(demand.payload.writingDefaults,{workspaceId:demand.workspaceId,sectionId:demand.sectionId});
+  // Rules that cannot be frozen for this demand fail with writing_defaults_scope or writing_defaults_invalid.
+  if(demand.payload?.writingDefaults)return frozen(()=>rules.snapshot(demand.payload.writingDefaults,{workspaceId:demand.workspaceId,sectionId:demand.sectionId}));
   if(demand.kind!=='write'||demand.payload?.submittedLocales?.length)return null;
-  const c=await this.catalog();return rules.resolve(c,demand.workspaceId,demand.sectionId);
+  const c=await this.requireSection(demand.workspaceId,demand.sectionId);return frozen(()=>rules.resolve(c,demand.workspaceId,demand.sectionId));
  }
+}
+function frozen(make){
+ try{return make();}
+ catch(e){if(e.code!=='writing_defaults_invalid')throw e;throw new ProtocolError('Writing defaults for this demand do not validate: '+e.message,409,'writing_defaults_invalid');}
 }
 function validateWritingDelivery(edition,baseline){
  if(!baseline)return;

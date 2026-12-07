@@ -48,11 +48,17 @@ export function TaskDetail({
         </div>
         <dl className="cp-facts">
           <dt>{tr("执行设备")}</dt>
-          <dd>{task.owner || tr("等待设备认领")}</dd>
+          <dd>{task.owner || tr(task.state === "blocked" ? "无" : "等待设备认领")}</dd>
           <dt>{tr("任务编号")}</dt>
           <dd>{task.id}</dd>
           <dt>{tr("计划交稿")}</dt>
           <dd>{task.due}</dd>
+          {task.reason && (
+            <>
+              <dt>{tr("待处理原因")}</dt>
+              <dd>{task.reason}</dd>
+            </>
+          )}
         </dl>
         <section>
           <h3>{tr("写作角度")}</h3>

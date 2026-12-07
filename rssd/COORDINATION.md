@@ -26,7 +26,9 @@ All endpoints extend `/api/rssd/v1`; original v1 and Postiz APIs remain compatib
 
 Demand edits accept title, brief, priority, requiredLocales, dueAt, workType, adaptedFrom, topicKey and lead; `null` clears the last four, and an edit that changes the title or topic key is checked for a repeat like a new demand. Workspace, section, kind and source remain fixed. Claimed rules are frozen. Original request replay returns the original result; changed payloads conflict. Goal definitions contain workspaceId, sectionId, title, brief, target (0–1000), period (day/week/month), IANA timezone, requiredLocales and enabled. Scope is immutable. New goals default to paused. Native Postiz schedules continue through `/launches`; changing an RSSD schedule never creates a replacement post.
 
-Errors retain HTTP status and code: forbidden, not_found, revision_conflict, request_conflict, demand_frozen, migration_staged, publication_started, source_conflict, topic_repeat, byline_conflict, open_translate_conflict, english_only, unsupported_destination, identity_conflict, store_only_conflict. Clients retain original request IDs after timeout. No synthetic-data fallback is allowed.
+Errors retain HTTP status and code: forbidden, not_found, revision_conflict, request_conflict, demand_frozen, migration_staged, publication_started, source_conflict, topic_repeat, byline_conflict, open_translate_conflict, english_only, unsupported_destination, identity_conflict, store_only_conflict, writing_defaults_scope, writing_defaults_invalid. Clients retain original request IDs after timeout. No synthetic-data fallback is allowed.
+
+A write demand needs writing rules for its section (see `rssd/README.md`): POST /demands refuses one in a section the published catalog does not enable with `writing_defaults_scope` (409). A queued demand whose rules cannot be frozen when a claim reaches it is set aside as `blocked`, held by no device, with the reason in `payload.lastError` and a `demand.set-aside` audit entry, and the claim takes the next demand; a claim naming it by `demandId` gets `writing_defaults_scope` or `writing_defaults_invalid` (409) and changes nothing. The owner cancels it, or releases it to the queue once the cause is gone.
 
 ## Persona byline
 
@@ -34,7 +36,7 @@ A section's policy may name the persona that signs its new works: `policy.person
 
 ## Persistent maintenance
 
-`RSSD_GOAL_MAINTENANCE_ENABLED=1` enables a once-per-minute loop for explicitly enabled goals in writable workspaces. Each goal is transactionally locked; concurrent instances cannot duplicate the deficit. A run adds at most 20 queued demands tied to the goal revision and local calendar period. Distinct completed work IDs and active demands cover the goal; languages and destinations do not inflate completion.
+`RSSD_GOAL_MAINTENANCE_ENABLED=1` enables a once-per-minute loop for explicitly enabled goals in writable workspaces. Each goal is transactionally locked; concurrent instances cannot duplicate the deficit. A run adds at most 20 queued demands tied to the goal revision and local calendar period. Distinct completed work IDs and active demands cover the goal; languages and destinations do not inflate completion. A goal whose section the published writing rules do not enable, or while they cannot be read, adds none; its status says so (`writing_defaults_scope` or `writing_defaults_unavailable`).
 
 This is deterministic goal maintenance, not an LLM choosing topics. Owners supply the editorial direction. Status and refill reasons are recorded. Maintenance does not claim, write or publish. Goal edits preserve existing claims; pausing prevents refills without silently cancelling work.
 

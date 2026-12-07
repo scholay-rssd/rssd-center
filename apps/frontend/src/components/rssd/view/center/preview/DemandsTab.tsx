@@ -133,7 +133,7 @@ export default function DemandsTab({
                 </td>
                 <td>
                   {d.owner || (
-                    <span className="cp-muted">{tr("等待认领")}</span>
+                    <span className="cp-muted">{tr(d.state === "blocked" ? "无" : "等待认领")}</span>
                   )}
                 </td>
                 <td>

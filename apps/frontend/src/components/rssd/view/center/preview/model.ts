@@ -34,6 +34,8 @@ export interface PreviewDemand {
   due: string;
   languages: string[];
   owner?: string;
+  /** Why a blocked task waits, as the Center recorded it. */
+  reason?: string;
   angle: string;
   outline: string[];
   requirements: string;

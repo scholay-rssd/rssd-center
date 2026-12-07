@@ -47,6 +47,25 @@ test('goal maintainer serializes concurrent runs and counts a bilingual work onc
  const goal=(await coord.goals(f.owner))[0];assert.equal(goal.completed,1);assert.equal(goal.pending,1);assert.equal(goal.published,0);
  assert.equal((await coord.maintainGoal(f.owner.orgId,'weekly',now)).created,0);assert.equal((await store.publications(f.owner)).length,0);
 });
+test('a goal queues no write demands where the published writing rules do not enable its section, and says why',async()=>{
+ // Published rules that enable `enabled` sections, or that cannot be read while `readable` is false.
+ const enabled=new Set(),state={readable:true};
+ const writingDefaults={requireSection:async(workspaceId,sectionId)=>{
+  if(!state.readable)throw Object.assign(Error('Published writing defaults are unavailable'),{status:503,code:'writing_defaults_unavailable'});
+  if(!enabled.has(workspaceId+'/'+sectionId))throw Object.assign(Error('Section '+workspaceId+'/'+sectionId+' has no enabled writing defaults'),{status:409,code:'writing_defaults_scope'});
+ }};
+ const goals=new RssdCoordination(new RssdStore(db,{writingDefaults})),f=await fixture();
+ await goals.saveGoal(f.owner,{id:'rules',baseRevision:0,requestId:randomUUID(),goal:{workspaceId:'a',sectionId:'news',period:'week',timezone:'Asia/Tokyo',target:2,title:'Goal brief',requiredLocales:['zh-CN'],enabled:true}});
+ const queued=async()=>(await store.demands(f.owner,{workspaceId:'a'})).length;
+ const waiting=await goals.maintainGoal(f.owner.orgId,'rules');
+ assert.equal(waiting.state,'writing_defaults_scope');assert.equal(waiting.created,0);assert.match(waiting.reason,/没有启用本栏目/);assert.equal(await queued(),0);
+ assert.equal((await goals.goals(f.owner,{workspaceId:'a'}))[0].status.state,'writing_defaults_scope');
+ enabled.add('a/news');state.readable=false;
+ const unreadable=await goals.maintainGoal(f.owner.orgId,'rules');
+ assert.equal(unreadable.state,'writing_defaults_unavailable');assert.equal(unreadable.created,0);assert.match(unreadable.reason,/暂不可用/);
+ state.readable=true;
+ const ready=await goals.maintainGoal(f.owner.orgId,'rules');assert.equal(ready.state,'ready');assert.equal(ready.created,2);assert.equal(await queued(),2);
+});
 test('unified calendar preserves native posts and scoped channels without leaking unmapped accounts',async()=>{
  const f=await fixture(),integration=randomUUID();await db.$executeRawUnsafe('INSERT INTO "Integration" (id,"internalId","organizationId",name,"providerIdentifier",type,token) VALUES ($1,$1,$2,$3,$4,$5,$6)',integration,f.owner.orgId,'Private social','linkedin','social','never-return-this');
  const post=randomUUID();await db.$executeRawUnsafe('INSERT INTO "Post" (id,"organizationId","integrationId",state,"publishDate",content,"group","updatedAt") VALUES ($1,$2,$3,\'QUEUE\',CURRENT_TIMESTAMP,$4,$1,CURRENT_TIMESTAMP)',post,f.owner.orgId,integration,'Original native post');
