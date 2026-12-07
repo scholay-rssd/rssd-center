@@ -98,11 +98,13 @@ export function TaskDetail({
           {!editable && (
             <p className="cp-muted">
               {tr(
-                task.setAside === "writing_defaults_scope"
-                  ? "本栏目恢复可用的写作配置后，此任务会自动回到需求池。"
-                  : task.setAside
-                    ? "此任务此前认领时冻结的写作规则已无法通过校验，不能再被领取。"
-                    : "已进入执行的任务保持原要求。本页仍可查看认领时的任务说明。",
+                task.setAside === "section_removed"
+                  ? "本栏目已从工作空间移除。栏目重新加入工作空间后，此任务会自动回到需求池。"
+                  : task.setAside === "writing_defaults_scope"
+                    ? "本栏目恢复可用的写作配置后，此任务会自动回到需求池。"
+                    : task.setAside
+                      ? "此任务此前认领时冻结的写作规则已无法通过校验，不能再被领取。"
+                      : "已进入执行的任务保持原要求。本页仍可查看认领时的任务说明。",
               )}
             </p>
           )}

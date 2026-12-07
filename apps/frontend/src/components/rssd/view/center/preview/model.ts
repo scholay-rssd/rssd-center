@@ -36,7 +36,7 @@ export interface PreviewDemand {
   owner?: string;
   /** Why a blocked task waits, as the Center recorded it. */
   reason?: string;
-  /** Set when the Center set the task aside because its writing rules cannot be frozen: the error code. */
+  /** Set when the Center set the task aside because its section left its workspace or its writing rules cannot be frozen: the error code. */
   setAside?: string;
   angle: string;
   outline: string[];
