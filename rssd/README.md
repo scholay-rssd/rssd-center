@@ -39,12 +39,17 @@ claimed before rules existed is claimed again after a release or expiry; a deman
 keeps the rules frozen by its first such claim. Translations, updates, resumed claims
 and write demands that already delivered an edition keep their previous contract.
 A new write demand is refused with `writing_defaults_scope` (409) where the active
-catalog does not enable its section, and goals queue none there. A queued demand whose
-rules cannot be frozen when a claim reaches it (its section left a later catalog, or
-the rules it froze earlier no longer validate) is set aside: it becomes `blocked`,
-held by no device, with the reason in `payload.lastError`, and the claim takes the
-next demand. A claim that names it by `demandId` gets the 409 and changes nothing.
-The owner cancels such a demand, or releases it once a catalog enables its section.
+catalog has no rules for its section that resolve (the section is not listed, or its
+rules there fail validation), and with `writing_defaults_unavailable` (503) while the
+catalog cannot be read; goals queue none there and say why. A queued demand whose
+rules cannot be frozen when a claim reaches it is set aside: it becomes `blocked`,
+held by no device, with the reason in `payload.lastError` and the error code in
+`payload.setAside`, and the claim takes the next demand. One set aside because its
+section had no rules (`writing_defaults_scope`) returns to the queue at the first
+claim in its workspace after a catalog resolves the section again; one whose rules,
+frozen by an earlier claim, no longer validate (`writing_defaults_invalid`) stays
+aside. A claim that names a demand by `demandId` gets the 409 and changes nothing.
+The owner may release or cancel a set-aside demand, and a device may cancel it.
 New baseline-bound publications check the claimed baseline,
 actual notebook image references and captions. Draft storage remains available.
 The portable contract and fingerprint are maintained by core's

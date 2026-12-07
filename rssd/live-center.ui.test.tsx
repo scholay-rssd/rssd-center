@@ -55,7 +55,7 @@ test('the work-centre view shows Center data and saves a task edit once across a
 
 test('a task the Center set aside says why it waits and can be returned to the pool',async()=>{
   const reason='Section one/methods has no enabled writing defaults in the published catalog fixture.2';
-  const aside={...demand,state:'blocked',workerId:null,payload:{...demand.payload,lastError:reason}},patches:any[]=[];
+  const aside={...demand,state:'blocked',workerId:null,payload:{...demand.payload,lastError:reason,setAside:'writing_defaults_scope'}},patches:any[]=[];
   mockFetch.mockImplementation(async(path:string,options:any)=>{
     if(options?.method==='PATCH'){patches.push({path,body:JSON.parse(options.body)});return response({});}
     return path.startsWith('/rssd/v1/demands?')?response([aside]):center(path);
@@ -63,9 +63,11 @@ test('a task the Center set aside says why it waits and can be returned to the p
   render(<RssdCenter/>);
   fireEvent.click(screen.getByRole('button',{name:/需求池/}));
   fireEvent.click(await screen.findByRole('button',{name:'Fixture demand'}));
-  // No device holds it, and the drawer gives the Center's reason.
+  // No device holds it, and the drawer gives the Center's reason and says it comes back by itself.
   expect(screen.queryByText(/等待(设备)?认领/)).toBeNull();
   expect(screen.getByText('待处理原因').nextElementSibling?.textContent).toBe(reason);
+  expect(screen.getByText('本栏目恢复可用的写作配置后，此任务会自动回到需求池。')).toBeTruthy();
+  expect(screen.queryByText(/已进入执行的任务/)).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'释放认领'}));
   await waitFor(()=>expect(patches).toEqual([{path:'/rssd/v1/demands/d1',body:{action:'release'}}]));
 });

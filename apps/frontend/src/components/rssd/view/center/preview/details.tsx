@@ -94,7 +94,13 @@ export function TaskDetail({
           <h3>{tr("调整任务")}</h3>
           {!editable && (
             <p className="cp-muted">
-              {tr("已进入执行的任务保持原要求。本页仍可查看认领时的任务说明。")}
+              {tr(
+                task.setAside === "writing_defaults_scope"
+                  ? "本栏目恢复可用的写作配置后，此任务会自动回到需求池。"
+                  : task.setAside
+                    ? "此任务此前认领时冻结的写作规则已无法通过校验，不能再被领取。"
+                    : "已进入执行的任务保持原要求。本页仍可查看认领时的任务说明。",
+              )}
             </p>
           )}
           <div>
