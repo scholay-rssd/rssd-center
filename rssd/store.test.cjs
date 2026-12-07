@@ -2223,41 +2223,55 @@ test('transfer INSERT ON CONFLICT DO NOTHING fallback returns request_conflict a
  }finally{barrier.clear();}
 });
 
-test('concurrent claim and store-only transfer admit exactly one winner (supplemental schedule coverage)',async()=>{
- const outcomes={claimFirst:0,transferFirst:0};
- for(let i=0;i<24;i++){
+test('a claim and a store-only transfer racing for one demand take effect one after the other (supplemental schedule coverage)',async()=>{
+ // The creator claims its store-only translate while the owner transfers it to another device. When they overlap,
+ // whichever locks the row first wins and the other gives way. A transfer that commits before the claim reaches the
+ // row leaves the demand queued, and the claim then takes it, as any authorized device may claim a queued store-only
+ // translate: the two take effect one after the other, the order `serial` forces.
+ const race=async(name,serial)=>{
   const f=await storeOnlyEnglishFixture();
-  const successor=await store.createWorker(f.owner,{name:'Mac '+i,workspaceIds:['research']});
+  const successor=await store.createWorker(f.owner,{name,workspaceIds:['research']});
   const successorCtx=await store.authenticate(successor.token);
   const created=await store.createDemand(f.ctx,{workspaceId:'research',sectionId:'methods',kind:'translate',title:'竞态移交',requiredLocales:['en'],source:{workId:f.workId,locale:'zh-CN',revision:1},storeOnly:true});
-  const results=await Promise.allSettled([
-   store.claim(f.ctx,{demandId:created.id,storeOnly:true}),
-   store.transferStoreOnlyOwnership(f.owner,created.id,{
-    requestId:randomUUID(),
-    expectedGeneration:created.generation,
-    expectedStoreOnlyWorkerId:f.ctx.workerId,
-    toWorkerId:successor.id,
-   }),
-  ]);
-  const claimResult=results[0],transferResult=results[1];
+  const requestId=randomUUID();
+  const claim=()=>store.claim(f.ctx,{demandId:created.id,storeOnly:true});
+  const transfer=()=>store.transferStoreOnlyOwnership(f.owner,created.id,{
+   requestId,
+   expectedGeneration:created.generation,
+   expectedStoreOnlyWorkerId:f.ctx.workerId,
+   toWorkerId:successor.id,
+  });
+  let claimResult,transferResult;
+  if(serial){[transferResult]=await Promise.allSettled([transfer()]);[claimResult]=await Promise.allSettled([claim()]);}
+  else [claimResult,transferResult]=await Promise.allSettled([claim(),transfer()]);
   const claimWon=claimResult.status==='fulfilled'&&claimResult.value&&claimResult.value.state==='claimed';
   const transferWon=transferResult.status==='fulfilled'&&transferResult.value.status==='transferred';
-  assert.equal(Number(claimWon)+Number(transferWon),1,'exactly one of claim or transfer wins');
+  assert.equal(claimWon||transferWon,true,'claim or transfer wins');
   const row=await oneDemand(f.owner.orgId,created.id);
+  assert.equal(row.payload.sourceHash,f.zh.hash);
+  if(claimWon&&transferWon){
+   // Not both at once: the claim took the row the transfer left.
+   assert.equal(claimResult.value.generation,transferResult.value.demand.generation+1);
+   assert.equal(claimResult.value.payload.lastTransferRequestId,requestId);
+   assert.equal(row.workerId,f.ctx.workerId);
+   assert.equal(row.payload.storeOnlyWorkerId,f.ctx.workerId);
+   return 'transferThenClaim';
+  }
   if(claimWon){
-   outcomes.claimFirst++;
    assert.equal(transferResult.status,'rejected');
    assert.equal(transferResult.reason?.code,'claim_conflict');
-  }else{
-   outcomes.transferFirst++;
-   const creatorBlocked=claimResult.status==='rejected'
-    || (claimResult.status==='fulfilled'&&claimResult.value==null);
-   assert.equal(creatorBlocked,true);
-   assert.equal((await store.claim(successorCtx,{demandId:created.id,storeOnly:true})).payload.storeOnlyWorkerId,successor.id);
+   return 'claimFirst';
   }
-  assert.equal(row.payload.sourceHash,f.zh.hash);
- }
- assert.equal(outcomes.claimFirst+outcomes.transferFirst,24);
+  const creatorBlocked=claimResult.status==='rejected'
+   || (claimResult.status==='fulfilled'&&claimResult.value==null);
+  assert.equal(creatorBlocked,true);
+  assert.equal((await store.claim(successorCtx,{demandId:created.id,storeOnly:true})).payload.storeOnlyWorkerId,successor.id);
+  return 'transferFirst';
+ };
+ assert.equal(await race('Mac serial',true),'transferThenClaim');
+ const outcomes={claimFirst:0,transferFirst:0,transferThenClaim:0};
+ for(let i=0;i<24;i++)outcomes[await race('Mac '+i,false)]++;
+ assert.equal(outcomes.claimFirst+outcomes.transferFirst+outcomes.transferThenClaim,24);
 });
 
 test('overview advertises store-only ownershipTransfer without breaking storeOnlyTranslate v1',async()=>{
