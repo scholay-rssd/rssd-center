@@ -65,10 +65,11 @@ counts for 09:00, and a catch-up at 12:30 counts for 15:00. A platform that
 missed a time, for example while the worker was stopped, is asked once when the
 worker is back, not once for every missed time. A platform the monthly limit
 holds back is looked at again at the next planned time, also after the month
-turns or the limit is raised. The board's next update (下次更新) shows the
-planned time each platform waits for. A failed price check reserves nothing and
-is tried again fifteen minutes later. A bad `collectAt` or `monthLimitMicros`
-stops both the worker and the board until it is fixed.
+turns or the limit is raised, and follows an edited `collectAt` at once. A
+failed price check reserves nothing and is tried again fifteen minutes later.
+The board's next update (下次更新) shows when each platform is asked next: its
+planned time, or the retry after a failed price check. A bad `collectAt` or
+`monthLimitMicros` stops both the worker and the board until it is fixed.
 
 At most one request per platform falls between two planned times, so the
 monthly maximum is about the number of planned times in the month multiplied

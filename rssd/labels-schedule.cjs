@@ -41,13 +41,17 @@ const dueAfter=(attempt,plan)=>slotAfter((Math.floor(attempt/WINDOW)+1)*WINDOW-1
 
 // The ledger moves next_due to the end of the window when it reserves; the plan
 // moves it on, so the board's "next update" and the ledger's own check agree. A
-// platform held back by the monthly limit keeps waiting for a planned time.
-function align(db,platformId,plan){
+// platform held back by the monthly limit waits for the current plan's next
+// planned time; while the plan is unchanged none lies between now and the
+// time it was given, so that time stays. A failed price check waits for its retry.
+function align(db,platformId,plan,now,retry){
  const row=db.prepare('SELECT * FROM label_platforms WHERE id=?').get(platformId);
  if(!row)return row;
  let due=row.next_due;
- if(row.status==='budget_exhausted'){if(due!=null)due=slotAfter(due-1,plan);}
+ if(row.status==='budget_exhausted'){if(due!=null)due=slotAfter(Math.min(due-1,now),plan);}
  else if(row.last_attempt!=null)due=dueAfter(row.last_attempt,plan);
+ const retryAt=retry.get(platformId);
+ if(retryAt!=null&&(due==null||due<retryAt))due=retryAt;
  if(row.next_due!==due){db.prepare('UPDATE label_platforms SET next_due=? WHERE id=?').run(due,platformId);row.next_due=due;}
  return row;
 }
@@ -62,8 +66,8 @@ async function collectDue({db,store,collector,endpoints,plan,now=Date.now,retry=
  const results=[];
  for(const endpoint of endpoints){
   if(signal?.aborted)break;
-  const row=align(db,endpoint.platformId,plan);
-  if(row.next_due!=null&&row.next_due>now()||(retry.get(endpoint.platformId)||0)>now())continue;
+  const row=align(db,endpoint.platformId,plan,now(),retry);
+  if(row.next_due!=null&&row.next_due>now())continue;
   const budget=store.labelBudget(db,now());
   if(plan.limitMicros-budget.spentMicros-budget.reservedMicros<endpoint.maxCostMicros){
    // Held without any network request until the next planned time, not until
@@ -75,7 +79,7 @@ async function collectDue({db,store,collector,endpoints,plan,now=Date.now,retry=
   const result=await collector.collect(endpoint.id);
   // A failed price check reserves nothing; ask again a little later, not every minute.
   if(result.status==='price_unavailable')retry.set(endpoint.platformId,now()+PRICE_RETRY_MS);else retry.delete(endpoint.platformId);
-  align(db,endpoint.platformId,plan);
+  align(db,endpoint.platformId,plan,now(),retry);
   results.push({platformId:endpoint.platformId,status:result.status});
  }
  return results;

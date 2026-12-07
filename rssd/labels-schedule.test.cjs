@@ -128,22 +128,45 @@ test('the monthly limit counts reservations and holds a platform back, without a
  state.clock=at('2027-01-01T01:00:30Z');assert.equal((await pass(plan)).length,7);assert.deepEqual([...provider.asked].sort(),[...PLATFORMS].sort());
 });
 
+test('a held platform follows an edited plan to its next planned time',async t=>{
+ const {state,pass,provider,due}=await ledger(t);
+ // After the 09:00 cycle the 20,000 limit leaves room at 15:00 only for the cheapest platforms.
+ const tight=labelsPlan({collectAt:['09:00','15:00'],monthLimitMicros:20000});
+ state.clock=at('2026-12-07T01:00:30Z');assert.equal((await pass(tight)).length,7);
+ state.clock=at('2026-12-07T07:00:30Z');
+ assert.deepEqual((await pass(tight)).filter(result=>result.status==='budget_exhausted').map(result=>result.platformId),['xiaohongshu','weibo','toutiao','zhihu']);
+ assert.equal(due().zhihu,'2026-12-08T01:00:00.000Z');
+ // At 16:00 the owner adds 21:00 and raises the limit: the held platforms come at 21:00 with the rest.
+ const wider=labelsPlan({collectAt:['09:00','15:00','21:00'],monthLimitMicros:1500000});
+ state.clock=at('2026-12-07T08:00:00Z');assert.deepEqual(await pass(wider),[]);
+ assert.deepEqual(new Set(Object.values(due())),new Set(['2026-12-07T13:00:00.000Z']));
+ state.clock=at('2026-12-07T13:00:30Z');provider.asked.length=0;
+ assert.equal((await pass(wider)).length,7);assert.deepEqual([...provider.asked].sort(),[...PLATFORMS].sort());
+});
+
 test('the board never shows less than nothing left',()=>{
  const live={month:'2026-12',currency:'USD',limitMicros:5000000,spentMicros:27500,reservedMicros:55000,remainingMicros:4917500,blocked:false};
  assert.deepEqual(planBudget(live,labelsPlan({monthLimitMicros:50000})),{...live,limitMicros:50000,remainingMicros:0,blocked:true});
  assert.equal(planBudget(live,labelsPlan({})),live);
 });
 
-test('a failed price check reserves nothing and is tried again fifteen minutes later, not every minute',async t=>{
+test('a failed price check reserves nothing and is tried again fifteen minutes later, not every minute, also after an earlier request',async t=>{
  const {state,pass,provider,due}=await ledger(t);provider.noQuote.add('zhihu');
  const plan=labelsPlan({collectAt:['09:00','15:00']}),retry=new Map();
  state.clock=at('2026-12-07T01:00:30Z');
  assert.equal((await pass(plan,{retry})).find(result=>result.platformId==='zhihu').status,'price_unavailable');assert.equal(provider.asked.length,6);
+ // The board's next update is the retry, not a time already past.
+ assert.equal(due().zhihu,'2026-12-07T01:15:30.000Z');
  for(const time of ['2026-12-07T01:01:30Z','2026-12-07T01:15:00Z']){state.clock=at(time);assert.deepEqual(await pass(plan,{retry}),[]);}
  assert.equal(provider.quoted.filter(id=>id==='zhihu').length,1);
  provider.noQuote.clear();state.clock=at('2026-12-07T01:16:00Z');
  assert.deepEqual(await pass(plan,{retry}),[{platformId:'zhihu',status:'success'}]);
  assert.equal(due().zhihu,'2026-12-07T07:00:00.000Z');
+ // At 15:00 it fails again: the retry comes next, not the planned time just past.
+ provider.noQuote.add('zhihu');state.clock=at('2026-12-07T07:00:30Z');
+ assert.equal((await pass(plan,{retry})).length,7);assert.equal(due().zhihu,'2026-12-07T07:15:30.000Z');
+ state.clock=at('2026-12-07T07:01:30Z');assert.deepEqual(await pass(plan,{retry}),[]);
+ assert.equal(provider.quoted.filter(id=>id==='zhihu').length,3);
 });
 
 test('stopping waits for the platform being asked and leaves the rest due',async t=>{
@@ -155,7 +178,10 @@ test('stopping waits for the platform being asked and leaves the rest due',async
 });
 
 test('the loop remembers a failed price check across passes, logs a pass that did something, and ends when collection is off',{timeout:10000},async t=>{
- const {db,store,collector,endpoints,provider,state}=await ledger(t);provider.noQuote.add('zhihu');
+ const {db,store,collector,endpoints,provider,state,pass}=await ledger(t);
+ // Every platform was asked at 15:00 the day before, so only the loop's memory holds zhihu's retry.
+ state.clock=at('2026-12-06T07:00:30Z');assert.equal((await pass(labelsPlan({collectAt:['09:00','15:00']}))).length,7);
+ provider.asked.length=0;provider.quoted.length=0;provider.noQuote.add('zhihu');
  const config={orgId:'fixture-org',database:'fixture',collectionEnabled:true,collectAt:['09:00','15:00']},lines=[];let reads=0;
  const loop=settings=>runPasses({db,store,collector,endpoints,config,signal:new AbortController().signal,tickMs:1,log:line=>lines.push(line),now:()=>state.clock,
   readConfig:async()=>{state.clock=at('2026-12-07T01:00:30Z')+reads*60000;return ++reads===4?{...config,collectionEnabled:false}:{...config,...settings};}});
