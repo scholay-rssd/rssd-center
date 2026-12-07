@@ -17,7 +17,7 @@ copyFileSync(join(__dirname,'obsidian-plugin-releases.cjs'),join(target,'obsidia
 copyFileSync(join(__dirname,'body-parsers.cjs'),join(target,'body-parsers.cjs'));
 copyFileSync(join(__dirname,'device-auth.cjs'),join(target,'device-auth.cjs'));
 for(const file of ['protocol.cjs','protocol.source.json','rssd-v1.cjs','rssd-media.cjs','rssd-record.cjs','publication.cjs','store.cjs','coordination.cjs','mcp.cjs','publisher.cjs','discourse.cjs','postiz.cjs','owner-context.cjs','media.cjs','migration.cjs','migration-cli.cjs','health.cjs','site-metrics.cjs','hot.cjs','guestbook.cjs','guestbook-cli.cjs','schema.sql','existing-site-publish.cjs','ops-messages.cjs'])copyFileSync(join(__dirname,file),join(target,file));
-copyFileSync(join(__dirname,'labels.cjs'),join(target,'labels.cjs'));
+for(const file of ['labels.cjs','labels-schedule.cjs'])copyFileSync(join(__dirname,file),join(target,file));
 copyDirectory(join(__dirname,'legacy-labels'),join(target,'legacy-labels'));
 for(const file of ['mounts.cjs','persona-voice.mjs','sources.cjs','source-activity.cjs'])copyFileSync(join(__dirname,file),join(target,file));
 for(const file of ['annotations.cjs','annotation-forms.mjs','annotation-forms.json','work-types.mjs','writing-column-families.json'])copyFileSync(join(__dirname,file),join(target,file));
