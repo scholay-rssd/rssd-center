@@ -51,7 +51,11 @@ after a catalog resolves the section again. One whose rules, frozen by an earlie
 claim, no longer validate (`writing_defaults_invalid`) stays aside and no longer
 counts toward its goal. A claim that names a demand by `demandId` gets the 409 and
 changes nothing. The owner may cancel a set-aside demand (撤销任务 in the work
-centre) or release it, and a device may cancel it.
+centre) or release it, and a device may cancel it. A queued demand whose section
+has left its Center workspace is set aside the same way (`section_removed`) and
+returns at the first claim in its workspace after the section is back; a workspace
+save that would drop a section with queued, claimed or blocked demands is refused
+with `section_in_use` (409).
 New baseline-bound publications check the claimed baseline,
 actual notebook image references and captions. Draft storage remains available.
 The portable contract and fingerprint are maintained by core's

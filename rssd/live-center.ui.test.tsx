@@ -74,6 +74,19 @@ test('a task the Center set aside says why it waits and can be withdrawn',async(
   await waitFor(()=>expect(patches).toEqual([{path:'/rssd/v1/demands/d1',body:{action:'cancel'}}]));
 });
 
+test('a task set aside because its section left the workspace says it returns once the section is back',async()=>{
+  const reason='Section one/tutorials is no longer in its Center workspace';
+  const aside={...demand,sectionId:'tutorials',state:'blocked',workerId:null,payload:{...demand.payload,lastError:reason,setAside:'section_removed'}};
+  mockFetch.mockImplementation(async(path:string)=>path.startsWith('/rssd/v1/demands?')?response([aside]):center(path));
+  render(<RssdCenter/>);
+  fireEvent.click(screen.getByRole('button',{name:/需求池/}));
+  fireEvent.click(await screen.findByRole('button',{name:'Fixture demand'}));
+  expect(screen.getByText('待处理原因').nextElementSibling?.textContent).toBe(reason);
+  expect(screen.getByText('本栏目已从工作空间移除。栏目重新加入工作空间后，此任务会自动回到需求池。')).toBeTruthy();
+  expect(screen.queryByText(/写作配置后|写作规则已无法/)).toBeNull();
+  expect(screen.getByRole('button',{name:'撤销任务'})).toBeTruthy();
+});
+
 test('earlier links open their screen in the one interface',async()=>{
   mockFetch.mockImplementation(async(path:string)=>path==='/rssd/v1/workers'?response([{id:'w1',name:'Fixture device',workspaceIds:['one'],state:'idle'}]):center(path));
   render(<RssdCenter initialTab="workers" initialWorkspace="one"/>);

@@ -1521,6 +1521,120 @@ test('a demand whose frozen writing rules no longer validate is set aside with t
  assert.equal((await center.changeDemand(owner,broken.id,{action:'cancel'})).state,'cancelled');
 });
 
+// The `research` workspace with these sections, on a Center without writing rules unless `center` has them.
+async function sectionsFixture(sections,center=store,owner={orgId:randomUUID(),userId:'owner',admin:true,workspaceIds:null}){
+ const workspace=ids=>({id:'research',name:'Research',sections:ids.map(id=>({id,name:id,policy:{version:1,targets:[]}}))});
+ if(sections)await center.saveWorkspace(owner,workspace(sections));
+ // Takes sections out of the workspace whatever demands they have, as an earlier Center allowed.
+ const drop=async ids=>{
+  const [row]=await db.$queryRawUnsafe('SELECT payload FROM rssd_workspaces WHERE "orgId"=$1 AND id=$2',owner.orgId,'research');
+  await db.$executeRawUnsafe('UPDATE rssd_workspaces SET payload=$3::jsonb WHERE "orgId"=$1 AND id=$2',owner.orgId,'research',JSON.stringify({...row.payload,sections:row.payload.sections.filter(s=>!ids.includes(s.id))}));
+ };
+ const device=async name=>center.authenticate((await center.createWorker(owner,{name,workspaceIds:['research']})).token);
+ return {owner,workspace,drop,device,demand:id=>db.$queryRawUnsafe('SELECT * FROM rssd_demands WHERE "orgId"=$1 AND id=$2',owner.orgId,id).then(rows=>rows[0])};
+}
+
+test('a demand whose section left its workspace is set aside with the others there, stops no other claim and returns once the section is back',async()=>{
+ const {owner,workspace,drop,device,demand}=await sectionsFixture(['methods','tutorials']);
+ const ctx=await device('Writer'),second=await device('Second writer'),third=await device('Third writer'),fourth=await device('Fourth writer');
+ const write=(sectionId,title,extra={})=>store.createDemand(owner,{workspaceId:'research',sectionId,title,...extra});
+ const chinese=async()=>{const workId=randomUUID();await store.submit(owner,{requestId:randomUUID(),workId,workspaceId:'research',sectionId:'tutorials',editions:[{locale:'zh-CN',title:'教程',bodyMarkdown:'中文正文。'}]},{publish:false});return workId;};
+ const translate=(workId,priority)=>store.createDemand(owner,{workspaceId:'research',sectionId:'tutorials',kind:'translate',title:'Tutorial in English',requiredLocales:['en'],source:{workId,locale:'zh-CN',revision:1},priority});
+ const stranded=await write('tutorials','Stranded tutorial',{priority:5}),withdrawn=await write('tutorials','Withdrawn tutorial',{priority:4});
+ const translation=await translate(await chinese(),3);
+ // An imported work may still be continued in English in its retired section (see "retired imported works can claim…").
+ const imported=await chinese();
+ await db.$executeRawUnsafe(`INSERT INTO rssd_migrations ("orgId","siteId","workspaceId",state,manifest,ancillary) VALUES ($1,'research-site','research','active',$2::jsonb,'{}')`,owner.orgId,JSON.stringify({site:{id:'research-site',spaceId:'research'},compatibilitySections:[{id:'tutorials',name:'Tutorials'}]}));
+ await db.$executeRawUnsafe(`INSERT INTO rssd_legacy_documents ("orgId","siteId","documentId","workId",locale,"sourceHash",source) VALUES ($1,'research-site','old-tutorial',$2,'zh-CN',$3,'{}')`,owner.orgId,imported,'a'.repeat(64));
+ const continuation=await translate(imported,2),writable=await write('methods','Methods article');
+ // A section of the same name in another workspace keeps its demands.
+ await store.saveWorkspace(owner,{id:'other',name:'Other',sections:[{id:'tutorials',name:'Tutorials',policy:{version:1,targets:[]}}]});
+ const elsewhere=await store.createDemand(owner,{workspaceId:'other',sectionId:'tutorials',title:'Other tutorial'});
+ // The section cannot be removed while it has open demands; an earlier Center removed it all the same.
+ await assert.rejects(store.saveWorkspace(owner,workspace(['methods']),1),{status:409,code:'section_in_use'});
+ await drop(['tutorials']);
+ const reason='Section research/tutorials is no longer in its Center workspace';
+ // A claim that names a stranded demand says why and changes nothing.
+ await assert.rejects(store.claim(ctx,{demandId:stranded.id}),error=>error.status===409&&error.code==='section_removed'&&error.message===reason);
+ assert.equal((await demand(stranded.id)).state,'queued');
+ // Any other claim sets aside at once every demand there that no claim could place, then the translation it reaches,
+ // and takes the next demand it can place: the imported work's English continuation.
+ const claim=await store.claim(ctx);
+ assert.equal(claim.id,continuation.id);assert.equal(claim.sectionId,'tutorials');
+ const aside=await demand(stranded.id);
+ assert.equal(aside.state,'blocked');assert.equal(aside.workerId,null);assert.equal(aside.claimToken,null);assert.equal(aside.generation,stranded.generation+1);
+ assert.equal(aside.payload.setAside,'section_removed');assert.equal(aside.payload.lastError,reason);
+ for(const id of [withdrawn.id,translation.id])assert.equal((await demand(id)).payload.setAside,'section_removed');
+ assert.equal((await demand(elsewhere.id)).state,'queued');
+ const audits=(await db.$queryRawUnsafe(`SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action='demand.set-aside'`,owner.orgId))
+  .map(row=>({actor:row.actor,code:row.payload.code,workerId:row.payload.workerId,ids:[...row.payload.ids].sort()})).sort((a,b)=>b.ids.length-a.ids.length);
+ assert.deepEqual(audits,[{actor:'center',code:'section_removed',workerId:ctx.workerId,ids:[stranded.id,withdrawn.id].sort()},{actor:'center',code:'section_removed',workerId:ctx.workerId,ids:[translation.id]}]);
+ // Later claims pass them; a claim that names one gets the reason it was set aside.
+ assert.equal((await store.claim(second)).id,writable.id);
+ assert.equal(await store.claim(third),null);
+ await assert.rejects(store.claim(third,{demandId:stranded.id}),error=>error.status===409&&error.code==='section_removed'&&error.message==='Demand is set aside: '+reason);
+ assert.equal((await store.changeDemand(third,withdrawn.id,{action:'cancel'})).state,'cancelled');
+ // While the section stays out, no claim returns them or sets them aside again.
+ assert.equal((await db.$queryRawUnsafe(`SELECT count(*)::int AS count FROM rssd_audit WHERE "orgId"=$1 AND action IN ('demand.set-aside','demand.return')`,owner.orgId))[0].count,2);
+ // Once the section is back, the next claim returns its demands to the queue and takes one, with no one releasing them.
+ await store.saveWorkspace(owner,workspace(['methods','tutorials']),1);
+ const resumed=await store.claim(third);
+ assert.equal(resumed.id,stranded.id);assert.equal('setAside' in resumed.payload,false);assert.equal(resumed.payload.lastError,null);assert.equal(resumed.generation,aside.generation+2);
+ const [returned]=await db.$queryRawUnsafe(`SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action='demand.return'`,owner.orgId);
+ assert.equal(returned.actor,'center');assert.deepEqual([...returned.payload.ids].sort(),[stranded.id,translation.id].sort());
+ assert.equal((await store.claim(fourth)).id,translation.id);
+});
+
+test('a section stays in its workspace while any of its demands is open',async()=>{
+ const {owner,workspace,device}=await sectionsFixture(['methods','tutorials','notes','drafts']),ctx=await device('Writer'),second=await device('Second writer');
+ const write=(workspaceId,sectionId,title)=>store.createDemand(owner,{workspaceId,sectionId,title});
+ const queued=await write('research','tutorials','Queued tutorial'),held=await write('research','notes','Held note'),claimed=await write('research','drafts','Claimed draft');
+ const claim=await store.claim(ctx,{demandId:held.id});
+ await store.changeDemand(ctx,held.id,{action:'blocked',claimToken:claim.claimToken,message:'Waiting for a source'});
+ await store.claim(second,{demandId:claimed.id});
+ // Demands of another workspace's section with the same name do not count.
+ await store.saveWorkspace(owner,{id:'other',name:'Other',sections:[{id:'tutorials',name:'Tutorials',policy:{version:1,targets:[]}}]});
+ await write('other','tutorials','Other tutorial');
+ const research=async()=>(await store.registry(owner)).workspaces.find(w=>w.id==='research');
+ await assert.rejects(store.saveWorkspace(owner,workspace(['methods']),1),error=>error.status===409&&error.code==='section_in_use'
+  &&error.message==='A section with open demands cannot be removed; finish or cancel them first: drafts (1), notes (1), tutorials (1)');
+ // A demand a device has claimed or reported blocked counts as well as a queued one, and nothing is saved.
+ await store.changeDemand(owner,queued.id,{action:'cancel'});
+ await assert.rejects(store.saveWorkspace(owner,workspace(['methods']),1),error=>error.code==='section_in_use'&&error.message.endsWith(': drafts (1), notes (1)'));
+ assert.deepEqual((await research()).sections.map(s=>s.id),['methods','tutorials','notes','drafts']);assert.equal((await research()).revision,1);
+ // Once they are closed, the sections may go.
+ for(const id of [held.id,claimed.id])await store.changeDemand(owner,id,{action:'cancel'});
+ const saved=await store.saveWorkspace(owner,workspace(['methods']),1);
+ assert.deepEqual(saved.sections.map(s=>s.id),['methods']);assert.equal(saved.revision,2);
+});
+
+test('a demand whose section left its workspace waits for the section, whatever the writing rules say, before they are checked',async t=>{
+ const {center,owner,release,device:writer,demand}=await writingRulesFixture(t),{workspace,drop}=await sectionsFixture(null,center,owner);
+ const ctx=await writer('Writer'),second=await writer('Second writer');
+ await release('fixture.1',['methods','tutorials']);
+ const tutorial=await center.createDemand(owner,{workspaceId:'research',sectionId:'tutorials',title:'Tutorial',priority:5}),method=await center.createDemand(owner,{workspaceId:'research',sectionId:'methods',title:'Method'});
+ // The catalog and the workspace both drop the section.
+ await release('fixture.2',['methods']);await drop(['tutorials']);
+ // The claim sets the tutorial aside because its section has gone, not for its rules, and takes the method.
+ assert.equal((await center.claim(ctx)).id,method.id);
+ assert.equal((await demand(tutorial.id)).payload.setAside,'section_removed');
+ // Rules for the section do not bring it back while the workspace lacks it: a later claim neither returns it nor sets it aside again.
+ await release('fixture.3',['methods','tutorials']);
+ assert.equal(await center.claim(second),null);
+ const changes=await db.$queryRawUnsafe(`SELECT action,payload->>'code' AS code FROM rssd_audit WHERE "orgId"=$1 AND action IN ('demand.set-aside','demand.return')`,owner.orgId);
+ assert.deepEqual(changes.map(row=>row.action+' '+row.code),['demand.set-aside section_removed']);
+ // Back in the workspace after the rules dropped it again, the tutorial returns, and the claim sets it aside for its rules.
+ await release('fixture.4',['methods']);
+ await center.saveWorkspace(owner,workspace(['methods','tutorials']),1);
+ assert.equal(await center.claim(second),null);
+ const unruled=await demand(tutorial.id);
+ assert.equal(unruled.state,'blocked');assert.equal(unruled.payload.setAside,'writing_defaults_scope');assert.match(unruled.payload.lastError,/research\/tutorials.*fixture\.4/);
+ // Once the rules resolve there too, it returns and is claimed.
+ await release('fixture.5',['methods','tutorials']);
+ const claimed=await center.claim(second);
+ assert.equal(claimed.id,tutorial.id);assert.equal(claimed.payload.writingDefaults.version,'fixture.5');
+});
+
 async function storeOnlyEnglishFixture(){
  const f=await fixture();
  const publisher=new RssdPublisher(store,{secret:'fixture-only-encryption-key-not-production',fetchImpl:async()=>{throw Error('store-only dispatch must not run');}});
@@ -2109,41 +2223,55 @@ test('transfer INSERT ON CONFLICT DO NOTHING fallback returns request_conflict a
  }finally{barrier.clear();}
 });
 
-test('concurrent claim and store-only transfer admit exactly one winner (supplemental schedule coverage)',async()=>{
- const outcomes={claimFirst:0,transferFirst:0};
- for(let i=0;i<24;i++){
+test('a claim and a store-only transfer racing for one demand take effect one after the other (supplemental schedule coverage)',async()=>{
+ // The creator claims its store-only translate while the owner transfers it to another device. When they overlap,
+ // whichever locks the row first wins and the other gives way. A transfer that commits before the claim reaches the
+ // row leaves the demand queued, and the claim then takes it, as any authorized device may claim a queued store-only
+ // translate: the two take effect one after the other, the order `serial` forces.
+ const race=async(name,serial)=>{
   const f=await storeOnlyEnglishFixture();
-  const successor=await store.createWorker(f.owner,{name:'Mac '+i,workspaceIds:['research']});
+  const successor=await store.createWorker(f.owner,{name,workspaceIds:['research']});
   const successorCtx=await store.authenticate(successor.token);
   const created=await store.createDemand(f.ctx,{workspaceId:'research',sectionId:'methods',kind:'translate',title:'竞态移交',requiredLocales:['en'],source:{workId:f.workId,locale:'zh-CN',revision:1},storeOnly:true});
-  const results=await Promise.allSettled([
-   store.claim(f.ctx,{demandId:created.id,storeOnly:true}),
-   store.transferStoreOnlyOwnership(f.owner,created.id,{
-    requestId:randomUUID(),
-    expectedGeneration:created.generation,
-    expectedStoreOnlyWorkerId:f.ctx.workerId,
-    toWorkerId:successor.id,
-   }),
-  ]);
-  const claimResult=results[0],transferResult=results[1];
+  const requestId=randomUUID();
+  const claim=()=>store.claim(f.ctx,{demandId:created.id,storeOnly:true});
+  const transfer=()=>store.transferStoreOnlyOwnership(f.owner,created.id,{
+   requestId,
+   expectedGeneration:created.generation,
+   expectedStoreOnlyWorkerId:f.ctx.workerId,
+   toWorkerId:successor.id,
+  });
+  let claimResult,transferResult;
+  if(serial){[transferResult]=await Promise.allSettled([transfer()]);[claimResult]=await Promise.allSettled([claim()]);}
+  else [claimResult,transferResult]=await Promise.allSettled([claim(),transfer()]);
   const claimWon=claimResult.status==='fulfilled'&&claimResult.value&&claimResult.value.state==='claimed';
   const transferWon=transferResult.status==='fulfilled'&&transferResult.value.status==='transferred';
-  assert.equal(Number(claimWon)+Number(transferWon),1,'exactly one of claim or transfer wins');
+  assert.equal(claimWon||transferWon,true,'claim or transfer wins');
   const row=await oneDemand(f.owner.orgId,created.id);
+  assert.equal(row.payload.sourceHash,f.zh.hash);
+  if(claimWon&&transferWon){
+   // Not both at once: the claim took the row the transfer left.
+   assert.equal(claimResult.value.generation,transferResult.value.demand.generation+1);
+   assert.equal(claimResult.value.payload.lastTransferRequestId,requestId);
+   assert.equal(row.workerId,f.ctx.workerId);
+   assert.equal(row.payload.storeOnlyWorkerId,f.ctx.workerId);
+   return 'transferThenClaim';
+  }
   if(claimWon){
-   outcomes.claimFirst++;
    assert.equal(transferResult.status,'rejected');
    assert.equal(transferResult.reason?.code,'claim_conflict');
-  }else{
-   outcomes.transferFirst++;
-   const creatorBlocked=claimResult.status==='rejected'
-    || (claimResult.status==='fulfilled'&&claimResult.value==null);
-   assert.equal(creatorBlocked,true);
-   assert.equal((await store.claim(successorCtx,{demandId:created.id,storeOnly:true})).payload.storeOnlyWorkerId,successor.id);
+   return 'claimFirst';
   }
-  assert.equal(row.payload.sourceHash,f.zh.hash);
- }
- assert.equal(outcomes.claimFirst+outcomes.transferFirst,24);
+  const creatorBlocked=claimResult.status==='rejected'
+   || (claimResult.status==='fulfilled'&&claimResult.value==null);
+  assert.equal(creatorBlocked,true);
+  assert.equal((await store.claim(successorCtx,{demandId:created.id,storeOnly:true})).payload.storeOnlyWorkerId,successor.id);
+  return 'transferFirst';
+ };
+ assert.equal(await race('Mac serial',true),'transferThenClaim');
+ const outcomes={claimFirst:0,transferFirst:0,transferThenClaim:0};
+ for(let i=0;i<24;i++)outcomes[await race('Mac '+i,false)]++;
+ assert.equal(outcomes.claimFirst+outcomes.transferFirst+outcomes.transferThenClaim,24);
 });
 
 test('overview advertises store-only ownershipTransfer without breaking storeOnlyTranslate v1',async()=>{
