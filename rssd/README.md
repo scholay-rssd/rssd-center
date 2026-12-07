@@ -44,12 +44,14 @@ rules there fail validation), and with `writing_defaults_unavailable` (503) whil
 catalog cannot be read; goals queue none there and say why. A queued demand whose
 rules cannot be frozen when a claim reaches it is set aside: it becomes `blocked`,
 held by no device, with the reason in `payload.lastError` and the error code in
-`payload.setAside`, and the claim takes the next demand. One set aside because its
-section had no rules (`writing_defaults_scope`) returns to the queue at the first
-claim in its workspace after a catalog resolves the section again; one whose rules,
-frozen by an earlier claim, no longer validate (`writing_defaults_invalid`) stays
-aside. A claim that names a demand by `demandId` gets the 409 and changes nothing.
-The owner may release or cancel a set-aside demand, and a device may cancel it.
+`payload.setAside`, and the claim takes the next demand. Where its section has no
+rules (`writing_defaults_scope`), every queued demand there that needs them is set
+aside with it, and they return to the queue at the first claim in their workspace
+after a catalog resolves the section again. One whose rules, frozen by an earlier
+claim, no longer validate (`writing_defaults_invalid`) stays aside and no longer
+counts toward its goal. A claim that names a demand by `demandId` gets the 409 and
+changes nothing. The owner may cancel a set-aside demand (撤销任务 in the work
+centre) or release it, and a device may cancel it.
 New baseline-bound publications check the claimed baseline,
 actual notebook image references and captions. Draft storage remains available.
 The portable contract and fingerprint are maintained by core's

@@ -1444,15 +1444,20 @@ async function writingRulesFixture(t){
  return {center,owner,release,device,demand:id=>db.$queryRawUnsafe('SELECT * FROM rssd_demands WHERE "orgId"=$1 AND id=$2',owner.orgId,id).then(rows=>rows[0])};
 }
 
-test('a write demand needs writing rules for its section; one queued before they were dropped is set aside, stops no other claim and returns once they resolve',async t=>{
- const {center,owner,release,device,demand}=await writingRulesFixture(t),ctx=await device('Writer'),second=await device('Second writer'),third=await device('Third writer');
+test('a write demand needs writing rules for its section; those queued before they were dropped are set aside, stop no other claim and return once they resolve',async t=>{
+ const {center,owner,release,device,demand}=await writingRulesFixture(t);
+ const ctx=await device('Writer'),second=await device('Second writer'),third=await device('Third writer'),fourth=await device('Fourth writer');
  const write=(sectionId,title,extra={})=>center.createDemand(owner,{workspaceId:'research',sectionId,title,...extra});
  // Without published rules no write demand can be queued, since none could be claimed.
  await assert.rejects(write('methods','Before any rules'),{status:503,code:'writing_defaults_unavailable'});
  await release('fixture.1',['methods','tutorials']);
- const stranded=await write('tutorials','Stranded tutorial',{priority:5}),withdrawn=await write('tutorials','Withdrawn tutorial',{priority:4}),writable=await write('methods','Methods article');
+ const stranded=await write('tutorials','Stranded tutorial',{priority:5}),withdrawn=await write('tutorials','Withdrawn tutorial',{priority:4});
+ const kept=await write('tutorials','Tutorial with frozen rules',{priority:3}),writable=await write('methods','Methods article');
  // An earlier claim made before rules existed was released: it left its expiry behind and froze nothing.
  await db.$executeRawUnsafe('UPDATE rssd_demands SET payload=payload || $3::jsonb WHERE "orgId"=$1 AND id=$2',owner.orgId,stranded.id,JSON.stringify({claimExpiresAt:new Date(Date.now()-1000).toISOString()}));
+ // Another was claimed under these rules and released: it keeps the rules it froze.
+ const frozen=await center.writingDefaults.freeze({workspaceId:'research',sectionId:'tutorials',kind:'write',payload:{}});
+ await db.$executeRawUnsafe('UPDATE rssd_demands SET payload=payload || $3::jsonb WHERE "orgId"=$1 AND id=$2',owner.orgId,kept.id,JSON.stringify({writingDefaults:frozen}));
  // A translation needs no writing rules, so its section may lack them.
  const workId=randomUUID();
  await center.submit(owner,{requestId:randomUUID(),workId,workspaceId:'research',sectionId:'tutorials',editions:[{locale:'zh-CN',title:'教程',bodyMarkdown:'中文正文。'}]},{publish:false});
@@ -1464,31 +1469,34 @@ test('a write demand needs writing rules for its section; one queued before they
  // A claim that names the stranded demand says why and changes nothing.
  await assert.rejects(center.claim(ctx,{demandId:stranded.id}),{status:409,code:'writing_defaults_scope'});
  assert.equal((await demand(stranded.id)).state,'queued');
- // Any other claim sets both tutorials aside and takes the next demand, with that section's rules frozen.
+ // Any other claim sets aside, at once, every tutorial that needs the section's current rules, and takes the next demand:
+ // the tutorial that froze its rules earlier keeps them.
  const claim=await center.claim(ctx);
- assert.equal(claim.id,writable.id);assert.equal(claim.payload.writingDefaults.sectionId,'methods');assert.equal(claim.payload.writingDefaults.version,'fixture.2');
+ assert.equal(claim.id,kept.id);assert.equal(claim.payload.writingDefaults.sectionId,'tutorials');assert.equal(claim.payload.writingDefaults.version,'fixture.1');
  const aside=await demand(stranded.id);
  assert.equal(aside.state,'blocked');assert.equal(aside.workerId,null);assert.equal(aside.claimToken,null);assert.equal(aside.generation,stranded.generation+1);
  assert.equal(aside.payload.setAside,'writing_defaults_scope');assert.match(aside.payload.lastError,/research\/tutorials.*fixture\.2/);assert.equal('claimExpiresAt' in aside.payload,false);
  assert.equal((await demand(withdrawn.id)).state,'blocked');
- const audit=(await db.$queryRawUnsafe(`SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action='demand.set-aside'`,owner.orgId)).find(row=>row.payload.id===stranded.id);
- assert.equal(audit.actor,'center');assert.equal(audit.payload.workerId,ctx.workerId);assert.equal(audit.payload.code,'writing_defaults_scope');
- // From now on a claim that names it gets the reason it was set aside.
- await assert.rejects(center.claim(third,{demandId:stranded.id}),error=>error.status===409&&error.code==='writing_defaults_scope'&&error.message.startsWith('Demand is set aside: Section research/tutorials'));
+ const audits=await db.$queryRawUnsafe(`SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action='demand.set-aside'`,owner.orgId);
+ assert.equal(audits.length,1);assert.equal(audits[0].actor,'center');assert.deepEqual([...audits[0].payload.ids].sort(),[stranded.id,withdrawn.id].sort());
+ assert.equal(audits[0].payload.workerId,ctx.workerId);assert.equal(audits[0].payload.code,'writing_defaults_scope');
+ // From now on a claim that names one gets the reason it was set aside.
+ await assert.rejects(center.claim(fourth,{demandId:stranded.id}),error=>error.status===409&&error.code==='writing_defaults_scope'&&error.message.startsWith('Demand is set aside: Section research/tutorials'));
  // Later claims pass them, and an expiry check never returns them to the queue.
- const translating=await center.claim(second);assert.equal(translating.id,translation.id);assert.equal(translating.payload.writingDefaults,undefined);
- assert.equal(await center.claim(third),null);assert.equal((await demand(stranded.id)).state,'blocked');
+ const methods=await center.claim(second);assert.equal(methods.id,writable.id);assert.equal(methods.payload.writingDefaults.version,'fixture.2');
+ const translating=await center.claim(third);assert.equal(translating.id,translation.id);assert.equal(translating.payload.writingDefaults,undefined);
+ assert.equal(await center.claim(fourth),null);assert.equal((await demand(stranded.id)).state,'blocked');
  // A device may withdraw one, as it may a queued demand, but not release it.
- await assert.rejects(center.changeDemand(third,withdrawn.id,{action:'release'}),{code:'claim_revoked'});
- const cancelled=await center.changeDemand(third,withdrawn.id,{action:'cancel'});
+ await assert.rejects(center.changeDemand(fourth,withdrawn.id,{action:'release'}),{code:'claim_revoked'});
+ const cancelled=await center.changeDemand(fourth,withdrawn.id,{action:'cancel'});
  assert.equal(cancelled.state,'cancelled');assert.equal('setAside' in cancelled.payload,false);
  // A release that lists the section with rules that do not resolve neither takes new demands there nor returns it.
  await release('fixture.3',['methods','tutorials'],['tutorials']);
  await assert.rejects(write('tutorials','Another tutorial'),error=>error.status===409&&error.code==='writing_defaults_scope'&&/research\/tutorials .*fixture\.3 do not resolve/.test(error.message));
- assert.equal(await center.claim(third),null);assert.equal((await demand(stranded.id)).state,'blocked');
+ assert.equal(await center.claim(fourth),null);assert.equal((await demand(stranded.id)).state,'blocked');
  // Once a release resolves the section again, the next claim returns it to the queue and takes it, with no one releasing it.
  await release('fixture.4',['methods','tutorials']);
- const resumed=await center.claim(third);
+ const resumed=await center.claim(fourth);
  assert.equal(resumed.id,stranded.id);assert.equal(resumed.payload.writingDefaults.sectionId,'tutorials');assert.equal(resumed.payload.writingDefaults.version,'fixture.4');
  assert.equal('setAside' in resumed.payload,false);assert.equal(resumed.payload.lastError,null);assert.equal(resumed.generation,aside.generation+2);
  const [returned]=await db.$queryRawUnsafe(`SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action='demand.return'`,owner.orgId);

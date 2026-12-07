@@ -73,6 +73,11 @@ test('a goal queues no write demands where the published writing rules have none
  const [first]=await queued();
  await db.$executeRawUnsafe(`UPDATE rssd_demands SET state='blocked',payload=payload || '{"setAside":"writing_defaults_scope","lastError":"Section a/news has no enabled writing defaults"}'::jsonb WHERE "orgId"=$1 AND id=$2`,f.owner.orgId,first.id);
  await assert.rejects(goals.editDemand(f.owner,first.id,{baseGeneration:first.generation,requestId:randomUUID(),changes:{priority:3}}),error=>error.code==='demand_frozen'&&error.message.includes('Section a/news'));
+ // One set aside because the rules it froze no longer validate never returns by itself, so the goal replaces it.
+ enabled.add('a/news');
+ await db.$executeRawUnsafe(`UPDATE rssd_demands SET payload=payload || '{"setAside":"writing_defaults_invalid"}'::jsonb WHERE "orgId"=$1 AND id=$2`,f.owner.orgId,first.id);
+ const replaced=await goals.maintainGoal(f.owner.orgId,'rules');
+ assert.equal(replaced.state,'ready');assert.equal(replaced.pending,1);assert.equal(replaced.created,1);
 });
 test('unified calendar preserves native posts and scoped channels without leaking unmapped accounts',async()=>{
  const f=await fixture(),integration=randomUUID();await db.$executeRawUnsafe('INSERT INTO "Integration" (id,"internalId","organizationId",name,"providerIdentifier",type,token) VALUES ($1,$1,$2,$3,$4,$5,$6)',integration,f.owner.orgId,'Private social','linkedin','social','never-return-this');

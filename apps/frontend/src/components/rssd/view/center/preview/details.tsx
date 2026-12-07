@@ -17,6 +17,7 @@ export function TaskDetail({
   onUpdate,
   onClaim,
   onRelease,
+  onCancel,
   liveMode=false,
 }: {
   liveMode?: boolean;
@@ -28,6 +29,8 @@ export function TaskDetail({
   onClaim?: () => void;
   /** Present for a claimed or stopped task that can be returned to the pool. */
   onRelease?: () => void;
+  /** Present for a task the Center set aside, which the owner may withdraw. */
+  onCancel?: () => void;
 }) {
   const [priority, setPriority] = useState(task.priority),
     [due, setDue] = useState(task.due);
@@ -132,6 +135,11 @@ export function TaskDetail({
             {onRelease && (
               <button type="button" onClick={onRelease}>
                 {tr("释放认领")}
+              </button>
+            )}
+            {onCancel && (
+              <button type="button" onClick={onCancel}>
+                {tr("撤销任务")}
               </button>
             )}
             {onClaim && (

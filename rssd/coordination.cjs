@@ -111,8 +111,9 @@ class RssdCoordination {
  }
  async progress(db,goal,now=new Date()){
   const period=windowFor(goal.payload.timezone,goal.payload.period,now);
+  // A demand set aside because the rules it froze no longer validate never returns by itself, so it covers nothing.
   const counts=await one(db,`SELECT count(DISTINCT payload->>'workId') FILTER (WHERE state='completed')::int AS completed,
-   count(*) FILTER (WHERE state IN ('queued','claimed','blocked'))::int AS pending FROM rssd_demands WHERE "orgId"=$1 AND payload->>'goalId'=$2 AND payload->>'goalPeriod'=$3`,goal.orgId,goal.id,period.start);
+   count(*) FILTER (WHERE state IN ('queued','claimed','blocked') AND coalesce(payload->>'setAside','')<>'writing_defaults_invalid')::int AS pending FROM rssd_demands WHERE "orgId"=$1 AND payload->>'goalId'=$2 AND payload->>'goalPeriod'=$3`,goal.orgId,goal.id,period.start);
   const publications=await one(db,`SELECT count(*)::int AS count FROM rssd_publications WHERE "orgId"=$1 AND state IN ('published','legacy_published') AND "workId" IN (SELECT payload->>'workId' FROM rssd_demands WHERE "orgId"=$1 AND payload->>'goalId'=$2 AND payload->>'goalPeriod'=$3)`,goal.orgId,goal.id,period.start);
   return {period,completed:counts.completed,pending:counts.pending,published:publications.count};
  }
@@ -147,9 +148,8 @@ class RssdCoordination {
    // Goal demands are write demands. Where the published writing rules have none for the section that resolve,
    // or cannot be read, none of them could be claimed, so the goal queues none and says why. It says so also
    // when it needs none, since demands it queued earlier may be set aside for the same reason.
-   let unwritable=null;
-   if(this.store.writingDefaults)try{await this.store.writingDefaults.sectionRules(goal.workspaceId,goal.sectionId);}
-   catch(e){if(!['writing_defaults_scope','writing_defaults_unavailable'].includes(e.code))throw e;unwritable=e.code;}
+   const unwritable=this.store.writingDefaults?await this.store.writingDefaults.sectionRules(goal.workspaceId,goal.sectionId)
+    .then(()=>null,e=>{if(!['writing_defaults_scope','writing_defaults_unavailable'].includes(e.code))throw e;return e.code;}):null;
    const created=unwritable?0:Math.min(deficit,20);
    for(let i=0;i<created;i++){
     const demand=p.demand({workspaceId:goal.workspaceId,sectionId:goal.sectionId,title:goal.payload.title,brief:goal.payload.brief,requiredLocales:goal.payload.requiredLocales});
