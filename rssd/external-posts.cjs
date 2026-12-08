@@ -45,8 +45,10 @@ class RssdExternalPosts {
  async seed(ctx){
   if(this.seeded.has(ctx.orgId))return;
   const {DEFAULT_POST_TAGS}=await loadContract();
-  for(const t of DEFAULT_POST_TAGS)
-   await this.db.$executeRawUnsafe(`INSERT INTO rssd_post_tags ("orgId",id,text,"group",platform,"createdBy") VALUES ($1,$2,$3,$4,$5,'seed') ON CONFLICT DO NOTHING`,ctx.orgId,t.id,t.text,t.group,t.platform);
+  // Seeds get fixed times a millisecond apart, so the list keeps the contract's order and comes before any tag people
+  // add, however fast the inserts run.
+  for(const [i,t] of DEFAULT_POST_TAGS.entries())
+   await this.db.$executeRawUnsafe(`INSERT INTO rssd_post_tags ("orgId",id,text,"group",platform,"createdBy","createdAt") VALUES ($1,$2,$3,$4,$5,'seed',TIMESTAMPTZ '2000-01-01 00:00:00+00'+$6*INTERVAL '1 millisecond') ON CONFLICT DO NOTHING`,ctx.orgId,t.id,t.text,t.group,t.platform,i);
   this.seeded.add(ctx.orgId);
  }
 
