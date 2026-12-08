@@ -24,13 +24,33 @@ function deliveryPolicy(v){if(v!==undefined&&(!record(v)||![1,2].includes(v.vers
 // A public caption is a short title of one sentence, then optionally the maker and the linked source of that
 // picture, and nothing else: no licence, no notes, no reference marks (rssd-writing-base/references/images.md).
 // Chinese: 图：图题。作者，[来源](链接). English: Title. Creator, [Source](link), with an optional "Figure: ".
+// A caller that knows the edition's language passes {locale}. A Chinese edition (zh, zh-*) then takes only the
+// Chinese form, and an English one (en, en-*) only the English form, without the Chinese 图： label. Without a
+// locale either form passes, as before. Center does not pass one yet, so what Center accepts is unchanged,
+// and delivery version 2 stays as it is.
+// The link names the picture's source page, not a picture file. When the device imports a picture it replaces
+// the picture's address wherever it appears, so a link that contains the address of one of the edition's
+// pictures would become this Center's media URL and be refused after the import. It is refused before the
+// import too, while the writer can still fix it in the same session; after the import the media check comes
+// first, so the message there stays the same.
 const creditLink=String.raw`\[[^\[\]]+\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)`;
 const zhCaption=new RegExp(String.raw`^图：[^。！？\n]+[。！？](?:([^，\[\]\n]+)，`+creditLink+')?$','u');
 const enCaption=new RegExp(String.raw`^(?:Figure: )?[^\s\[\]][^\n\[\]]*?[.!?](?: ([^,\[\]\n]+), `+creditLink+')?$','u');
-function captionIssue(text,actualObject){
- const caption=text.trim(),m=caption.match(zhCaption)||caption.match(enCaption);
- if(!m)return '图注只能写一句图题，再加作者和带链接的来源，不写许可、说明或引用标号';
+const chineseLabel=/^图\s*\d*\s*[：:]/u,webAddress=/^https?:\/\/\S+$/iu;
+function captionLanguage(locale){
+ const l=String(locale??'').toLowerCase();
+ return l==='zh'||l.startsWith('zh-')?'zh':l==='en'||l.startsWith('en-')?'en':null;
+}
+function captionIssue(text,actualObject,{pictures=[],language=null}={}){
+ const caption=text.trim(),zh=caption.match(zhCaption),en=caption.match(enCaption);
+ const m=language==='zh'?zh:language==='en'?(chineseLabel.test(caption)?null:en):zh||en;
+ if(!m){
+  if(language==='en'&&(zh||en))return '英文稿的图注须用英文格式（Title. Creator, [Source](出处页)，可加 Figure: 前缀），不写“图：”，不用中文标点';
+  if(language==='zh'&&en)return '中文稿的图注须用中文格式（图：图题。作者，[来源](出处页)）';
+  return '图注只能写一句图题，再加作者和带链接的来源，不写许可、说明或引用标号';
+ }
  if(m[2]&&/\/api\/rssd\/v1\/media\//.test(m[2]))return '图注的来源链接须指向该图自己的出处页，不能是本站媒体地址';
+ if(m[2]&&pictures.some(address=>m[2].includes(address)))return '图注的来源链接须指向该图自己的出处页，不能是图片文件的地址';
  if(actualObject&&!m[1])return '本栏需要真实对象的照片，图注须写明作者和带链接的来源；示意图、生成图不能代替';
  return null;
 }
@@ -129,17 +149,18 @@ function measurements(value){
  return {bodyHan:(text.match(/\p{Script=Han}/gu)||[]).length,bodyWords:(text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu)||[]).length,bodyCodepoints:[...text].length,privateHan:(privateText.match(/\p{Script=Han}/gu)||[]).length,privateCodepoints:[...privateText].length};
 }
 // Concrete delivery fields only; never an AI review of prose.
-function deliveryIssues(value,context){
+function deliveryIssues(value,context,{locale}={}){
  const effective=context?.baseline?compose(context.baseline,context.adjustment):compose(context),issues=[];
  const n=value?.notebook||value,blocks=(Array.isArray(n?.blocks)?n.blocks:[]).filter(record),images=blocks.filter(b=>b.type==='image'&&b.state==='ready'&&b.text);
  const captions=effective.baseline.delivery?.captions===true,distinct=new Set(images.map(b=>b.text.trim())).size;
+ const style={pictures:images.map(b=>String(b.text).trim()).filter(a=>webAddress.test(a)),language:captionLanguage(locale)};
  if((captions?distinct:images.length)<effective.images.minimum)issues.push('正文图片少于本栏要求的 '+effective.images.minimum+' 张'+(captions&&distinct<images.length?'（同一张图重复使用只算一张）':''));
  for(const image of images){
   if(typeof image.alt!=='string'||!image.alt.trim())issues.push('图片缺少 alt：'+image.id);
   else if(effective.baseline.delivery?.altLength){const length=[...image.alt.trim()].length;if(length<effective.images.altMin||length>effective.images.altMax)issues.push('图片 alt 长度须为 '+effective.images.altMin+'–'+effective.images.altMax+' 个Unicode码点，当前 '+length+'：'+image.id);}
   const caption=blocks.find(b=>b.type==='annotation'&&b.role==='caption'&&b.targetId===image.id&&b.state==='ready'&&typeof b.text==='string'&&b.text.trim());
   if(!caption)issues.push('图片缺少关联图注：'+image.id);
-  else if(captions){const issue=captionIssue(caption.text,effective.images.sourceMode==='actual-object');if(issue)issues.push(issue+'：'+image.id);}
+  else if(captions){const issue=captionIssue(caption.text,effective.images.sourceMode==='actual-object',style);if(issue)issues.push(issue+'：'+image.id);}
  }
  if(effective.bodyLength){const m=measurements(value),p=effective.bodyLength,count=p.unit==='han'?m.bodyHan:m.bodyWords;if(count<p.minimum||count>p.maximum)issues.push('公开正文篇幅须为 '+p.minimum+'–'+p.maximum+' '+(p.unit==='han'?'汉字':'词')+'（目标 '+p.target+'），当前 '+count+'；标题、图注、参考文献和私有备注不计入');}
  return issues;
@@ -151,8 +172,9 @@ function deliveryIssues(value,context){
 // A picture's caption is the block right after it, and only a picture alone in its block has one.
 // Body length is not checked: only a notebook says which text is body.
 // altLength:false leaves alt length unchecked, for a translation: the range is written for Chinese.
+// locale holds captions to the edition's language, as in deliveryIssues.
 const markdownImage=/!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/gu;
-function markdownDeliveryIssues(markdown,context,{altLength=true}={}){
+function markdownDeliveryIssues(markdown,context,{altLength=true,locale}={}){
  const effective=context?.baseline?compose(context.baseline,context.adjustment):compose(context),issues=[],pictures=[];
  const blocks=String(markdown??'').replace(/\r\n?/gu,'\n').replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gmu,'').split(/\n[ \t]*\n/u).map(b=>b.trim()).filter(Boolean);
  blocks.forEach((block,i)=>{
@@ -160,12 +182,13 @@ function markdownDeliveryIssues(markdown,context,{altLength=true}={}){
   for(const m of found)pictures.push({alt:m[1],url:m[2],caption:alone&&next&&!/^#{1,6}\s/u.test(next)&&!next.startsWith('![')?next:null});
  });
  const captions=effective.baseline.delivery?.captions===true,distinct=new Set(pictures.map(p=>p.url)).size,count=captions?distinct:pictures.length;
+ const style={pictures:pictures.map(p=>p.url).filter(a=>webAddress.test(a)),language:captionLanguage(locale)};
  if(count<effective.images.minimum)issues.push('正文图片少于本栏要求的 '+effective.images.minimum+' 张，当前 '+count+' 张'+(captions&&distinct<pictures.length?'（同一张图重复使用只算一张）':''));
  for(const {alt,url,caption} of pictures){
   if(!alt.trim())issues.push('图片缺少 alt：'+url);
   else if(altLength&&effective.baseline.delivery?.altLength){const length=[...alt.trim()].length;if(length<effective.images.altMin||length>effective.images.altMax)issues.push('图片 alt 长度须为 '+effective.images.altMin+'–'+effective.images.altMax+' 个Unicode码点，当前 '+length+'：'+url);}
   if(!caption)issues.push('图片缺少图注（图注紧跟图片，单独成段）：'+url);
-  else if(captions){const issue=captionIssue(caption,effective.images.sourceMode==='actual-object');if(issue)issues.push(issue+'：'+url);}
+  else if(captions){const issue=captionIssue(caption,effective.images.sourceMode==='actual-object',style);if(issue)issues.push(issue+'：'+url);}
  }
  return [...new Set(issues)];
 }
