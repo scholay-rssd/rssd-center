@@ -22,63 +22,80 @@ async function fixture(){
  await store.submit(wang,{requestId:randomUUID(),workId,workspaceId:'research',sectionId:'methods',baseRevisions:{'zh-CN':0},editions:[{locale:'zh-CN',title:'倾向得分',bodyMarkdown:'正文。',metadata:{}}]},{publish:false});
  return {owner,wang,li,outsider,workId};
 }
-const marked=(f,over={})=>({workspaceId:'research',workId:f.workId,locale:'zh-CN',revision:1,destination:'wechat-official-account',kind:'marked',requestKey:randomUUID(),url:'https://mp.example.com/s/abc',account:'研究方法',...over});
+const tagged=(f,over={})=>({workspaceId:'research',workId:f.workId,locale:'zh-CN',revision:1,kind:'tagged',tagId:'seed-wechat-1',requestKey:randomUUID(),url:'https://mp.example.com/s/abc',...over});
+const copied=(f,over={})=>({workspaceId:'research',workId:f.workId,locale:'zh-CN',revision:1,kind:'copied',destination:'wechat-official-account',requestKey:randomUUID(),manifestHash:'a'.repeat(64),style:'site:plain',...over});
 
-test('a record names its maker from the device key, never from the request, and is audited',async()=>{
+test('an organization starts with the seed tags, adds its own, and only the owner retires one',async()=>{
  const f=await fixture();
- const saved=await posts.record(f.wang,{...marked(f),actor:'device:someone-else',actorName:'假名'});
- assert.equal(saved.actor,'device:'+f.wang.workerId);assert.equal(saved.actorName,'小王-笔记本');
- assert.equal(saved.url,'https://mp.example.com/s/abc');assert.equal(saved.account,'研究方法');assert.equal(saved.kind,'marked');
- assert.ok(contract.externalPostRecord(saved),'what the Center returns is a record the contract reads');
- const audit=await db.$queryRawUnsafe(`SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action='external-post.record'`,f.owner.orgId);
- assert.equal(audit.length,1);assert.equal(audit[0].actor,f.wang.workerId);assert.equal(audit[0].payload.id,saved.id);
- const byOwner=await posts.record(f.owner,marked(f));assert.equal(byOwner.actor,'user:owner');assert.equal(byOwner.actorName,'');
+ const list=await posts.tags(f.wang);
+ assert.deepEqual(list.map(t=>t.id),contract.DEFAULT_POST_TAGS.map(t=>t.id));
+ assert.deepEqual(list[0],{...list[0],text:'文章已发',group:'公众号',platform:'wechat-official-account',retiredAt:''});
+ const made=await posts.createTag(f.wang,{text:'  视频  待剪 ',group:'小红书',platform:'xiaohongshu',requestKey:'k1'});
+ assert.equal(made.text,'视频 待剪');
+ assert.equal((await posts.createTag(f.wang,{text:'视频 待剪',group:'小红书',requestKey:'k1'})).id,made.id,'a replay returns the tag');
+ assert.equal((await posts.createTag(f.li,{text:'视频 待剪',group:'小红书',requestKey:'k2'})).id,made.id,'the same tag in use is returned, not doubled');
+ const other=await posts.createTag(f.li,{text:'视频 待剪',group:'抖音',requestKey:'k3'});assert.notEqual(other.id,made.id,'another group is another tag');
+ await assert.rejects(posts.createTag(f.wang,{text:'长'.repeat(21),requestKey:'k4'}),{code:'invalid_text',status:400});
+ await assert.rejects(posts.retireTag(f.wang,made.id),{code:'forbidden'});
+ const retired=await posts.retireTag(f.owner,made.id);assert.ok(retired.retiredAt);
+ await assert.rejects(posts.retireTag(f.owner,'missing-tag'),{code:'not_found'});
+ // A retired tag's words can be used again: a new tag, while the old one stays retired.
+ const again=await posts.createTag(f.wang,{text:'视频 待剪',group:'小红书',requestKey:'k5'});assert.notEqual(again.id,made.id);
+ // A retired seed is not brought back.
+ await posts.retireTag(f.owner,'seed-douyin-2');
+ assert.ok((await new RssdExternalPosts(store).tags(f.wang)).find(t=>t.id==='seed-douyin-2').retiredAt);
+ const audit=await db.$queryRawUnsafe(`SELECT action FROM rssd_audit WHERE "orgId"=$1 AND action LIKE 'external-post-tag.%' ORDER BY "createdAt"`,f.owner.orgId);
+ assert.deepEqual(audit.map(a=>a.action),['external-post-tag.create','external-post-tag.create','external-post-tag.retire','external-post-tag.create','external-post-tag.retire']);
+ // Another organization has its own list.
+ const g=await fixture();assert.equal((await posts.tags(g.wang)).length,contract.DEFAULT_POST_TAGS.length);
 });
 
-test('the same request key returns the first record; a different record under it is refused',async()=>{
- const f=await fixture(),value=marked(f);
- const first=await posts.record(f.wang,value),again=await posts.record(f.wang,value);
- assert.equal(again.id,first.id);
+test('a record names its maker from the device key and is audited; the same key returns the first record',async()=>{
+ const f=await fixture(),value=tagged(f);
+ const saved=await posts.record(f.wang,{...value,actor:'device:someone-else',actorName:'假名'});
+ assert.equal(saved.actor,'device:'+f.wang.workerId);assert.equal(saved.actorName,'小王-笔记本');assert.equal(saved.tagId,'seed-wechat-1');assert.equal(saved.url,value.url);
+ assert.equal(saved.destination,undefined);
+ assert.ok(contract.externalPostRecord(saved),'what the Center returns is a record the contract reads');
+ assert.equal((await posts.record(f.wang,value)).id,saved.id);
  await assert.rejects(posts.record(f.wang,{...value,url:'https://mp.example.com/s/other'}),{code:'request_conflict'});
  const both=await Promise.all([posts.record(f.li,{...value,requestKey:'same-moment'}),posts.record(f.li,{...value,requestKey:'same-moment'})]);
  assert.equal(both[0].id,both[1].id);
- assert.equal((await posts.list(f.owner,{workId:f.workId})).length,2);
+ const copy=await posts.record(f.wang,copied(f));assert.equal(copy.destination,'wechat-official-account');assert.equal(copy.manifestHash,'a'.repeat(64));assert.equal(copy.tagId,undefined);
+ const audit=await db.$queryRawUnsafe(`SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action='external-post.record' ORDER BY "createdAt"`,f.owner.orgId);
+ assert.equal(audit.length,3);assert.equal(audit[0].actor,f.wang.workerId);assert.equal(audit[0].payload.tagId,'seed-wechat-1');
+ const byOwner=await posts.record(f.owner,tagged(f));assert.equal(byOwner.actor,'user:owner');assert.equal(byOwner.actorName,'');
 });
 
-test('a record is checked against the contract, the device\'s spaces and the work\'s editions',async()=>{
+test('a record is checked against the contract, the device\'s spaces, the work\'s editions and the tag list',async()=>{
  const f=await fixture();
- await assert.rejects(posts.record(f.wang,marked(f,{url:'http://mp.example.com/'})),{code:'invalid_url',status:400});
- await assert.rejects(posts.record(f.wang,{...marked(f),kind:'copied',url:undefined,account:undefined}),{code:'invalid_manifestHash'});
- await assert.rejects(posts.record(f.outsider,marked(f)),{code:'forbidden'});
- // A work named under another space: a device of that space is still refused the work, the owner learns of the mismatch.
- await assert.rejects(posts.record(f.outsider,marked(f,{workspaceId:'pets'})),{code:'forbidden'});
- await assert.rejects(posts.record(f.owner,marked(f,{workspaceId:'pets'})),{code:'invalid_workspaceId'});
- await assert.rejects(posts.record(f.wang,marked(f,{revision:2})),{code:'not_found'});
- await assert.rejects(posts.record(f.wang,marked(f,{workId:randomUUID()})),{code:'not_found'});
- await assert.rejects(posts.record({},marked(f)),{code:'unauthorized'});
- const copied=await posts.record(f.wang,{...marked(f),kind:'copied',url:undefined,account:undefined,manifestHash:'a'.repeat(64),style:'site:plain'});
- assert.equal(copied.manifestHash,'a'.repeat(64));assert.equal(copied.url,undefined);
+ await assert.rejects(posts.record(f.wang,tagged(f,{url:'http://mp.example.com/'})),{code:'invalid_url',status:400});
+ await assert.rejects(posts.record(f.wang,{...copied(f),manifestHash:undefined}),{code:'invalid_manifestHash'});
+ await assert.rejects(posts.record(f.outsider,tagged(f)),{code:'forbidden'});
+ await assert.rejects(posts.record(f.outsider,tagged(f,{workspaceId:'pets'})),{code:'forbidden'});
+ await assert.rejects(posts.record(f.owner,tagged(f,{workspaceId:'pets'})),{code:'invalid_workspaceId'});
+ await assert.rejects(posts.record(f.wang,tagged(f,{revision:2})),{code:'not_found'});
+ await assert.rejects(posts.record(f.wang,tagged(f,{workId:randomUUID()})),{code:'not_found'});
+ await assert.rejects(posts.record(f.wang,tagged(f,{tagId:'no-such-tag'})),{code:'tag_not_found'});
+ await assert.rejects(posts.record({},tagged(f)),{code:'unauthorized'});
+ // A retired tag cannot be put on, but can be taken off.
+ await posts.record(f.wang,tagged(f,{tagId:'seed-wechat-2'}));
+ await posts.retireTag(f.owner,'seed-wechat-2');
+ await assert.rejects(posts.record(f.wang,tagged(f,{tagId:'seed-wechat-2'})),{code:'tag_retired'});
+ await posts.record(f.wang,{...tagged(f,{tagId:'seed-wechat-2'}),kind:'untagged',url:undefined});
+ const state=contract.currentPostTags(await posts.list(f.wang,{workId:f.workId}));
+ assert.deepEqual(contract.postTagsOf(state,{workId:f.workId}),{});
 });
 
-test('a withdrawal names a record of the same work, language and destination',async()=>{
- const f=await fixture(),first=await posts.record(f.wang,marked(f)),second=await posts.record(f.li,marked(f));
- const withdraw=(over={})=>({workspaceId:'research',workId:f.workId,locale:'zh-CN',revision:1,destination:'wechat-official-account',kind:'withdrawn',requestKey:randomUUID(),withdraws:second.id,...over});
- await assert.rejects(posts.record(f.wang,withdraw({destination:'xiaohongshu'})),{code:'invalid_withdraws'});
- await assert.rejects(posts.record(f.wang,withdraw({withdraws:randomUUID()})),{code:'invalid_withdraws'});
- const taken=await posts.record(f.wang,withdraw());
- await assert.rejects(posts.record(f.wang,withdraw({withdraws:taken.id})),{code:'invalid_withdraws'});
- const state=contract.latestExternalPosts(await posts.list(f.wang,{workspaceId:'research'}));
- assert.equal(contract.externalPostsOf(state,{workId:f.workId})['wechat-official-account'].posted.id,first.id);
-});
-
-test('every device of a space sees its records, newest first, and nothing of other spaces',async()=>{
- const f=await fixture(),a=await posts.record(f.wang,marked(f)),b=await posts.record(f.li,marked(f,{destination:'xiaohongshu',url:undefined}));
+test('every device of a space sees its records, newest first, and they fold into the tags each edition carries',async()=>{
+ const f=await fixture();
+ const a=await posts.record(f.wang,tagged(f)),b=await posts.record(f.li,tagged(f,{tagId:'seed-xiaohongshu-1',url:undefined})),c=await posts.record(f.li,copied(f));
  const seen=await posts.list(f.li,{workspaceId:'research'});
- assert.deepEqual(seen.map(r=>r.id),[b.id,a.id]);assert.deepEqual(seen.map(r=>r.actorName),['小李-台式机','小王-笔记本']);
- assert.deepEqual((await posts.list(f.li)).map(r=>r.id),[b.id,a.id]);
+ assert.deepEqual(seen.map(r=>r.id),[c.id,b.id,a.id]);assert.deepEqual(seen.map(r=>r.actorName),['小李-台式机','小李-台式机','小王-笔记本']);
+ assert.deepEqual(Object.keys(contract.postTagsOf(contract.currentPostTags(seen),{workId:f.workId})).sort(),['seed-wechat-1','seed-xiaohongshu-1']);
+ assert.deepEqual((await posts.list(f.li)).map(r=>r.id),[c.id,b.id,a.id]);
  assert.deepEqual(await posts.list(f.outsider),[]);
  await assert.rejects(posts.list(f.outsider,{workspaceId:'research'}),{code:'forbidden'});
- assert.deepEqual((await posts.list(f.wang,{workId:f.workId,limit:1})).map(r=>r.id),[b.id]);
+ assert.deepEqual((await posts.list(f.wang,{workId:f.workId,limit:1})).map(r=>r.id),[c.id]);
  assert.ok(!(await posts.list(f.wang,{workId:f.workId,since:a.createdAt})).some(r=>r.id===a.id),'since is exclusive');
  await assert.rejects(posts.list(f.wang,{since:'yesterday'}),{code:'invalid_since'});
  // A revoked key's records keep its name.

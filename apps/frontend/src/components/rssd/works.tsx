@@ -5,7 +5,7 @@ import dynamic from 'next/dynamic';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { ApiError, type RssdApi } from './api';
 import { PlatformContent } from './platform-content';
-import { ExternalPosts } from './external-posts';
+import { ExternalPosts, ExternalPostTags } from './external-posts';
 import { useShellMode } from './mode';
 import './center-admin.css';
 
@@ -117,6 +117,7 @@ export function WorksPanel({ api, registry, initialWorkspace, onDeriveDemand }: 
         <label>首先编辑的语言<select name="language"><option value="zh-CN">中文</option><option value="en">English</option></select></label>
         <div className="ca-actions"><button type="button" onClick={() => setCreating(false)}>取消</button><button className="cp-primary">创建</button></div>
       </form>}
+      <ExternalPostTags api={api} />
       {savedDrafts.length > 0 && <details className="ca-card"><summary>此浏览器保留的草稿</summary>{savedDrafts.map(([id, d]) => <p key={id}><button className="cp-text-button" onClick={() => restoreDraft(d)}>{d.title || '未命名作品'} · {d.language}</button><span className="cp-muted"> {when(d.savedAt)}</span></p>)}</details>}
       <div className="cp-table-wrap" aria-busy={listLoading}>
         <table className="cp-demands-table">
