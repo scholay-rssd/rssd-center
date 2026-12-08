@@ -144,4 +144,29 @@ function deliveryIssues(value,context){
  if(effective.bodyLength){const m=measurements(value),p=effective.bodyLength,count=p.unit==='han'?m.bodyHan:m.bodyWords;if(count<p.minimum||count>p.maximum)issues.push('公开正文篇幅须为 '+p.minimum+'–'+p.maximum+' '+(p.unit==='han'?'汉字':'词')+'（目标 '+p.target+'），当前 '+count+'；标题、图注、参考文献和私有备注不计入');}
  return issues;
 }
-module.exports={canonical,hash,textHash,catalog,snapshot,compose,context,resolve,deliveryIssues,measurements};
+// The picture rules of deliveryIssues, read from a work's public Markdown instead of its notebook.
+// Center uses this where a submission's notebook cannot be trusted to match its body: an edit made
+// outside a claim carries the earlier revision's notebook, or none. A picture is named by its
+// address, not by a block ID, so the issues of two revisions of one work can be compared.
+// A picture's caption is the block right after it, and only a picture alone in its block has one.
+// Body length is not checked: only a notebook says which text is body.
+// altLength:false leaves alt length unchecked, for a translation: the range is written for Chinese.
+const markdownImage=/!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/gu;
+function markdownDeliveryIssues(markdown,context,{altLength=true}={}){
+ const effective=context?.baseline?compose(context.baseline,context.adjustment):compose(context),issues=[],pictures=[];
+ const blocks=String(markdown??'').replace(/\r\n?/gu,'\n').replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gmu,'').split(/\n[ \t]*\n/u).map(b=>b.trim()).filter(Boolean);
+ blocks.forEach((block,i)=>{
+  const found=[...block.matchAll(markdownImage)],alone=found.length===1&&found[0][0].length===block.length,next=blocks[i+1];
+  for(const m of found)pictures.push({alt:m[1],url:m[2],caption:alone&&next&&!/^#{1,6}\s/u.test(next)&&!next.startsWith('![')?next:null});
+ });
+ const captions=effective.baseline.delivery?.captions===true,distinct=new Set(pictures.map(p=>p.url)).size,count=captions?distinct:pictures.length;
+ if(count<effective.images.minimum)issues.push('正文图片少于本栏要求的 '+effective.images.minimum+' 张，当前 '+count+' 张'+(captions&&distinct<pictures.length?'（同一张图重复使用只算一张）':''));
+ for(const {alt,url,caption} of pictures){
+  if(!alt.trim())issues.push('图片缺少 alt：'+url);
+  else if(altLength&&effective.baseline.delivery?.altLength){const length=[...alt.trim()].length;if(length<effective.images.altMin||length>effective.images.altMax)issues.push('图片 alt 长度须为 '+effective.images.altMin+'–'+effective.images.altMax+' 个Unicode码点，当前 '+length+'：'+url);}
+  if(!caption)issues.push('图片缺少图注（图注紧跟图片，单独成段）：'+url);
+  else if(captions){const issue=captionIssue(caption,effective.images.sourceMode==='actual-object');if(issue)issues.push(issue+'：'+url);}
+ }
+ return [...new Set(issues)];
+}
+module.exports={canonical,hash,textHash,catalog,snapshot,compose,context,resolve,deliveryIssues,markdownDeliveryIssues,measurements};

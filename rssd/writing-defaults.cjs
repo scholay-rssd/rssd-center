@@ -48,6 +48,22 @@ function validateWritingDelivery(edition,baseline){
  for(const b of n?.blocks||[])if(b.type==='image'&&b.state==='ready'&&!edition.bodyMarkdown.includes(b.text))issues.push('Notebook image is absent from public body');
  if(issues.length)throw new ProtocolError(issues.join('; '),400,'writing_delivery_incomplete');
 }
+// For a publishing edition no claim froze rules for: an edit made outside a claim, a translation, an update.
+// Such an edition carries the notebook of an earlier revision or none, so the picture rules are read from its
+// public Markdown, against the section's current rules. `published` is the body of the last revision of this
+// edition that went out for publication, if any: a problem that revision already had is let through, so a
+// work written before these rules can still be corrected; only what this revision adds is refused. A work
+// with no such revision is checked in full. A translation's alt length is not checked: the range is
+// written for Chinese.
+function validatePublicDelivery(edition,baseline,published){
+ let effective;
+ try{effective=rules.compose(baseline,edition.metadata?.workType==='note'?{workType:'note'}:{});}
+ catch{effective=rules.compose(baseline);}
+ const options={altLength:!edition.translationOf},issues=rules.markdownDeliveryIssues(edition.bodyMarkdown,effective,options);
+ const kept=new Set(typeof published==='string'?rules.markdownDeliveryIssues(published,effective,options):[]);
+ const added=issues.filter(issue=>!kept.has(issue));
+ if(added.length)throw new ProtocolError(added.join('; '),400,'writing_delivery_incomplete');
+}
 async function publish(file,target){
  const bytes=await readFile(file);if(bytes.length>1000000)throw Error('Writing catalog is too large');
  const value=rules.catalog(JSON.parse(bytes));await mkdir(dirname(target),{recursive:true});
@@ -57,5 +73,5 @@ async function publish(file,target){
  const temporary=target+'.'+randomUUID()+'.tmp';await writeFile(temporary,JSON.stringify(value)+'\n',{flag:'wx',mode:0o644});await rename(temporary,target);
  return {version:value.version,catalogHash:value.hash,source:value.source};
 }
-module.exports={WritingDefaults,publish,validateWritingDelivery};
+module.exports={WritingDefaults,publish,validateWritingDelivery,validatePublicDelivery};
 if(require.main===module){const [, ,cmd,input,target]=process.argv;if(cmd!=='publish'||!input||!target){console.error('Usage: node writing-defaults.cjs publish <catalog.json> <active.json>');process.exitCode=1;}else publish(input,target).then(x=>console.log(JSON.stringify(x))).catch(e=>{console.error(e.message);process.exitCode=1;});}
