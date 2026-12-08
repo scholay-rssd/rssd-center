@@ -215,14 +215,26 @@ CREATE TABLE IF NOT EXISTS rssd_annotations (
 CREATE INDEX IF NOT EXISTS rssd_annotations_work ON rssd_annotations ("orgId","workId",locale,revision,"createdAt");
 CREATE INDEX IF NOT EXISTS rssd_annotations_workspace ON rssd_annotations ("orgId","workspaceId","createdAt");
 
--- External posts: a work copied, exported or marked as posted by a person on a platform RSSD does not publish to
--- (contracts/external-posts.mjs in core). Rows are only ever added, a withdrawal is a row of its own. `actor` is
--- device:<workerId> or user:<userId>, taken from the credential. `details` holds the fields of the record's kind.
+-- External posts (contracts/external-posts.mjs in core, docs/external-posts.md). Tags are an organization's shared
+-- list of user-written labels, picked when tagging a work. A tag is never renamed or deleted, only retired, so the
+-- records that name it keep their meaning. Seed tags carry fixed IDs.
+CREATE TABLE IF NOT EXISTS rssd_post_tags (
+ "orgId" TEXT NOT NULL,id TEXT NOT NULL,text TEXT NOT NULL,"group" TEXT NOT NULL DEFAULT '',platform TEXT NOT NULL DEFAULT '',
+ "requestKey" TEXT,"createdBy" TEXT NOT NULL,"retiredAt" TIMESTAMPTZ(3),"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("orgId",id),UNIQUE ("orgId","requestKey")
+);
+CREATE UNIQUE INDEX IF NOT EXISTS rssd_post_tags_in_use ON rssd_post_tags ("orgId","group",text) WHERE "retiredAt" IS NULL;
+-- Records: copied and exported (the plug-in's own, with `destination`) and tagged / untagged (with "tagId"). Rows
+-- are only ever added. `actor` is device:<workerId> or user:<userId>, taken from the credential. `details` holds
+-- the remaining fields of the record's kind.
 CREATE TABLE IF NOT EXISTS rssd_external_posts (
  "orgId" TEXT NOT NULL,id TEXT NOT NULL,"workspaceId" TEXT NOT NULL,"workId" TEXT NOT NULL,locale TEXT NOT NULL,revision INTEGER NOT NULL,
- destination TEXT NOT NULL,kind TEXT NOT NULL,"requestKey" TEXT NOT NULL,"requestHash" TEXT NOT NULL,actor TEXT NOT NULL,details JSONB NOT NULL DEFAULT '{}',
+ destination TEXT,kind TEXT NOT NULL,"requestKey" TEXT NOT NULL,"requestHash" TEXT NOT NULL,actor TEXT NOT NULL,details JSONB NOT NULL DEFAULT '{}',
  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",id),UNIQUE ("orgId","workspaceId","requestKey")
 );
+-- The first version (never deployed) required a destination and had no tag.
+ALTER TABLE rssd_external_posts ALTER COLUMN destination DROP NOT NULL;
+ALTER TABLE rssd_external_posts ADD COLUMN IF NOT EXISTS "tagId" TEXT;
 CREATE INDEX IF NOT EXISTS rssd_external_posts_work ON rssd_external_posts ("orgId","workId",locale,"createdAt");
 CREATE INDEX IF NOT EXISTS rssd_external_posts_workspace ON rssd_external_posts ("orgId","workspaceId","createdAt");
 
