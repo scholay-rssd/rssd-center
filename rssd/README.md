@@ -25,6 +25,13 @@ the additive RSSD migration. The first-install flag does not reset existing data
 `protocol.cjs` is a versioned MIT protocol dependency from the RSSD core repository;
 `protocol.source.json` records its source fingerprint. Core maintains its source.
 
+The same holds for every file listed in `protocol.source.json` and for
+`writing-defaults-v1.cjs` (`writing-defaults.source.json`): they are byte copies of files under
+`contracts/` in core, written by core's `scripts/sync-rssd-protocol.mjs` and
+`scripts/sync-writing-defaults-contract.mjs`. Do not edit them here. Change the file in core,
+merge that, then run the sync script against a Center checkout and open a pull request with the
+result. `protocol-source.test.cjs` fails when a copy no longer matches its recorded hash.
+
 ## Verification
 
 Writing defaults are a public text/data bundle compiled from the core GitHub
