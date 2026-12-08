@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { ApiError, type RssdApi } from './api';
 import { PlatformContent } from './platform-content';
+import { ExternalPosts } from './external-posts';
 import { useShellMode } from './mode';
 import './center-admin.css';
 
@@ -153,6 +154,7 @@ export function WorksPanel({ api, registry, initialWorkspace, onDeriveDemand }: 
       </div>
       <p className="ca-note">编辑内容会保留在此浏览器，提交后同步到中心。</p>
       <PlatformContent api={api} workspaceId={selected.workspaceId} value={platformContent} onChange={setPlatformContent} attachments={attachments} disabled={locked} />
+      {stored && <ExternalPosts api={api} workId={selected.id} locale={language} revision={stored.revision} />}
     </div>}
   </section>;
 }

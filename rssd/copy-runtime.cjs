@@ -20,6 +20,7 @@ for(const file of ['protocol.cjs','protocol.source.json','rssd-v1.cjs','rssd-med
 for(const file of ['labels.cjs','labels-schedule.cjs'])copyFileSync(join(__dirname,file),join(target,file));
 copyDirectory(join(__dirname,'legacy-labels'),join(target,'legacy-labels'));
 for(const file of ['mounts.cjs','persona-voice.mjs','sources.cjs','source-activity.cjs'])copyFileSync(join(__dirname,file),join(target,file));
+for(const file of ['external-posts.cjs','external-posts.mjs'])copyFileSync(join(__dirname,file),join(target,file));
 for(const file of ['annotations.cjs','annotation-forms.mjs','annotation-forms.json','work-types.mjs','writing-column-families.json'])copyFileSync(join(__dirname,file),join(target,file));
 for(const file of ['community.cjs','community-engine.mjs','topic-repeat.mjs'])copyFileSync(join(__dirname,file),join(target,file));
 copyFileSync(join(__dirname,'editorial.cjs'),join(target,'editorial.cjs'));

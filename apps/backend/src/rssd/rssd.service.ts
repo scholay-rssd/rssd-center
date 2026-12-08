@@ -22,6 +22,7 @@ const { RssdMigration } = require('../../../../rssd/migration.cjs');
 const { RssdExistingSitePublish } = require('../../../../rssd/existing-site-publish.cjs');
 const { WritingDefaults } = require('../../../../rssd/writing-defaults.cjs');
 const { RssdAnnotations } = require('../../../../rssd/annotations.cjs');
+const { RssdExternalPosts } = require('../../../../rssd/external-posts.cjs');
 const { RssdMounts } = require('../../../../rssd/mounts.cjs');
 const { RssdSources } = require('../../../../rssd/sources.cjs');
 const { RssdOpsMessages } = require('../../../../rssd/ops-messages.cjs');
@@ -43,6 +44,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly migration: any;
   readonly existingSitePublish: any;
   readonly annotations: any;
+  readonly externalPosts: any;
   readonly mounts: any;
   readonly sources: any;
   readonly ops: any;
@@ -65,6 +67,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.migration = new RssdMigration(this.store, this.media);
     this.editorial = new RssdEditorial(this.store, this.media);
     this.annotations = new RssdAnnotations(this.store, {editorial: this.editorial});
+    this.externalPosts = new RssdExternalPosts(this.store);
     this.postiz = new RssdPostiz(this.store, {
       validate: (org: string, values: any[]) => posts.validatePosts(org, values),
       uploadMedia: async ({bytes, asset}: any) => UploadFactory.createStorage().uploadFile({buffer: bytes, mimetype: asset.manifest.mime, originalname: asset.name} as Express.Multer.File),
