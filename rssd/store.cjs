@@ -2,7 +2,7 @@
 const {randomUUID, randomBytes} = require('node:crypto');
 const {isDeepStrictEqual} = require('node:util');
 const p = require('./protocol.cjs');
-const {validateWritingDelivery}=require('./writing-defaults.cjs');
+const {validateWritingDelivery,validatePublicDelivery}=require('./writing-defaults.cjs');
 const encoded = value => JSON.stringify(value);
 const rows = (db, sql, ...params) => db.$queryRawUnsafe(sql, ...params);
 const execute = (db, sql, ...params) => db.$executeRawUnsafe(sql, ...params);
@@ -688,6 +688,19 @@ class RssdStore {
     const row=await one(this.db,'SELECT locale,revision,payload,hash,"createdAt" FROM rssd_editions WHERE "orgId"=$1 AND "workId"=$2 AND locale=$3 AND revision=$4',ctx.orgId,workId,locale,revision);
     if(!row)p.fail('Edition revision not found',404,'not_found');return row;
   }
+  // Delivery rules for a publishing edition whose claim froze none, or that has no claim; see
+  // validatePublicDelivery. A section the published rules do not cover has nothing to be held to, and
+  // neither has any section while no rules are published.
+  async checkPublicDelivery(db,ctx,value,edition){
+    if(!this.writingDefaults)return;
+    let baseline;
+    try{baseline=await this.writingDefaults.sectionRules(value.workspaceId,value.sectionId);}
+    catch(error){if(['writing_defaults_scope','writing_defaults_unavailable'].includes(error.code))return;throw error;}
+    const published=await one(db,`SELECT e.payload->>'bodyMarkdown' AS body FROM rssd_editions e WHERE e."orgId"=$1 AND e."workId"=$2 AND e.locale=$3
+      AND EXISTS (SELECT 1 FROM rssd_publications p WHERE p."orgId"=e."orgId" AND p."workId"=e."workId" AND p.locale=e.locale AND p.revision=e.revision)
+      ORDER BY e.revision DESC LIMIT 1`,ctx.orgId,value.workId,edition.locale);
+    validatePublicDelivery(edition,baseline,published?.body);
+  }
   async submit(ctx,input,{publish=true}={}) {
     const value=p.submission(input);scope(ctx,value.workspaceId);
     return this.transaction(async db=>{
@@ -763,7 +776,10 @@ class RssdStore {
       if(work&&(work.workspaceId!==value.workspaceId||work.sectionId!==value.sectionId))p.fail('Work belongs to a different workspace or section',409,'identity_conflict');
       const result={requestId:value.requestId,workId:value.workId,workspaceId:value.workspaceId,status:(writePublications||storeOnlyDemand)?'accepted':'draft_saved',editions:[],publicationIds:[],...(storeOnlyDemand?{storeOnly:true,storeOnlyWorkerId:ctx.workerId}:{})};
       for(const edition of value.editions){
-        if(writePublications&&demand?.payload?.writingDefaults)validateWritingDelivery(edition,demand.payload.writingDefaults);
+        if(writePublications){
+          if(demand?.payload?.writingDefaults)validateWritingDelivery(edition,demand.payload.writingDefaults);
+          else await this.checkPublicDelivery(db,ctx,value,edition);
+        }
         // A pending card update changes only the live revision's card set, so a draft may be saved beside it.
         const action=await one(db,`SELECT id FROM rssd_editorial_actions WHERE "orgId"=$1 AND "workId"=$2 AND locale=$3 AND state IN ('queued','dispatching') AND (action<>'cards' OR $4::boolean) LIMIT 1`,ctx.orgId,value.workId,edition.locale,writePublications);
         if(action)p.fail('A website visibility action is in progress; retain the local result until its receipt settles',409,'publication_pending');

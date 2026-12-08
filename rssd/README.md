@@ -34,6 +34,20 @@ result. `protocol-source.test.cjs` fails when a copy no longer matches its recor
 
 ## Verification
 
+An edition that goes out for publication is held to delivery rules in one of two ways.
+A claim that froze rules is checked against them from the edition's notebook
+(`validateWritingDelivery`). Every other publishing edition (an edit made outside a
+claim, through `/submissions` or the editorial bridge; a translation; an update; a saved
+draft published by a visibility action; a stored English revision sent to the site) is
+checked against its section's current rules from its public Markdown
+(`validatePublicDelivery`): picture count, alt text and captions. There a problem the
+last revision that went out already had is let through, so a work written before the
+rules can still be corrected; only what the new revision adds is refused, with
+`writing_delivery_incomplete` (400). A work with no such revision is checked in full.
+A translation's alt length is not checked. Drafts are saved unchecked. A section the
+active catalog does not cover, and every section while the catalog cannot be read, is
+held to nothing on this second path.
+
 Writing defaults are a public text/data bundle compiled from the core GitHub
 repository. Publish a validated catalog before starting new writing claims:
 `node rssd/writing-defaults.cjs publish catalog.json /config/rssd-writing-defaults/active.json`.

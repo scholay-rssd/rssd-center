@@ -1522,6 +1522,46 @@ test('a demand whose frozen writing rules no longer validate is set aside with t
 });
 
 // The `research` workspace with these sections, on a Center without writing rules unless `center` has them.
+test('every publishing path holds an edition without frozen rules to its section rules, for what it adds',async t=>{
+ const {center,owner,release}=await writingRulesFixture(t),incomplete={status:400,code:'writing_delivery_incomplete'};
+ const publisher=new RssdPublisher(center,{secret:'synthetic delivery fixture secret key'}),site='site-research-site';
+ await publisher.saveDestination(owner,{id:site,name:site,kind:'site',workspaceIds:['research'],config:{origin:'https://example.org',siteId:'research-site'},token:'synthetic-token-000000000000000000000000',enabled:true});
+ await center.saveWorkspace(owner,{id:'research',siteId:'research-site',name:'Research',sections:['methods','tutorials'].map(id=>({id,name:id,policy:{version:2,targets:[{destinationId:site,locale:'zh-CN'},{destinationId:site,locale:'en'}]}}))},1);
+ await release('fixture.1',['methods']);
+ const plain='# 标题\n\n只有正文。\n',pictured='# 标题\n\n正文。\n\n![一张真实的图](https://example.org/one.png)\n\n图：一张真实的图。\n';
+ const send=(on,workId,bodyMarkdown,base,options,sectionId='methods')=>on.submit(owner,{requestId:randomUUID(),workId,workspaceId:'research',sectionId,baseRevisions:{'zh-CN':base},editions:[{locale:'zh-CN',title:'标题',bodyMarkdown}]},options);
+ const stored=async workId=>(await db.$queryRawUnsafe('SELECT revision FROM rssd_editions WHERE "orgId"=$1 AND "workId"=$2 ORDER BY revision',owner.orgId,workId)).map(row=>row.revision);
+ // A new work published without a claim is checked in full, and a refusal stores nothing.
+ const fresh=randomUUID();
+ await assert.rejects(send(center,fresh,plain,0),e=>e.status===400&&e.code==='writing_delivery_incomplete'&&/当前 0 张/.test(e.message));
+ assert.deepEqual(await stored(fresh),[]);
+ // A draft is saved unchecked, and does not count as what was published before.
+ assert.equal((await send(center,fresh,plain,0,{publish:false})).status,'draft_saved');
+ await assert.rejects(send(center,fresh,plain,1),incomplete);
+ assert.equal((await send(center,fresh,pictured,1)).status,'accepted');
+ // An edit may not take away what the published revision had; a correction that keeps it passes.
+ await assert.rejects(send(center,fresh,plain,2),incomplete);
+ assert.equal((await send(center,fresh,pictured.replace('正文。','改过的正文。'),2)).status,'accepted');
+ assert.deepEqual(await stored(fresh),[1,2,3]);
+ // A work published before there were rules keeps the problems it had, and may not gain new ones.
+ const old=randomUUID();
+ assert.equal((await send(new RssdStore(db),old,plain,0)).status,'accepted');
+ assert.equal((await send(center,old,plain.replace('只有','改了错别字的'),1)).status,'accepted');
+ await assert.rejects(send(center,old,plain+'\n![](https://example.org/new.png)\n',2),e=>e.code==='writing_delivery_incomplete'&&/缺少 alt/.test(e.message)&&!/当前 0 张/.test(e.message));
+ // A section the published rules do not cover is held to nothing.
+ assert.equal((await send(center,randomUUID(),plain,0,undefined,'tutorials')).status,'accepted');
+ // The editorial bridge publishes through the same check, and so does publishing a saved draft.
+ const media=new RssdMedia(center,{directory:fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rssd-delivery-test-'))}),service=new RssdEditorial(center,media);
+ publisher.media=media;service.actions=new RssdEditorialActions(center,media,publisher,service);
+ const envelope=(markdown,expectedVersion)=>({requestKey:randomUUID(),expectedVersion,expectedPublishedVersion:null,data:{id:'bridge-manuscript',title:'Synthetic title',summary:'Synthetic summary',markdown,author:'Author',date:'2026-01-01',category:'Methods',sectionId:'methods',assets:[]}});
+ await assert.rejects(service.submit(owner,'research',envelope('Complete body without a picture',0),{intent:'publish'}),incomplete);
+ await service.submit(owner,'research',envelope('Complete body without a picture',0),{intent:'draft'});
+ const action=expectedVersion=>({requestKey:randomUUID(),articleId:'bridge-manuscript',action:'publish',expectedVersion,expectedPublishedVersion:null,confirmed:true});
+ await assert.rejects(service.actions.submit(owner,'research',action(1)),incomplete);
+ await service.submit(owner,'research',envelope('Complete body.\n\n![A real picture](https://example.org/two.png)\n\nFigure: A real picture.\n',1),{intent:'draft'});
+ await service.actions.submit(owner,'research',action(2));
+});
+
 async function sectionsFixture(sections,center=store,owner={orgId:randomUUID(),userId:'owner',admin:true,workspaceIds:null}){
  const workspace=ids=>({id:'research',name:'Research',sections:ids.map(id=>({id,name:id,policy:{version:1,targets:[]}}))});
  if(sections)await center.saveWorkspace(owner,workspace(sections));

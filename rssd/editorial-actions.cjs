@@ -67,6 +67,9 @@ class RssdEditorialActions {
    if(input.action==='publish'){
     const {section}=await nested.workSection(db,ctx,workspaceId,row.sectionId,row.workId);
     if(!section.policy.targets.some(t=>t.destinationId===destinationId&&t.locale===row.locale))p.fail('This section has no website destination for the requested language',409,'missing_destination');
+    // Publishing a saved draft sends out a revision no submission checked: drafts are saved unchecked.
+    const draft=(await q(db,'SELECT payload FROM rssd_editions WHERE "orgId"=$1 AND "workId"=$2 AND locale=$3 AND revision=$4',ctx.orgId,row.workId,row.locale,row.revision))[0];
+    if(draft)await this.store.checkPublicDelivery(db,ctx,{workspaceId,sectionId:row.sectionId,workId:row.workId},draft.payload);
    }
    const prior=(await q(db,'SELECT * FROM rssd_editorial_states WHERE "orgId"=$1 AND "workId"=$2 AND locale=$3',ctx.orgId,row.workId,row.locale))[0];
    let publicRevision=row.revision,restoreAsDraft=false,restoreVisibility='active';

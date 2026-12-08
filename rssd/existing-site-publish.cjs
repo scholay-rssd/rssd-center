@@ -120,6 +120,8 @@ class RssdExistingSitePublish {
    if(existingPublication){
     publicationId=existingPublication.id;status='existing';
    }else{
+    // A stored revision was saved unchecked; it is held to the section's rules when it first goes out.
+    await this.store.checkPublicDelivery(db,ctx,{workspaceId:work.workspaceId,sectionId:work.sectionId,workId},{...edition.payload,locale});
     publicationId=randomUUID();status='created';
     const inserted=await one(db,`INSERT INTO rssd_publications ("orgId",id,"workId","workspaceId",locale,revision,"destinationId",payload)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) ON CONFLICT ("orgId","workId",locale,revision,"destinationId") DO NOTHING RETURNING id`,

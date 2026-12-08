@@ -450,7 +450,8 @@ class RssdEditorial {
       await lock(db,ctx.orgId+':editorial-request:'+workspaceId+':'+input.requestKey);
       const previous=(await q(db,'SELECT * FROM rssd_editorial_requests WHERE "orgId"=$1 AND "workspaceId"=$2 AND "requestKey"=$3',ctx.orgId,workspaceId,input.requestKey))[0];
       if(previous){if(previous.payloadHash!==fingerprint||previous.intent!==intent)p.fail('Request identity was reused with different content',409,'request_conflict');return;}
-      const nested=new RssdStore(db);nested.transaction=fn=>fn(db);
+      // The transaction-bound store keeps the writing rules, so a publish here is held to them like any other.
+      const nested=new RssdStore(db,{writingDefaults:this.store.writingDefaults});nested.transaction=fn=>fn(db);
       const media=new RssdMedia(nested,{directory:this.media.directory,origin:this.media.origin}),editorial=new RssdEditorial(nested,media);
       const workspace=await editorial.workspace(ctx,workspaceId);await nested.writable(db,ctx,workspaceId);
       if(await editorial.legacyRequest(ctx,workspaceId,input.requestKey,intent)||await editorial.legacyRequest(ctx,workspaceId,input.requestKey,intent==='draft'?'publish':'draft'))p.fail('This original request was migrated; query its preserved receipt instead of submitting it again',409,'legacy_request_exists');
