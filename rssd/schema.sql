@@ -215,6 +215,17 @@ CREATE TABLE IF NOT EXISTS rssd_annotations (
 CREATE INDEX IF NOT EXISTS rssd_annotations_work ON rssd_annotations ("orgId","workId",locale,revision,"createdAt");
 CREATE INDEX IF NOT EXISTS rssd_annotations_workspace ON rssd_annotations ("orgId","workspaceId","createdAt");
 
+-- External posts: a work copied, exported or marked as posted by a person on a platform RSSD does not publish to
+-- (contracts/external-posts.mjs in core). Rows are only ever added, a withdrawal is a row of its own. `actor` is
+-- device:<workerId> or user:<userId>, taken from the credential. `details` holds the fields of the record's kind.
+CREATE TABLE IF NOT EXISTS rssd_external_posts (
+ "orgId" TEXT NOT NULL,id TEXT NOT NULL,"workspaceId" TEXT NOT NULL,"workId" TEXT NOT NULL,locale TEXT NOT NULL,revision INTEGER NOT NULL,
+ destination TEXT NOT NULL,kind TEXT NOT NULL,"requestKey" TEXT NOT NULL,"requestHash" TEXT NOT NULL,actor TEXT NOT NULL,details JSONB NOT NULL DEFAULT '{}',
+ "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",id),UNIQUE ("orgId","workspaceId","requestKey")
+);
+CREATE INDEX IF NOT EXISTS rssd_external_posts_work ON rssd_external_posts ("orgId","workId",locale,"createdAt");
+CREATE INDEX IF NOT EXISTS rssd_external_posts_workspace ON rssd_external_posts ("orgId","workspaceId","createdAt");
+
 -- The mount library: what a writer is handed for one work besides the section's rules. One row is one revision
 -- of one item of a kind, and the first kind is persona. A row's content never changes, and `version` orders
 -- the revisions of an item. `entry` is what the Center reads to decide, `content` what the claiming device gets.
