@@ -7,9 +7,9 @@ const latest=[snapshot('s2','weibo','2026-12-06T04:00:00.000Z',['fixture alpha',
 const feed={schemaVersion:1,generatedAt:'2026-12-06T05:00:00.000Z',
   budget:{month:'2026-12',currency:'USD',limitMicros:5000000,spentMicros:1250000,reservedMicros:250000,remainingMicros:3500000,blocked:false},
   collection:{configured:true,lastWorkerAt:'2026-12-06T04:30:00.000Z',message:'云端采集正常'},
-  platforms:[{id:'weibo',name:'微博',mark:'微',boardLabel:'热门搜索词',status:'ready',message:'平台热词已更新',lastObservedAt:'2026-12-06T04:00:00.000Z',nextDueAt:'2026-12-06T08:00:00.000Z'},
+  platforms:[{id:'weibo',name:'微博',mark:'微',boardLabel:'热门搜索词',status:'ready',message:'云端标签已更新',lastObservedAt:'2026-12-06T04:00:00.000Z',nextDueAt:'2026-12-06T08:00:00.000Z'},
     {id:'zhihu',name:'知乎',mark:'知',boardLabel:'科研相关搜索词',status:'stale',message:'云端等待下次更新',lastObservedAt:'2026-12-06T02:00:00.000Z',nextDueAt:'2026-12-06T04:00:00.000Z'},
-    {id:'douyin',name:'抖音',mark:'抖',boardLabel:'平台热词',status:'budget_exhausted',message:'月预算不足，保留云端缓存',lastObservedAt:null,nextDueAt:null}],
+    {id:'douyin',name:'抖音',mark:'抖',boardLabel:'平台标签',status:'budget_exhausted',message:'月预算不足，保留云端缓存',lastObservedAt:null,nextDueAt:null}],
   latest,history:[...latest,snapshot('s1','weibo','2026-12-06T00:00:00.000Z',['fixture alpha','fixture old'])]};
 afterEach(cleanup);
 

@@ -31,7 +31,7 @@ export function validateLabelEndpoint(endpoint){
   if(!endpoint||typeof endpoint!=='object')throw Error('标签端点不在白名单');
   platform(endpoint.platformId);
   if(!/^[a-z0-9][a-z0-9._-]{1,99}$/.test(endpoint.id||'')||!Number.isSafeInteger(endpoint.maxCostMicros)||endpoint.maxCostMicros<1||endpoint.maxCostMicros>LABEL_MONTH_LIMIT_MICROS||!Number.isSafeInteger(endpoint.intervalMs)||endpoint.intervalMs<60_000||endpoint.intervalMs>31*86400_000)throw Error('标签端点费用或周期未获确认');
-  return {id:endpoint.id,platformId:endpoint.platformId,maxCostMicros:endpoint.maxCostMicros,intervalMs:endpoint.intervalMs,boardLabel:text(endpoint.boardLabel||'平台热词',100,true)};
+  return {id:endpoint.id,platformId:endpoint.platformId,maxCostMicros:endpoint.maxCostMicros,intervalMs:endpoint.intervalMs,boardLabel:text(endpoint.boardLabel||'平台标签',100,true)};
 }
 export function openLabelsStore(path){
   if(path!==':memory:'){
@@ -148,7 +148,7 @@ export function completeLabelRequest(db,id,result,{now=Date.now(),chargedMicros}
     db.prepare('INSERT INTO label_snapshots VALUES(?,?,?,?)').run(id,request.platform_id,now,JSON.stringify(snapshot));
     db.prepare("UPDATE label_requests SET state='succeeded',charged_micros=?,finished=? WHERE id=?").run(cost,now,id);
     db.prepare('UPDATE label_budget_months SET reserved_micros=reserved_micros-?,spent_micros=spent_micros+? WHERE month=?').run(request.max_cost_micros,cost,request.month);
-    db.prepare("UPDATE label_platforms SET status='ready',message='平台热词已更新' WHERE id=?").run(request.platform_id);
+    db.prepare("UPDATE label_platforms SET status='ready',message='云端标签已更新' WHERE id=?").run(request.platform_id);
     return snapshot;
   })();
 }
@@ -172,7 +172,7 @@ export function labelsFeed(db,now=Date.now()){
     const snapshot=saved?JSON.parse(saved.payload):null;if(snapshot)latest.push(snapshot);
     const stale=row.status==='ready'&&row.next_due!=null&&row.next_due<=now;
     const interrupted=row.status==='collecting'&&row.last_attempt<now-120_000;
-    return {...item,boardLabel:row.board_label||'平台热词',status:interrupted?'error':stale?'stale':row.status,message:interrupted?'上次采集未确认，保留缓存与费用预留':stale?'云端等待下次更新':row.message,lastObservedAt:snapshot?.observedAt||null,nextDueAt:row.next_due==null?null:iso(row.next_due)};
+    return {...item,boardLabel:row.board_label||'平台标签',status:interrupted?'error':stale?'stale':row.status,message:interrupted?'上次采集未确认，保留缓存与费用预留':stale?'云端等待下次更新':row.message,lastObservedAt:snapshot?.observedAt||null,nextDueAt:row.next_due==null?null:iso(row.next_due)};
   });
   const history=db.prepare('SELECT payload FROM label_snapshots ORDER BY observed DESC,id DESC LIMIT 60').all().map(row=>JSON.parse(row.payload));
   return {schemaVersion:1,source:'scholay-cloud-labels',generatedAt:iso(now),budget,collection:{configured:worker?.configured===true,lastWorkerAt:worker?.lastWorkerAt||null,message:worker?.message||'云端采集服务尚未启动'},platforms,latest,history};
