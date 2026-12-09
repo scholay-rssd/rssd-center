@@ -33,10 +33,10 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
   const rows: Row[] = (feed?.latest || []).filter((s: Row) => platform === ALL || s.platformId === platform)
     .flatMap((s: Row) => s.rows.map((row: Row) => ({ ...row, platformId: s.platformId })))
     .filter((row: Row) => !term || row.term.toLocaleLowerCase().includes(term));
-  const copy = (text: string) => { navigator.clipboard.writeText(text).then(() => setNotice('已复制：' + text)).catch(() => setNotice('复制失败，请手动选择标签文字')); };
+  const copy = (text: string) => { navigator.clipboard.writeText(text).then(() => setNotice('已复制：' + text)).catch(() => setNotice('复制失败，请手动选择热词文字')); };
   const budget = feed?.budget, collection = feed?.collection;
-  return <section aria-label="流量标签">
-    <div className="cp-section-heading"><div><h2>流量标签</h2><p>各平台热搜词与话题的云端缓存。这里只读取已有缓存，不会启动采集。</p></div>
+  return <section aria-label="平台热词">
+    <div className="cp-section-heading"><div><h2>平台热词</h2><p>各平台热搜词与话题的云端缓存。这里只读取已有缓存，不会启动采集。</p></div>
       <button disabled={busy} onClick={() => setTick(n => n + 1)}>{busy ? '正在读取…' : '刷新缓存'}</button></div>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {notice && <p role="status" className="cp-notice">{notice}</p>}
@@ -45,11 +45,11 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
       <dl className="ca-board-facts">
         <div><dt>采集服务</dt><dd>{collection.configured ? '已配置' : '未启动'}</dd><small>{collection.message}{collection.lastWorkerAt ? ' · ' + when(collection.lastWorkerAt) : ''}</small></div>
         <div><dt>本月预算（{budget.month}）</dt><dd>{usd(budget.spentMicros)} <span>/ {usd(budget.limitMicros)}</span></dd><small>{budget.blocked ? '本月额度已用完，保留已有缓存' : `剩余 ${usd(budget.remainingMicros)}` + (budget.reservedMicros ? `，其中预留 ${usd(budget.reservedMicros)}` : '')}</small></div>
-        <div><dt>有缓存的平台</dt><dd>{feed.latest.length} <span>/ {feed.platforms.length}</span></dd><small>共 {feed.latest.reduce((n: number, s: Row) => n + s.rows.length, 0)} 个标签</small></div>
+        <div><dt>有缓存的平台</dt><dd>{feed.latest.length} <span>/ {feed.platforms.length}</span></dd><small>共 {feed.latest.reduce((n: number, s: Row) => n + s.rows.length, 0)} 个热词</small></div>
       </dl>
       <div className="cp-table-wrap">
         <table className="cp-demands-table" aria-label="各平台采集状态">
-          <thead><tr><th>平台</th><th>榜单</th><th>状态</th><th>最近更新</th><th>下次更新</th><th>标签数</th></tr></thead>
+          <thead><tr><th>平台</th><th>榜单</th><th>状态</th><th>最近更新</th><th>下次更新</th><th>热词数</th></tr></thead>
           <tbody>{feed.platforms.map((p: Row) => <tr key={p.id}>
             <td><button className="cp-task-title" aria-pressed={platform === p.id} onClick={() => setPlatform(platform === p.id ? ALL : p.id)}>{p.name}</button></td>
             <td>{p.boardLabel}</td>
@@ -65,21 +65,21 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
           <button aria-pressed={platform === ALL} onClick={() => setPlatform(ALL)}>全部平台</button>
           {feed.platforms.map((p: Row) => <button key={p.id} aria-pressed={platform === p.id} onClick={() => setPlatform(p.id)}>{p.name}</button>)}
         </div>
-        <label className="cp-search"><input aria-label="查找标签" type="search" placeholder="查找标签…" value={search} onChange={e => setSearch(e.target.value)} /></label>
+        <label className="cp-search"><input aria-label="查找热词" type="search" placeholder="查找热词…" value={search} onChange={e => setSearch(e.target.value)} /></label>
       </div>
       <div className="cp-table-wrap">
-        <table className="cp-demands-table" aria-label="标签">
-          <thead><tr><th>标签</th><th>平台</th><th>排名</th><th>指标</th><th>在榜次数</th><th>操作</th></tr></thead>
+        <table className="cp-demands-table" aria-label="热词">
+          <thead><tr><th>热词</th><th>平台</th><th>排名</th><th>指标</th><th>在榜次数</th><th>操作</th></tr></thead>
           <tbody>{rows.map((row: Row) => <tr key={row.platformId + ':' + row.id}>
             <td>{row.url ? <a href={row.url} target="_blank" rel="noreferrer"><strong>{row.term}</strong></a> : <strong>{row.term}</strong>}<small>{row.kind}</small></td>
             <td>{names.get(row.platformId) || row.platformId}</td>
             <td>{row.rank ?? '—'}</td>
             <td>{row.metric ? `${row.metric.label} ${row.metric.value}${row.metric.unit || ''}` : '—'}</td>
-            <td title="这个标签在中心保留的最近几次快照里出现的次数">{seen.counts.get(row.platformId + ':' + row.id) || 1} / {seen.totals.get(row.platformId) || 1}</td>
+            <td title="这个热词在中心保留的最近几次快照里出现的次数">{seen.counts.get(row.platformId + ':' + row.id) || 1} / {seen.totals.get(row.platformId) || 1}</td>
             <td><button className="cp-text-button" onClick={() => copy(row.term)}>复制</button></td>
           </tr>)}</tbody>
         </table>
-        {!rows.length && <div className="cp-empty"><h3>{feed.latest.length ? '没有匹配的标签' : '还没有可用的缓存'}</h3><p>{feed.latest.length ? '试试其他平台或搜索词。' : '采集服务启动并完成第一次采集后，标签会出现在这里。'}</p></div>}
+        {!rows.length && <div className="cp-empty"><h3>{feed.latest.length ? '没有匹配的热词' : '还没有可用的缓存'}</h3><p>{feed.latest.length ? '试试其他平台或搜索词。' : '采集服务启动并完成第一次采集后，热词会出现在这里。'}</p></div>}
       </div>
     </>}
   </section>;
