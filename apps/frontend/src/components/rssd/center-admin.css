@@ -124,3 +124,41 @@
 .rssd-desktop .ca-sources .cp-table-wrap+.ca-note,.rssd-desktop .ca-sources-more+.ca-note{margin-top:16px}
 .rssd-desktop .ca-sources-list td:nth-child(5),.rssd-desktop .ca-sources-list td:nth-child(6){white-space:nowrap}
 .rssd-desktop .ca-sources-more{display:flex;align-items:center;gap:14px;margin:14px 0 0;font-size:12px;color:var(--muted)}
+/* External-post tags: chips, the tag list card and its icon and colour picker. */
+.rssd-desktop .ca-tag{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;border:1px solid var(--cp-line);font-size:12.5px;line-height:1.5;white-space:nowrap;color:var(--ink);background:var(--cp-surface)}
+.rssd-desktop .ca-tag[style*="--ca-tag"]{color:var(--ca-tag);border-color:color-mix(in srgb,var(--ca-tag) 40%,transparent);background:color-mix(in srgb,var(--ca-tag) 11%,transparent)}
+.rssd-desktop .ca-tag.is-retired{color:var(--muted);border-style:dashed;background:none}
+.rssd-desktop .ca-tag-icon{width:14px;height:14px;flex:none}
+.rssd-desktop .ca-tags{display:flex;flex-direction:column;gap:6px;list-style:none;padding:0;margin:0}
+.rssd-desktop .ca-tags .ca-tag{margin-right:8px}
+.rssd-desktop .ca-tagboard{max-width:860px}
+.rssd-desktop .ca-tagboard[open] summary{margin-bottom:12px}
+.rssd-desktop .ca-tagboard-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:14px}
+.rssd-desktop .ca-tagboard-head p{flex:1;margin:0;font-size:12.5px;line-height:1.7;color:var(--muted)}
+.rssd-desktop .ca-tag-groups{display:grid;gap:10px}
+.rssd-desktop .ca-tag-group{display:grid;grid-template-columns:76px 1fr;gap:12px;align-items:baseline}
+.rssd-desktop .ca-tag-group h4{margin:0;font-size:12px;font-weight:500;color:var(--muted);line-height:26px}
+.rssd-desktop .ca-tag-row{display:flex;flex-wrap:wrap;gap:6px}
+.rssd-desktop .ca-tag-button{padding:0;border:0;background:none;border-radius:999px;cursor:pointer}
+.rssd-desktop .ca-tag-button:hover .ca-tag{border-color:var(--cp-accent)}
+.rssd-desktop .ca-tag-button[aria-pressed="true"] .ca-tag{outline:2px solid var(--cp-accent);outline-offset:1px}
+.rssd-desktop .ca-tag-editor{display:grid;gap:14px;margin-top:16px;padding-top:16px;border-top:1px solid var(--cp-line)}
+.rssd-desktop .ca-tag-editor-head{display:flex;align-items:center;gap:10px}
+.rssd-desktop .ca-spacer{flex:1}
+.rssd-desktop .ca-tag-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.rssd-desktop .ca-style-picker{display:grid;gap:14px}
+.rssd-desktop .ca-picker-row{display:grid;grid-template-columns:76px 1fr;gap:12px;align-items:start}
+.rssd-desktop .ca-picker-row>span:first-child{font-size:12px;color:var(--muted);line-height:26px}
+.rssd-desktop .ca-picker-row>.ca-tag{justify-self:start}
+.rssd-desktop .ca-picker-row h5{margin:10px 0 6px;font-size:11.5px;font-weight:500;color:var(--muted)}
+.rssd-desktop .ca-swatches{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-height:26px}
+.rssd-desktop .ca-swatch{width:20px;height:20px;padding:0;border-radius:50%;border:0;background:var(--ca-tag);cursor:pointer}
+.rssd-desktop .ca-swatch.is-none{border:1px solid var(--cp-line);background:linear-gradient(to top right,transparent 46%,var(--muted) 46%,var(--muted) 54%,transparent 54%)}
+.rssd-desktop .ca-swatch[aria-pressed="true"]{outline:2px solid var(--ink);outline-offset:2px}
+.rssd-desktop .ca-icon-default{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--cp-line);border-radius:6px;background:none;color:var(--ink);font-size:12px;cursor:pointer}
+.rssd-desktop .ca-icon-grid{display:grid;grid-template-columns:repeat(auto-fill,30px);gap:4px}
+.rssd-desktop .ca-icon-grid button{display:grid;place-items:center;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:6px;background:none;color:var(--ink-2,var(--ink));cursor:pointer}
+.rssd-desktop .ca-icon-grid button .ca-tag-icon{width:16px;height:16px}
+.rssd-desktop .ca-icon-grid button:hover{background:color-mix(in srgb,var(--ink) 7%,transparent)}
+.rssd-desktop :is(.ca-icon-grid button,.ca-icon-default)[aria-pressed="true"]{border-color:var(--cp-accent);color:var(--cp-accent);background:color-mix(in srgb,var(--cp-accent) 10%,transparent)}
+.rssd-desktop :is(.ca-icon-grid button,.ca-icon-default,.ca-swatch):disabled{opacity:.5;cursor:default}

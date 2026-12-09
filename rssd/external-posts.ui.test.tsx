@@ -1,6 +1,6 @@
 import React from 'react';
 import {render,screen,cleanup,within,fireEvent,waitFor} from '@testing-library/react';
-import {ExternalPosts,ExternalPostTags,currentTags,tagName} from '../apps/frontend/src/components/rssd/external-posts';
+import {ExternalPosts,ExternalPostTags,currentTags,tagName,tagIconId} from '../apps/frontend/src/components/rssd/external-posts';
 afterEach(cleanup);
 
 // Made-up tags and records as GET /external-post-tags and GET /external-posts list them (records newest first).
@@ -48,22 +48,56 @@ test('shows nothing for an edition with no records, and says so when they cannot
  expect((await screen.findByRole('alert')).textContent).toBe('外发记录读取失败：Workspace access denied');
 });
 
-test('the tag list groups tags, adds one with a new request key, and retires one',async()=>{
+test('the tag list groups tags as chips, adds one with an icon and a colour, and retires the chosen one',async()=>{
  const calls:any[]=[];
  const api=async(path:string,method='GET',body?:any)=>{calls.push([path,method,body]);return method==='GET'?tags:{};};
  render(<ExternalPostTags api={api} />);
  expect(await screen.findByText('未分组')).toBeTruthy();
- expect(screen.getAllByRole('heading',{level:4}).map(h=>h.textContent)).toEqual(['公众号','小红书','未分组']);
- expect(screen.getByText(/已停用：公众号 · 旧说法/)).toBeTruthy();
- fireEvent.change(screen.getByLabelText('标记文字'),{target:{value:'视频已剪'}});
- fireEvent.change(screen.getByLabelText('组'),{target:{value:'小红书'}});
- fireEvent.change(screen.getByLabelText('平台'),{target:{value:'xiaohongshu'}});
- fireEvent.click(screen.getByText('添加标记'));
+ expect(screen.getByText('外发标记清单 · 在用 4 个')).toBeTruthy();
+ expect(screen.getAllByRole('heading',{level:4}).map(h=>h.textContent)).toEqual(['公众号','小红书','未分组','已停用']);
+ expect(screen.getByText('公众号 · 旧说法').className).toContain('is-retired');
+ // A tag with no icon of its own is drawn with its platform's mark; one with neither gets the plain tag.
+ expect(tagIconId(tags[0])).toBe('brand-wechat');expect(tagIconId(tags[3])).toBe('tag');expect(tagIconId({platform:'douyin',icon:'rocket'})).toBe('rocket');
+ fireEvent.click(screen.getByText('新建标记'));
+ const form=within(screen.getByRole('form',{name:'新建标记'}));
+ fireEvent.change(form.getByLabelText('标记文字'),{target:{value:'视频已剪'}});
+ fireEvent.change(form.getByLabelText('组'),{target:{value:'小红书'}});
+ fireEvent.change(form.getByLabelText('平台'),{target:{value:'xiaohongshu'}});
+ expect(form.getByText('跟随平台').getAttribute('aria-pressed')).toBe('true');
+ fireEvent.click(form.getByRole('button',{name:'剪辑'}));fireEvent.click(form.getByRole('button',{name:'绿'}));
+ expect(form.getByRole('button',{name:'剪辑'}).getAttribute('aria-pressed')).toBe('true');
+ fireEvent.click(form.getByText('添加标记'));
  await waitFor(()=>expect(calls.some(c=>c[1]==='POST'&&c[0]==='/external-post-tags')).toBe(true));
- const post=calls.find(c=>c[1]==='POST');
- expect(post[2]).toEqual({text:'视频已剪',group:'小红书',platform:'xiaohongshu',requestKey:expect.any(String)});
- // Buttons stay off until the list has been read again after the add.
- await waitFor(()=>expect((screen.getAllByText('停用')[0] as HTMLButtonElement).disabled).toBe(false));
- fireEvent.click(screen.getAllByText('停用')[0]);
+ expect(calls.find(c=>c[1]==='POST')[2]).toEqual({text:'视频已剪',group:'小红书',platform:'xiaohongshu',icon:'scissors',color:'green',requestKey:expect.any(String)});
+ // The form keeps the group and platform for the next tag of the same kind.
+ await waitFor(()=>expect((form.getByLabelText('标记文字') as HTMLInputElement).value).toBe(''));
+ expect((form.getByLabelText('组') as HTMLInputElement).value).toBe('小红书');
+ fireEvent.click(screen.getByRole('button',{name:'文章已发'}));
+ const editor=within(screen.getByRole('region',{name:'修改标记 文章已发'}));
+ expect(screen.queryByRole('form',{name:'新建标记'})).toBeNull();
+ fireEvent.click(editor.getByText('停用'));
  await waitFor(()=>expect(calls.some(c=>c[0]==='/external-post-tags/seed-wechat-1/retire')).toBe(true));
+});
+
+test('choosing an icon or a colour for a tag saves it at once; the default icon clears it',async()=>{
+ const calls:any[]=[];
+ const styled=[{...tags[2],icon:'rocket',color:'red'},tags[3]];
+ render(<ExternalPostTags api={async(path:string,method='GET',body?:any)=>{calls.push([path,method,body]);return method==='GET'?styled:{};}} />);
+ const chip=await screen.findByRole('button',{name:'视频待剪'});
+ expect((chip.firstElementChild as HTMLElement).style.getPropertyValue('--ca-tag')).toBe('#e5484d');
+ fireEvent.click(chip);
+ const editor=within(screen.getByRole('region',{name:'修改标记 视频待剪'}));
+ expect(editor.getByRole('button',{name:'上线'}).getAttribute('aria-pressed')).toBe('true');
+ expect(editor.getByRole('button',{name:'红'}).getAttribute('aria-pressed')).toBe('true');
+ const posts=()=>calls.filter(c=>c[1]==='POST');
+ const settled=()=>waitFor(()=>expect((editor.getByRole('button',{name:'蓝'}) as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.click(editor.getByRole('button',{name:'抖音'}));
+ await waitFor(()=>expect(posts()).toHaveLength(1));await settled();
+ fireEvent.click(editor.getByRole('button',{name:'蓝'}));
+ await waitFor(()=>expect(posts()).toHaveLength(2));await settled();
+ fireEvent.click(editor.getByRole('button',{name:'不上色'}));
+ await waitFor(()=>expect(posts()).toHaveLength(3));await settled();
+ fireEvent.click(editor.getByText('跟随平台'));
+ await waitFor(()=>expect(posts()).toHaveLength(4));
+ expect(posts().map(c=>[c[0],c[2]])).toEqual([['/external-post-tags/t-1/style',{icon:'brand-douyin'}],['/external-post-tags/t-1/style',{color:'blue'}],['/external-post-tags/t-1/style',{color:''}],['/external-post-tags/t-1/style',{icon:''}]]);
 });
