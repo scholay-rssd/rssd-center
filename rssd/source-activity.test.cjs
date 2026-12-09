@@ -63,6 +63,9 @@ before(async()=>{
   if(path==='/large'){response.writeHead(200);return response.end(Buffer.alloc(70000,'a'));}
   if(path==='/bomb'){response.writeHead(200,{'content-encoding':'gzip'});return response.end(zlib.gzipSync(Buffer.alloc(200000,'a')));}
   if(path==='/slow'){response.writeHead(200);response.write('<rss ');return;}
+  // A feed that sends its newest entries and then never finishes, and one far larger than the limit.
+  if(path==='/trickle'){response.writeHead(200,{'content-type':'application/rss+xml'});response.write(rss('Sat, 05 Dec 2026 10:00:00 +0800','Thu, 03 Dec 2026 10:00:00 +0800').replace('</channel></rss>',''));return;}
+  if(path==='/huge'){response.writeHead(200,{'content-type':'application/rss+xml'});return response.end(rss(...Array.from({length:1000},(_,i)=>new Date(NOW-i*HOUR).toUTCString())));}
   if(path==='/page'){response.writeHead(200,{'content-type':'text/html'});return response.end('<html><body>Not here</body></html>');}
   response.writeHead(404);response.end('gone');
  });
@@ -84,6 +87,9 @@ test('a request follows redirects, unpacks the answer and stops at its limits',a
  await assert.rejects(m.get(origin+'/large',{...local,limit:65536}),/returned too much/);
  await assert.rejects(m.get(origin+'/bomb',{...local,limit:65536}),/returned too much/);
  await assert.rejects(m.get(origin+'/slow',{...local,timeoutMs:300}),/did not answer in time/);
+ // What arrived before a limit stopped the download goes with the error.
+ await assert.rejects(m.get(origin+'/trickle',{...local,timeoutMs:300}),error=>/did not answer in time/.test(error.message)&&/03 Dec 2026/.test(error.partial.toString()));
+ await assert.rejects(m.get(origin+'/huge',{...local,limit:65536}),error=>/returned too much/.test(error.message)&&error.partial.length<=65536);
  await assert.rejects(m.get('http://127.0.0.1:1/feed.xml',local),/could not be reached/);
  await assert.rejects(m.get('ftp://example.test/feed.xml',local),/could not be reached/);
 });
@@ -104,6 +110,12 @@ test('a probe answers with the state of the address in a few fixed sentences',as
  assert.deepEqual(await ask('/missing'),{ok:false,httpStatus:404,error:'The source answered HTTP 404'});
  assert.deepEqual(await ask('/page'),{ok:false,httpStatus:200,error:'The source did not return a feed'});
  assert.deepEqual(await ask('/slow'),{ok:false,httpStatus:null,error:'The source did not answer in time'});
+ // A feed cut short by the time or size limit is read from the part that arrived; its newest entries come first.
+ assert.deepEqual(await ask('/trickle'),{ok:true,unchanged:false,httpStatus:200,entries:2,dates:['2026-12-05T02:00:00.000Z','2026-12-03T02:00:00.000Z'],etag:null,lastModified:null});
+ const huge=await m.probe(origin+'/huge',{now:NOW,getImpl:(address,options)=>m.get(address,{...options,...local,limit:65536})});
+ assert.equal(huge.ok,true);assert.ok(huge.entries>100&&huge.entries<1000,huge.entries);assert.equal(huge.dates[0],new Date(NOW).toISOString());
+ // Without an entry in what arrived, the address fails for the reason the download stopped.
+ assert.deepEqual(await m.probe(origin+'/large',{now:NOW,getImpl:(address,options)=>m.get(address,{...options,...local,limit:65536})}),{ok:false,httpStatus:null,error:'The source returned too much'});
  // Whatever goes wrong inside, the stored sentence never carries an address or a page's text.
  assert.deepEqual(await m.probe('https://example.test/feed',{getImpl:async()=>{throw Error('connect ECONNREFUSED 203.0.113.7:443');}}),{ok:false,httpStatus:null,error:'The source could not be reached'});
  assert.deepEqual(await m.probe('https://example.test/feed',{getImpl:async()=>({status:304,body:null})}),{ok:false,httpStatus:304,error:'The source answered HTTP 304'});
@@ -147,7 +159,11 @@ test('a stored answer is described by how recently the source had an entry',()=>
   entries:5,latestEntryAt:new Date(NOW-DAY).toISOString(),recent7:2,recent30:4});
  // A failing address keeps what was last known of its entries, and says why it fails.
  const failing=m.describe(row([2],{failures:3,httpStatus:403,error:'The source answered HTTP 403',okAt:new Date(NOW-5*DAY)}),NOW);
- assert.deepEqual([failing.state,failing.failures,failing.error,failing.recent7,failing.okAt],['failed',3,'The source answered HTTP 403',1,new Date(NOW-5*DAY).toISOString()]);
+ assert.deepEqual([failing.state,failing.failures,failing.error,failing.recent7,failing.okAt],['refused',3,'The source answered HTTP 403',1,new Date(NOW-5*DAY).toISOString()]);
+ // Turned away (a bot challenge, a block on data-centre addresses) is told apart from any other failure.
+ for(const status of [202,403,418,429,451])assert.equal(state([2],{failures:1,httpStatus:status,error:`The source answered HTTP ${status}`}),'refused',status);
+ for(const [status,error] of [[404,'The source answered HTTP 404'],[503,'The source answered HTTP 503'],[200,'The source did not return a feed'],[null,'The source did not answer in time']])
+  assert.equal(state([2],{failures:1,httpStatus:status,error}),'failed',status);
  // The dates may arrive as stored text.
  assert.equal(m.describe({...row([]),dates:JSON.stringify([new Date(NOW-DAY).toISOString()])},NOW).state,'active');
 });

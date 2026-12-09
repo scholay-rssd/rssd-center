@@ -41,17 +41,20 @@ function once(url,{headers,timeoutMs,limit,lookup}){
   const host=url.hostname.replace(/^\[|\]$/g,'');
   // A literal address never reaches the resolver, so it is checked here.
   if(lookup===guardedLookup&&net.isIP(host)&&!publicAddress(host))return reject(fail(say.private));
-  let settled=false,request;
+  // What a 200 answer has delivered so far. A timeout or the size limit hands it on with the error, so a feed too
+  // slow or too large to arrive whole can still be read from its beginning, where its newest entries are.
+  let settled=false,request,received=null;
+  const cut=message=>fail(message,received?.length?{partial:Buffer.concat(received)}:{});
   const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error){request?.destroy();reject(error);}else resolve(value);};
   // The whole answer has this long, however slowly it trickles in.
-  const timer=setTimeout(()=>finish(fail(say.timeout)),timeoutMs);
+  const timer=setTimeout(()=>finish(cut(say.timeout)),timeoutMs);
   request=(url.protocol==='https:'?https:http).request(url,{method:'GET',headers,lookup,agent:false},response=>{
    const status=response.statusCode,encoding=String(response.headers['content-encoding']||'').toLowerCase();
    if(status!==200){response.resume();return finish(null,{status,headers:response.headers,body:null});}
    const unpack=encoding==='gzip'||encoding==='x-gzip'?zlib.createGunzip():encoding==='deflate'?zlib.createInflate():encoding==='br'?zlib.createBrotliDecompress():null;
-   const stream=unpack?response.pipe(unpack):response,chunks=[];let size=0;
-   stream.on('data',chunk=>{size+=chunk.length;if(size>limit)finish(fail(say.large));else chunks.push(chunk);});
-   stream.on('end',()=>finish(null,{status,headers:response.headers,body:Buffer.concat(chunks)}));
+   const stream=unpack?response.pipe(unpack):response;let size=0;received=[];
+   stream.on('data',chunk=>{size+=chunk.length;if(size>limit)finish(cut(say.large));else received.push(chunk);});
+   stream.on('end',()=>finish(null,{status,headers:response.headers,body:Buffer.concat(received)}));
    stream.on('error',()=>finish(fail(say.unreadable)));
    response.on('error',()=>finish(fail(say.unreachable)));
   });
@@ -127,7 +130,13 @@ function entries(text,now=Date.now()){
  */
 async function probe(address,{validators,getImpl=get,now=Date.now()}={}){
  let answer;
- try{answer=await getImpl(address,{validators});}catch(error){return {ok:false,httpStatus:null,error:error?.probe?error.message:say.unreachable};}
+ try{answer=await getImpl(address,{validators});}catch(error){
+  // A feed that did not arrive whole within the time or size limit is read from the part that came. Feeds list their
+  // newest entries first, so that part still says how recently the source had one. Without an entry in it, the
+  // address fails for the reason the download stopped.
+  if(error?.partial){try{const read=entries(error.partial.toString('utf8'),now);if(read.entries)return {ok:true,unchanged:false,httpStatus:200,...read,etag:null,lastModified:null};}catch{}}
+  return {ok:false,httpStatus:null,error:error?.probe?error.message:say.unreachable};
+ }
  if(answer.status===304&&(validators?.etag||validators?.lastModified))return {ok:true,unchanged:true,httpStatus:304};
  if(answer.status!==200)return {ok:false,httpStatus:answer.status,error:`The source answered HTTP ${answer.status}`};
  try{return {ok:true,unchanged:false,httpStatus:200,...entries(answer.body.toString('utf8'),now),etag:answer.etag,lastModified:answer.lastModified};}
@@ -213,12 +222,16 @@ async function runDue(client,{intervalHours=12,now=Date.now(),getImpl=get,limit=
 // ---------- Reading (backend side, Prisma raw queries) ----------
 const iso=value=>value?new Date(value).toISOString():null;
 // What one stored answer says now. `active` had an entry in the last 30 days, `quiet` in the last 180,
-// `dormant` longer ago. `undated` answers with a feed whose entries carry no usable date. `failed` is an
-// address whose last answer was not a feed, whatever it held before.
+// `dormant` longer ago. `undated` answers with a feed whose entries carry no usable date. `refused` is an
+// address whose last answer turned the Center's server away: 403, 418 or 429, a 451, or the 202 that bot
+// challenges answer with. Such sites often turn away data-centre addresses and let a writing device through,
+// so the Center cannot tell whether the feed is alive. `failed` is any other address whose last answer was not
+// a feed. Both keep what was known of the entries before.
+const REFUSED=new Set([202,403,418,429,451]);
 function describe(row,now){
  const dates=(Array.isArray(row.dates)?row.dates:JSON.parse(row.dates||'[]')).map(value=>Date.parse(value)).filter(Number.isFinite);
  const latest=dates.length?Math.max(...dates):null,within=days=>dates.filter(time=>now-time<=days*DAY).length;
- return {url:row.url,state:row.failures>0?'failed':latest===null?'undated':now-latest<=30*DAY?'active':now-latest<=180*DAY?'quiet':'dormant',
+ return {url:row.url,state:row.failures>0?(REFUSED.has(row.httpStatus)?'refused':'failed'):latest===null?'undated':now-latest<=30*DAY?'active':now-latest<=180*DAY?'quiet':'dormant',
   checkedAt:iso(row.checkedAt),okAt:iso(row.okAt),failures:row.failures,httpStatus:row.httpStatus??null,error:row.failures>0?row.error||null:null,
   entries:row.entries??null,latestEntryAt:latest===null?null:new Date(latest).toISOString(),recent7:within(7),recent30:within(30)};
 }

@@ -41,8 +41,10 @@ shows sources, not what they publish.
 
 From the dates the board derives a state: `active` (an entry in the last 30
 days), `quiet` (in the last 180), `dormant` (longer ago), `undated` (a feed
-whose entries carry no usable date) and `failed` (the last answer was not a
-feed. What was known of its entries stays). It also shows the newest entry's
+whose entries carry no usable date), `refused` (the last answer turned the
+Center's server away: HTTP 403, 418, 429 or 451, or the 202 that bot challenges
+answer with) and `failed` (any other last answer that was not a feed). For both,
+what was known of the entries stays. It also shows the newest entry's
 date and how many entries fall in the last 7 and 30 days. Those counts come from
 what the feed lists now, so a feed that lists only its last few entries counts
 low.
@@ -58,7 +60,14 @@ What is asked:
   place, is refused before anything is sent.
 
 The checks run from the Center's server. 读取失败 means the Center could not
-read the feed. A writing device on another network may still read it.
+read the feed. A writing device on another network may still read it. 被拦截
+is the common case of that: anti-bot services (Cloudflare, AWS WAF and the
+like) often turn away data-centre addresses and let a desktop through, so the
+Center cannot tell whether such a feed is alive.
+
+A feed is read within 20 seconds and 12 MB. When the time or the size runs out
+first, the part that arrived is read: feeds list their newest entries first, so
+it still dates the source. Its entry count is then the entries in that part.
 
 ### Turning it on
 
