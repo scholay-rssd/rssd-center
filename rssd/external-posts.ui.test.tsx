@@ -22,13 +22,13 @@ const records=[
 
 test('the current tags are the ones whose newest record put them on',()=>{
  expect(currentTags(records).map(r=>r.tagId)).toEqual(['t-1','seed-wechat-1']);
- expect(tagName(tags[0])).toBe('公众号 · 文章已发');expect(tagName(tags[2])).toBe('小红书 · 视频待剪');expect(tagName(tags[3])).toBe('第二轮');expect(tagName(undefined)).toBe('已删除的标签');
+ expect(tagName(tags[0])).toBe('公众号 · 文章已发');expect(tagName(tags[2])).toBe('小红书 · 视频待剪');expect(tagName(tags[3])).toBe('第二轮');expect(tagName(undefined)).toBe('已删除的标记');
 });
 
 test('an edition shows its tags, flags those put on an older version, and lists its whole history',async()=>{
  const calls:string[]=[];
  render(<ExternalPosts api={async path=>{calls.push(path);return path.startsWith('/external-post-tags')?tags:records;}} workId="w-1" locale="zh-CN" revision={3} />);
- expect(await screen.findByText('外发标签（视频待剪、文章已发）')).toBeTruthy();
+ expect(await screen.findByText('外发标记（视频待剪、文章已发）')).toBeTruthy();
  expect(calls).toEqual(['/external-posts?workId=w-1&locale=zh-CN&limit=200','/external-post-tags']);
  const items=screen.getAllByRole('listitem');
  expect(items[0].textContent).toContain('小红书 · 视频待剪');expect(items[1].textContent).toContain('公众号 · 文章已发（旧版）');
@@ -55,10 +55,10 @@ test('the tag list groups tags, adds one with a new request key, and retires one
  expect(await screen.findByText('未分组')).toBeTruthy();
  expect(screen.getAllByRole('heading',{level:4}).map(h=>h.textContent)).toEqual(['公众号','小红书','未分组']);
  expect(screen.getByText(/已停用：公众号 · 旧说法/)).toBeTruthy();
- fireEvent.change(screen.getByLabelText('标签文字'),{target:{value:'视频已剪'}});
+ fireEvent.change(screen.getByLabelText('标记文字'),{target:{value:'视频已剪'}});
  fireEvent.change(screen.getByLabelText('组'),{target:{value:'小红书'}});
  fireEvent.change(screen.getByLabelText('平台'),{target:{value:'xiaohongshu'}});
- fireEvent.click(screen.getByText('添加标签'));
+ fireEvent.click(screen.getByText('添加标记'));
  await waitFor(()=>expect(calls.some(c=>c[1]==='POST'&&c[0]==='/external-post-tags')).toBe(true));
  const post=calls.find(c=>c[1]==='POST');
  expect(post[2]).toEqual({text:'视频已剪',group:'小红书',platform:'xiaohongshu',requestKey:expect.any(String)});

@@ -24,7 +24,7 @@ test('the labels board shows the collection, the budget, each platform and terms
   const platforms=within(screen.getByRole('table',{name:'各平台采集状态'}));
   expect(platforms.getByText('已更新')).toBeTruthy();expect(platforms.getByText('等待更新')).toBeTruthy();expect(platforms.getByText('预算用尽')).toBeTruthy();
   // All platforms' terms are listed together; a term names how often it was on the board.
-  const terms=within(screen.getByRole('table',{name:'标签'}));
+  const terms=within(screen.getByRole('table',{name:'热词'}));
   expect(terms.getByText('fixture alpha')).toBeTruthy();expect(terms.getByText('fixture gamma')).toBeTruthy();
   expect(terms.getByText('fixture alpha').closest('tr')!.textContent).toContain('2 / 2');
   expect(terms.getByText('fixture beta').closest('tr')!.textContent).toContain('1 / 2');
@@ -33,10 +33,10 @@ test('the labels board shows the collection, the budget, each platform and terms
   fireEvent.click(within(screen.getByLabelText('按平台筛选')).getByRole('button',{name:'知乎'}));
   expect(terms.queryByText('fixture alpha')).toBeNull();expect(terms.getByText('fixture gamma')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'全部平台'}));
-  fireEvent.change(screen.getByLabelText('查找标签'),{target:{value:'BETA'}});
+  fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'BETA'}});
   expect(terms.getByText('fixture beta')).toBeTruthy();expect(terms.queryByText('fixture alpha')).toBeNull();
-  fireEvent.change(screen.getByLabelText('查找标签'),{target:{value:'nothing'}});
-  expect(screen.getByText('没有匹配的标签')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'nothing'}});
+  expect(screen.getByText('没有匹配的热词')).toBeTruthy();
   // Reading again asks the Center once more and starts nothing else.
   fireEvent.click(screen.getByRole('button',{name:'刷新缓存'}));
   await screen.findByRole('button',{name:'刷新缓存'});
@@ -44,7 +44,7 @@ test('the labels board shows the collection, the budget, each platform and terms
 });
 
 test('a Center without the labels ledger says so',async()=>{
-  render(<CenterLabels api={async()=>{throw Error('标签缓存尚未迁移到中心');}}/>);
-  expect((await screen.findByRole('alert')).textContent).toContain('标签缓存尚未迁移到中心');
+  render(<CenterLabels api={async()=>{throw Error('热词缓存尚未迁移到中心');}}/>);
+  expect((await screen.findByRole('alert')).textContent).toContain('热词缓存尚未迁移到中心');
   expect(screen.queryByRole('table')).toBeNull();
 });

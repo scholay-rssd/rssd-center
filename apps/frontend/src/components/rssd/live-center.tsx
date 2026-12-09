@@ -134,7 +134,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
         { id: 'workspaces', label: '工作空间', render: shown => keep('workspaces', shown, () => <section className="ca-panel" aria-label="工作空间看板"><WorkspacesBoard api={api} registry={registry} overview={base?.overview || null} reload={loadRegistry} onGoals={workspaceId => setOverlay({ kind: 'goals', workspaceId })} initialWorkspace={initialWorkspace} /></section>) },
         { id: 'personas', label: '人格', render: shown => keep('personas', shown, () => <section className="ca-panel" aria-label="人格看板"><PersonaLibrary api={api} registry={registry} /></section>) },
         { id: 'sources', label: 'RSS 源', render: shown => keep('sources', shown, () => <section className="ca-panel" aria-label="RSS 源看板"><CenterSources api={api} /></section>) },
-        { id: 'labels', label: '流量标签', render: shown => keep('labels', shown, () => <section className="ca-panel" aria-label="流量标签看板"><CenterLabels api={api} /></section>) },
+        { id: 'labels', label: '平台热词', render: shown => keep('labels', shown, () => <section className="ca-panel" aria-label="平台热词看板"><CenterLabels api={api} /></section>) },
         { id: 'hot', label: '全网热榜', render: shown => keep('hot', shown, () => <section className="ca-panel" aria-label="全网热榜看板"><CenterHot api={api} /></section>) },
       ],
       settings: shown => keep('settings', shown, () => <SettingsPanel api={api} registry={registry} initialSection={moved?.section} workspaceId={initialWorkspace} />),

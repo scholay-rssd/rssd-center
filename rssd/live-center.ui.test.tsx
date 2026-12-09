@@ -253,7 +253,7 @@ test('the sidebar groups its tabs, and workspaces, personas and labels are board
   await screen.findByRole('button',{name:'栏目规则'});
   const names=(group:string)=>Array.from(screen.getByRole('group',{name:group}).querySelectorAll('button')).map(button=>button.textContent!.replace(/\d+$/,''));
   expect(names('生产')).toEqual(['全局总览','需求池','作品库','发布日历']);
-  expect(names('看板')).toEqual(['工作空间','人格','RSS 源','流量标签','全网热榜','站点数据']);
+  expect(names('看板')).toEqual(['工作空间','人格','RSS 源','平台热词','全网热榜','站点数据']);
   expect(names('配置')).toEqual(['发布渠道','设置']);
   // A board chooses its own workspaces, so the shared filter is not offered on it.
   expect((document.querySelector('.cp-scope') as HTMLElement).hidden).toBe(true);
@@ -264,7 +264,7 @@ test('the sidebar groups its tabs, and workspaces, personas and labels are board
   expect(Array.from(screen.getByLabelText('设置分类').querySelectorAll('button')).map(button=>button.textContent)).toEqual(['执行设备','运行状况','留言审核','账号']);
   cleanup();
   render(<RssdCenter initialTab="labels"/>);
-  expect(screen.getByRole('button',{name:'流量标签'}).getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('button',{name:'平台热词'}).getAttribute('aria-current')).toBe('page');
   cleanup();
   render(<RssdCenter initialView="personas"/>);
   expect(screen.getByRole('button',{name:'人格'}).getAttribute('aria-current')).toBe('page');
