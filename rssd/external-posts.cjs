@@ -2,8 +2,9 @@
 // External posts: what happened to a work outside RSSD (docs/external-posts.md in core). Two things are kept:
 //
 // - The organization's shared list of tags. People write them ("文章已发", "贴图待发"…), optionally in a group and
-//   with a platform for the icon, and then pick from the list. Devices and the owner add tags; only the owner retires
-//   one. A tag is never renamed or deleted, so records that name it keep their meaning. The core contract's seed tags
+//   with a platform, an icon and a colour, and then pick from the list. Devices and the owner add tags and change a
+//   tag's icon and colour; only the owner retires one. A tag is never renamed or deleted, so records that name it
+//   keep their meaning. The core contract's seed tags
 //   are added, under fixed IDs, the first time an organization's list is read.
 // - Append-only records per language edition: the plug-in's own `copied` and `exported`, and `tagged` / `untagged`.
 //
@@ -20,14 +21,15 @@ let contract;const loadContract=()=>contract||(contract=import('./external-posts
 const DETAILS=['manifestHash','style','engineVersion','url'];
 const SELECT=`SELECT e.id,e."workspaceId",e."workId",e.locale,e.revision,e.destination,e."tagId",e.kind,e."requestKey",e.actor,e.details,e."createdAt",
   coalesce(w.name,'') AS "actorName" FROM rssd_external_posts e LEFT JOIN rssd_workers w ON e.actor LIKE 'device:%' AND w."orgId"=e."orgId" AND w.id=substr(e.actor,8)`;
-const TAG='SELECT id,text,"group",platform,"retiredAt","createdAt" FROM rssd_post_tags';
+const TAG_COLUMNS='id,text,"group",platform,icon,color,"retiredAt","createdAt"';
+const TAG='SELECT '+TAG_COLUMNS+' FROM rssd_post_tags';
 const iso=value=>value?new Date(value).toISOString():'';
 /** A stored row as the contract's record: the kind's fields spread back out, empty columns left out. */
 const record=row=>{
  const {details,destination,tagId,...rest}=row;
  return {...rest,...(destination?{destination}:{}),...(tagId?{tagId}:{}),...details,createdAt:iso(row.createdAt)};
 };
-const tag=row=>({id:row.id,text:row.text,group:row.group,platform:row.platform,retiredAt:iso(row.retiredAt),createdAt:iso(row.createdAt)});
+const tag=row=>({id:row.id,text:row.text,group:row.group,platform:row.platform,icon:row.icon||'',color:row.color||'',retiredAt:iso(row.retiredAt),createdAt:iso(row.createdAt)});
 
 class RssdExternalPosts {
  constructor(store){this.store=store;this.db=store.db;this.seeded=new Set();}
@@ -68,9 +70,9 @@ class RssdExternalPosts {
   await this.seed(ctx);
   const replay=await one(this.db,TAG+' WHERE "orgId"=$1 AND "requestKey"=$2',ctx.orgId,value.requestKey);if(replay)return tag(replay);
   const id=randomUUID();
-  const made=await one(this.db,`INSERT INTO rssd_post_tags ("orgId",id,text,"group",platform,"requestKey","createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7)
-   ON CONFLICT DO NOTHING RETURNING id,text,"group",platform,"retiredAt","createdAt"`,ctx.orgId,id,value.text,value.group,value.platform,value.requestKey,actor);
-  if(made){await this.audit(ctx,'external-post-tag.create',{id,text:value.text,group:value.group,platform:value.platform});return tag(made);}
+  const made=await one(this.db,`INSERT INTO rssd_post_tags ("orgId",id,text,"group",platform,icon,color,"requestKey","createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+   ON CONFLICT DO NOTHING RETURNING ${TAG_COLUMNS}`,ctx.orgId,id,value.text,value.group,value.platform,value.icon,value.color,value.requestKey,actor);
+  if(made){await this.audit(ctx,'external-post-tag.create',{id,text:value.text,group:value.group,platform:value.platform,icon:value.icon,color:value.color});return tag(made);}
   const same=await one(this.db,TAG+' WHERE "orgId"=$1 AND (("group"=$2 AND text=$3 AND "retiredAt" IS NULL) OR "requestKey"=$4) LIMIT 1',ctx.orgId,value.group,value.text,value.requestKey);
   if(!same)p.fail('The tag could not be added; try again',409,'tag_conflict');
   return tag(same);
@@ -80,9 +82,24 @@ class RssdExternalPosts {
  async retireTag(ctx,id){
   this.actor(ctx);if(!ctx.admin)p.fail('Only the owner can retire a tag',403,'forbidden');
   p.id(id,'tag');await this.seed(ctx);
-  const row=await one(this.db,`UPDATE rssd_post_tags SET "retiredAt"=coalesce("retiredAt",CURRENT_TIMESTAMP) WHERE "orgId"=$1 AND id=$2 RETURNING id,text,"group",platform,"retiredAt","createdAt"`,ctx.orgId,id);
+  const row=await one(this.db,`UPDATE rssd_post_tags SET "retiredAt"=coalesce("retiredAt",CURRENT_TIMESTAMP) WHERE "orgId"=$1 AND id=$2 RETURNING ${TAG_COLUMNS}`,ctx.orgId,id);
   if(!row)p.fail('Tag not found',404,'not_found');
   await this.audit(ctx,'external-post-tag.retire',{id});
+  return tag(row);
+ }
+
+ /**
+  * Change how a tag looks: its icon, its colour or both ('' goes back to none). Devices and the owner may; the
+  * tag's text never changes, so what the tag means stays what it was. A retired tag can be restyled too, since works
+  * may still show it.
+  */
+ async styleTag(ctx,id,input){
+  this.actor(ctx);const {postTagStyle}=await loadContract();
+  let value;try{value=postTagStyle(input);}catch(error){p.fail(error.message,400,error.code||'invalid_style');}
+  p.id(id,'tag');await this.seed(ctx);
+  const row=await one(this.db,`UPDATE rssd_post_tags SET icon=coalesce($3,icon),color=coalesce($4,color) WHERE "orgId"=$1 AND id=$2 RETURNING ${TAG_COLUMNS}`,ctx.orgId,id,value.icon??null,value.color??null);
+  if(!row)p.fail('Tag not found',404,'not_found');
+  await this.audit(ctx,'external-post-tag.style',{id,...value});
   return tag(row);
  }
 
