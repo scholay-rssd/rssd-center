@@ -43,6 +43,7 @@ export class RssdController {
   @Get('/external-post-tags') @Header('Cache-Control', 'private, no-store') externalPostTags(@Req() req: any) { return this.rssd.externalPosts.tags(req.rssd); }
   @Post('/external-post-tags') @Header('Cache-Control', 'no-store') createExternalPostTag(@Req() req: any, @Body() body: any) { return this.rssd.externalPosts.createTag(req.rssd, body); }
   @Post('/external-post-tags/:id/retire') @Header('Cache-Control', 'no-store') retireExternalPostTag(@Req() req: any, @Param('id') id: string) { return this.rssd.externalPosts.retireTag(req.rssd, id); }
+  @Post('/external-post-tags/:id/style') @Header('Cache-Control', 'no-store') styleExternalPostTag(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.externalPosts.styleTag(req.rssd, id, body); }
   @Get('/goals') goals(@Req() req: any, @Query() query: any) { return this.rssd.coordination.goals(req.rssd, query); }
   @Post('/goals') saveGoal(@Req() req: any, @Body() body: any) { return this.rssd.coordination.saveGoal(req.rssd, body); }
   @Patch('/demands/:id/definition') editDemand(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.coordination.editDemand(req.rssd, id, body); }

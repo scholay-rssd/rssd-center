@@ -25,6 +25,20 @@ async function fixture(){
 const tagged=(f,over={})=>({workspaceId:'research',workId:f.workId,locale:'zh-CN',revision:1,kind:'tagged',tagId:'seed-wechat-1',requestKey:randomUUID(),url:'https://mp.example.com/s/abc',...over});
 const copied=(f,over={})=>({workspaceId:'research',workId:f.workId,locale:'zh-CN',revision:1,kind:'copied',destination:'wechat-official-account',requestKey:randomUUID(),manifestHash:'a'.repeat(64),style:'site:plain',...over});
 
+test('a tag carries an icon and a colour, which devices and the owner may change; its text stays',async()=>{
+ const f=await fixture();
+ assert.deepEqual((await posts.tags(f.wang)).map(t=>[t.icon,t.color]).slice(0,2),[['',''],['','']],'seed tags start with none');
+ const made=await posts.createTag(f.wang,{text:'视频待剪',icon:'scissors',color:'orange',requestKey:'s1'});
+ assert.equal(made.icon,'scissors');assert.equal(made.color,'orange');
+ await assert.rejects(posts.createTag(f.wang,{text:'别的',icon:'no-such-icon',requestKey:'s2'}),{code:'invalid_icon',status:400});
+ const styled=await posts.styleTag(f.li,'seed-wechat-1',{icon:'brand-wechat',color:'green'});
+ assert.deepEqual([styled.id,styled.text,styled.icon,styled.color],['seed-wechat-1','文章已发','brand-wechat','green']);
+ assert.equal((await posts.styleTag(f.owner,'seed-wechat-1',{color:''})).icon,'brand-wechat','only what is given changes');
+ const listed=(await posts.tags(f.wang)).find(t=>t.id==='seed-wechat-1');assert.equal(listed.icon,'brand-wechat');assert.equal(listed.color,'');
+ await assert.rejects(posts.styleTag(f.wang,'seed-wechat-1',{}),{code:'empty_style',status:400});
+ await assert.rejects(posts.styleTag(f.wang,'seed-wechat-1',{color:'#fff'}),{code:'invalid_color',status:400});
+ await assert.rejects(posts.styleTag(f.wang,'missing-tag',{color:'red'}),{code:'not_found'});
+});
 test('an organization starts with the seed tags, adds its own, and only the owner retires one',async()=>{
  const f=await fixture();
  const list=await posts.tags(f.wang);

@@ -224,6 +224,9 @@ CREATE TABLE IF NOT EXISTS rssd_post_tags (
  PRIMARY KEY ("orgId",id),UNIQUE ("orgId","requestKey")
 );
 CREATE UNIQUE INDEX IF NOT EXISTS rssd_post_tags_in_use ON rssd_post_tags ("orgId","group",text) WHERE "retiredAt" IS NULL;
+-- How a tag looks, chosen by a person and changeable later: an icon and a colour from the contract's lists, '' for none.
+ALTER TABLE rssd_post_tags ADD COLUMN IF NOT EXISTS icon TEXT NOT NULL DEFAULT '';
+ALTER TABLE rssd_post_tags ADD COLUMN IF NOT EXISTS color TEXT NOT NULL DEFAULT '';
 -- Records: copied and exported (the plug-in's own, with `destination`) and tagged / untagged (with "tagId"). Rows
 -- are only ever added. `actor` is device:<workerId> or user:<userId>, taken from the credential. `details` holds
 -- the remaining fields of the record's kind.
