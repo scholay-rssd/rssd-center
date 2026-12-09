@@ -90,10 +90,16 @@ function stamp(value,now){
  // A date before the web or after tomorrow says nothing about activity.
  return Number.isFinite(time)&&time>Date.UTC(1995,0,1)&&time<=now+DAY?time:null;
 }
+// An optional namespace prefix, as XML allows: some publishers write Atom as <ns6:feed> and <ns6:entry>,
+// and some RSS has <a10:updated>.
+const PREFIX='(?:[a-z_][\\w.-]*:)?';
+const ROOT=new RegExp(`<${PREFIX}(?:rss|feed|RDF)[\\s>]`,'i'),ENTRY=new RegExp(`<${PREFIX}(?:item|entry)(?=[\\s>])`,'i'),ENTRY_END=new RegExp(`</${PREFIX}(?:item|entry)>`,'i');
+// When an entry was published, else when it was last changed. A closing tag carries its opening tag's prefix.
+const DATE_TAGS=['pubDate','published','dc:date','updated','date'].map(name=>new RegExp(`<(${PREFIX})${name}(?:\\s[^>]*)?>([\\s\\S]{0,200}?)</\\1${name}>`,'i'));
 /**
  * The entries of a feed document as a count and the dates they carry, newest first. RSS 2.0, RSS 1.0 (RDF),
  * Atom and JSON Feed are read. Anything else, an HTML page for one, is not a feed. Only the date of an entry is
- * looked at: when it was published, else when it was last changed.
+ * looked at: when it was published, else when it was last changed. An element may carry a namespace prefix.
  */
 function entries(text,now=Date.now()){
  const body=text.replace(/^﻿/,'').trimStart(),times=[];let count=0;
@@ -102,13 +108,13 @@ function entries(text,now=Date.now()){
   if(typeof feed?.version!=='string'||!feed.version.includes('jsonfeed')||!Array.isArray(feed.items))throw fail(say.unreadable);
   for(const item of feed.items){count++;const time=stamp(item?.date_published,now)??stamp(item?.date_modified,now);if(time)times.push(time);}
  }else{
-  if(!/<(?:rss|feed|rdf:RDF)[\s>]/i.test(body.slice(0,20000)))throw fail(say.unreadable);
-  for(const chunk of body.split(/<(?:item|entry)(?=[\s>])/i).slice(1)){
+  if(!ROOT.test(body.slice(0,20000)))throw fail(say.unreadable);
+  for(const chunk of body.split(ENTRY).slice(1)){
    count++;
-   const entry=chunk.split(/<\/(?:item|entry)>/i)[0];let time=null;
-   for(const name of ['pubDate','published','dc:date','updated','date']){
-    const found=new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]{0,200}?)</${name}>`,'i').exec(entry);
-    if(found&&(time=stamp(inner(found[1]),now)))break;
+   const entry=chunk.split(ENTRY_END)[0];let time=null;
+   for(const tag of DATE_TAGS){
+    const found=tag.exec(entry);
+    if(found&&(time=stamp(inner(found[2]),now)))break;
    }
    if(time)times.push(time);
   }
