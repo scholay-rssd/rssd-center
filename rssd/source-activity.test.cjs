@@ -25,6 +25,18 @@ test('a feed is read for the dates of its entries and nothing else',()=>{
  assert.deepEqual(read(rdf),{entries:1,dates:['2026-12-02T03:04:05.000Z']});
  const json=JSON.stringify({version:'https://jsonfeed.org/version/1.1',title:'Fixture',items:[{id:'1',date_published:'2026-12-03T00:00:00Z'},{id:'2',date_modified:'2026-11-03T00:00:00Z'},{id:'3'}]});
  assert.deepEqual(read('﻿'+json),{entries:3,dates:['2026-12-03T00:00:00.000Z','2026-11-03T00:00:00.000Z']});
+ // Elements may carry a namespace prefix: Atom written as <ns6:feed>, RSS with <a10:updated>, RSS 1.0 with <rss:item>.
+ // A closing tag must carry its opening tag's prefix.
+ const prefixed=`<?xml version="1.0"?><ns6:feed xmlns:ns6="http://www.w3.org/2005/Atom"><ns6:title>Fixture</ns6:title><ns6:updated>2026-12-06T00:00:00Z</ns6:updated>
+  <ns6:entry><ns6:title>a</ns6:title><ns6:updated>2026-12-05T00:00:00Z</ns6:updated><ns6:published>2026-12-04T08:00:00Z</ns6:published></ns6:entry>
+  <ns6:entry><ns6:title>b</ns6:title><ns6:updated>2026-11-01T00:00:00Z</ns6:updated></ns6:entry>
+  <ns6:entry><ns6:title>c</ns6:title><ns6:published>2026-10-01T00:00:00Z</other:published></ns6:entry></ns6:feed>`;
+ assert.deepEqual(read(prefixed),{entries:3,dates:['2026-12-04T08:00:00.000Z','2026-11-01T00:00:00.000Z']});
+ const a10=`<rss version="2.0" xmlns:a10="http://www.w3.org/2005/Atom"><channel><title>Fixture</title><item><title>a</title><a10:updated>2026-12-01T00:00:00Z</a10:updated></item></channel></rss>`;
+ assert.deepEqual(read(a10),{entries:1,dates:['2026-12-01T00:00:00.000Z']});
+ const rss1=`<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rss="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <rss:channel><rss:title>Fixture</rss:title></rss:channel><rss:item rdf:about="https://example.test/1"><dc:date>2026-11-30T00:00:00Z</dc:date></rss:item></rdf:RDF>`;
+ assert.deepEqual(read(rss1),{entries:1,dates:['2026-11-30T00:00:00.000Z']});
  // A date that cannot be one, lies in the future or says nothing is left out. A feed without entries is still a feed.
  assert.deepEqual(read(rss('昨天','Mon, 01 Jan 2029 00:00:00 GMT','Thu, 01 Jan 1970 00:00:00 GMT')),{entries:3,dates:[]});
  assert.deepEqual(read(rss()),{entries:0,dates:[]});
