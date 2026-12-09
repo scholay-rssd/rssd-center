@@ -12,11 +12,11 @@ const when = (value?: string | null) => value ? new Date(value).toLocaleString('
 const day = (value: string) => new Date(value).toLocaleDateString('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' });
 const ago = (value: string) => { const days = Math.floor((Date.now() - Date.parse(value)) / DAY); return days <= 0 ? '今天' : days < 60 ? `${days} 天前` : days < 730 ? `${Math.floor(days / 30)} 个月前` : `${Math.floor(days / 365)} 年前`; };
 const readText = (file: Blob) => new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsText(file); });
-// How a source stands. The first five come from the Center's checks. The rest say why there is no check.
-const states: Record<string, string> = { active: '活跃', quiet: '更新较少', dormant: '久未更新', undated: '无日期', failed: '读取失败', unchecked: '尚未探测', local: '本地连接器', archived: '已归档' };
+// How a source stands. The first six come from the Center's checks. The rest say why there is no check.
+const states: Record<string, string> = { active: '活跃', quiet: '更新较少', dormant: '久未更新', undated: '无日期', failed: '读取失败', refused: '被拦截', unchecked: '尚未探测', local: '本地连接器', archived: '已归档' };
 const hints: Record<string, string> = { active: '最近 30 天内有新条目', quiet: '最近一条在 30 到 180 天前', dormant: '最近一条在 180 天以前', undated: '能读取，但条目没有可用的日期',
-  failed: '最近一次探测没有读到订阅源', unchecked: '还没有轮到这个源', local: '由写作设备上的连接器提供，中心探测不到', archived: '已归档的订阅不探测' };
-const filters = ['active', 'quiet', 'dormant', 'failed', 'unchecked'];
+  failed: '最近一次探测没有读到订阅源', refused: '源拒绝了中心服务器的访问，多半是防爬虫服务拦下了服务器的地址。中心看不到它现在的状态，写作设备上可能仍能读取', unchecked: '还没有轮到这个源', local: '由写作设备上的连接器提供，中心探测不到', archived: '已归档的订阅不探测' };
+const filters = ['active', 'quiet', 'dormant', 'failed', 'refused', 'unchecked'];
 // The Center stores why a check failed in its own words. The board says it in Chinese.
 const reasons: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
   [/^The source answered HTTP (\d+)$/, m => `源返回了 HTTP ${m[1]}`],
@@ -63,7 +63,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
     }
     const count = (rows: Row[], name: string) => rows.filter(feed => feed.state === name).length;
     const summary = spaces.map(s => { const own = feeds.filter(feed => feed.spaceId === s.spaceId); return { ...s, total: own.length, active: count(own, 'active'), quiet: count(own, 'quiet'), dormant: count(own, 'dormant'),
-      failed: count(own, 'failed'), local: count(own, 'local'), archived: own.filter(feed => feed.archived).length, shared: own.filter(feed => feed.others.length).length }; });
+      failed: count(own, 'failed'), refused: count(own, 'refused'), local: count(own, 'local'), archived: own.filter(feed => feed.archived).length, shared: own.filter(feed => feed.others.length).length }; });
     const checks = [...known.values()];
     return { feeds, shared: [...users.values()].filter(names => names.length > 1).length, summary, addresses: users.size, checks };
   }, [board]);
@@ -87,16 +87,16 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
       <dl className="ca-board-facts">
         <div><dt>订阅</dt><dd>{feeds.length}</dd><small>分属 {summary.length} 个工作空间</small></div>
         <div><dt>不同的源地址</dt><dd>{addresses}</dd><small>{shared ? `${shared} 个被不止一个工作空间订阅` : '没有工作空间共用同一个源'}</small></div>
-        <div><dt>活跃的源</dt><dd>{tally('active')} <span>/ {checks.length}</span></dd><small>{checks.length ? `${tally('failed')} 个读取失败，${tally('dormant')} 个久未更新` : '还没有探测结果'}</small></div>
+        <div><dt>活跃的源</dt><dd>{tally('active')} <span>/ {checks.length}</span></dd><small>{checks.length ? `${tally('failed')} 个读取失败，${tally('refused') ? `${tally('refused')} 个被拦截，` : ''}${tally('dormant')} 个久未更新` : '还没有探测结果'}</small></div>
         <div><dt>最近探测</dt><dd>{when(latest)}</dd><small>{activity?.enabled && activity.intervalHours ? `每个源约 ${activity.intervalHours} 小时探测一次` : '探测未开启'}</small></div>
         <div><dt>清单更新于</dt><dd>{when(board.uploadedAt)}</dd><small title={board.hash}>指纹 {String(board.hash).slice(0, 12)}</small></div>
       </dl>
       <div className="cp-table-wrap">
         <table className="cp-demands-table" aria-label="各工作空间的源">
-          <thead><tr><th>工作空间</th><th>订阅</th><th>活跃</th><th>更新较少</th><th>久未更新</th><th>读取失败</th><th>本地连接器</th><th>与其他空间共用</th><th>已归档</th></tr></thead>
+          <thead><tr><th>工作空间</th><th>订阅</th><th>活跃</th><th>更新较少</th><th>久未更新</th><th>读取失败</th><th>被拦截</th><th>本地连接器</th><th>与其他空间共用</th><th>已归档</th></tr></thead>
           <tbody>{summary.map((s: Row) => <tr key={s.spaceId}>
             <td><button className="cp-task-title" aria-pressed={space === s.spaceId} onClick={() => choose(s.spaceId)}>{s.name}</button><small>{s.siteId}</small></td>
-            <td>{s.total}</td><td>{s.active || '—'}</td><td>{s.quiet || '—'}</td><td>{s.dormant || '—'}</td><td>{s.failed || '—'}</td><td>{s.local || '—'}</td><td>{s.shared || '—'}</td><td>{s.archived || '—'}</td>
+            <td>{s.total}</td><td>{s.active || '—'}</td><td>{s.quiet || '—'}</td><td>{s.dormant || '—'}</td><td>{s.failed || '—'}</td><td>{s.refused || '—'}</td><td>{s.local || '—'}</td><td>{s.shared || '—'}</td><td>{s.archived || '—'}</td>
           </tr>)}</tbody>
         </table>
       </div>
@@ -121,7 +121,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
             <td>{feed.spaceName}</td>
             <td>{feed.folder || '—'}</td>
             <td><span className={'cp-state' + (feed.state === 'active' ? ' cp-claimed' : feed.state === 'failed' ? ' cp-blocked' : '')} title={hints[feed.state] + (check ? `。最近探测：${when(check.checkedAt)}` : '')}>{states[feed.state] || feed.state}</span>
-              {feed.state === 'failed' && <small>{reason(check?.error)}{check && check.failures > 1 ? `，已连续 ${check.failures} 次` : ''}{check?.okAt ? `；上次读到是 ${when(check.okAt)}` : ''}</small>}
+              {(feed.state === 'failed' || feed.state === 'refused') && <small>{reason(check?.error)}{check && check.failures > 1 ? `，已连续 ${check.failures} 次` : ''}{check?.okAt ? `；上次读到是 ${when(check.okAt)}` : ''}</small>}
               {feed.state === 'local' && <small>连接器 {feed.connectorId}</small>}</td>
             <td>{check?.latestEntryAt ? <>{ago(check.latestEntryAt)}<small>{day(check.latestEntryAt)}</small></> : '—'}</td>
             <td>{check && check.entries != null && check.latestEntryAt ? <>{check.recent30} 条<small>近 7 天 {check.recent7} 条</small></> : '—'}</td>
@@ -131,7 +131,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
         {!rows.length && <div className="cp-empty"><h3>没有匹配的源</h3><p>试试其他工作空间、状态或搜索词。</p></div>}
       </div>
       {rows.length > shown && <p className="ca-sources-more"><button className="cp-text-button" onClick={() => setShown(n => n + PAGE)}>再显示 {Math.min(PAGE, rows.length - shown)} 条</button><span>已显示 {shown} / {rows.length}</span></p>}
-      <p className="ca-note">探测从中心服务器发出，每次只读取订阅源本身，用来数条目和它们的日期。“读取失败”说的是中心读不到，写作设备上不一定读不到。“近 30 天”按源当前列出的条目计算，源只列最近几条时会偏少。</p>
+      <p className="ca-note">探测从中心服务器发出，每次只读取订阅源本身，用来数条目和它们的日期。“读取失败”说的是中心读不到，写作设备上不一定读不到；“被拦截”是源明确拒绝了中心服务器，常见于拦截数据中心地址的防爬虫服务。“近 30 天”按源当前列出的条目计算，源只列最近几条时会偏少。</p>
     </>}
   </section>;
 }
