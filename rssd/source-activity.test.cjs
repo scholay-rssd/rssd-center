@@ -56,6 +56,7 @@ before(async()=>{
    if(request.headers['if-none-match']==='"v1"'){response.writeHead(304,{etag:'"v1"'});return response.end();}
    response.writeHead(200,{'content-type':'application/rss+xml',etag:'"v1"','last-modified':'Sat, 05 Dec 2026 02:00:00 GMT'});return response.end(rss('Sat, 05 Dec 2026 10:00:00 +0800'));
   }
+  if(path==='/headers.xml'){response.writeHead(200,{'content-type':'application/rss+xml','content-security-policy':'a'.repeat(9000),'content-security-policy-report-only':'b'.repeat(9000)});return response.end(rss('Tue, 01 Dec 2026 10:00:00 GMT'));}
   if(path==='/gzip.xml'){response.writeHead(200,{'content-encoding':'gzip'});return response.end(zlib.gzipSync(rss('Tue, 01 Dec 2026 10:00:00 GMT')));}
   if(path==='/moved'){response.writeHead(301,{location:'/again'});return response.end();}
   if(path==='/again'){response.writeHead(302,{location:'feed.xml'});return response.end();}
@@ -78,6 +79,8 @@ test('a request follows redirects, unpacks the answer and stops at its limits',a
  hits=[];
  const plain=await m.get(origin+'/feed.xml',local);
  assert.deepEqual([plain.status,plain.etag,plain.lastModified],[200,'"v1"','Sat, 05 Dec 2026 02:00:00 GMT']);assert.match(plain.body.toString(),/<rss/);
+ // Headers over Node's default 16 KB are read.
+ assert.equal((await m.get(origin+'/headers.xml',local)).status,200);
  const packed=await m.get(origin+'/gzip.xml',local);assert.match(packed.body.toString(),/01 Dec 2026/);
  hits=[];const moved=await m.get(origin+'/moved',local);assert.equal(moved.status,200);assert.deepEqual(hits,['/moved','/again','/feed.xml']);
  // The validators of the last good answer make an unchanged feed answer without a body.

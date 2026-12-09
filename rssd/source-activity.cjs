@@ -5,7 +5,8 @@
 // not what they publish. A feed served by a connector on a writing device is not asked at all.
 const http=require('node:http'),https=require('node:https'),dns=require('node:dns'),net=require('node:net'),zlib=require('node:zlib'),{createHash}=require('node:crypto');
 const DAY=86400000,HOUR=3600000,SLACK_MS=60000;
-const TIMEOUT_MS=20000,BODY_LIMIT=12<<20,REDIRECTS=5,DATES=100;
+// Node refuses response headers over 16 KB; some sites send two 8 KB security policies and a little more.
+const TIMEOUT_MS=20000,BODY_LIMIT=12<<20,HEADER_LIMIT=64<<10,REDIRECTS=5,DATES=100;
 const CYCLE_LIMIT=150,HOST_LIMIT=20,CONCURRENCY=4,HOST_PAUSE_MS=1000,BACKOFF=4;
 const AGENT='Mozilla/5.0 (compatible; feed-activity-check)';
 
@@ -48,7 +49,7 @@ function once(url,{headers,timeoutMs,limit,lookup}){
   const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error){request?.destroy();reject(error);}else resolve(value);};
   // The whole answer has this long, however slowly it trickles in.
   const timer=setTimeout(()=>finish(cut(say.timeout)),timeoutMs);
-  request=(url.protocol==='https:'?https:http).request(url,{method:'GET',headers,lookup,agent:false},response=>{
+  request=(url.protocol==='https:'?https:http).request(url,{method:'GET',headers,lookup,agent:false,maxHeaderSize:HEADER_LIMIT},response=>{
    const status=response.statusCode,encoding=String(response.headers['content-encoding']||'').toLowerCase();
    if(status!==200){response.resume();return finish(null,{status,headers:response.headers,body:null});}
    const unpack=encoding==='gzip'||encoding==='x-gzip'?zlib.createGunzip():encoding==='deflate'?zlib.createInflate():encoding==='br'?zlib.createBrotliDecompress():null;
