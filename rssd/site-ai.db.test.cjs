@@ -93,7 +93,7 @@ test('only the site\'s proxy reaches the service, and only the site\'s pages may
  await refused(f.ai.chat(f.siteId,{...b.headers,origin:'https://elsewhere.example'},b.cookies,body),'ai_session_required',403);
  await refused(f.ai.chat(f.siteId,{...b.headers,'x-rssd-csrf':'0'.repeat(64)},b.cookies,body),'ai_session_required',403);
  await refused(f.ai.chat(f.siteId,b.headers,{},body),'ai_session_required',403);
- await refused(f.ai.chat(f.siteId,b.headers,{[b.session.cookie.name]:b.session.cookie.value.replace(/.$/,'0')},body),'ai_session_required',403);
+ await refused(f.ai.chat(f.siteId,b.headers,{[b.session.cookie.name]:b.session.cookie.value.replace(/.$/,last=>last==='0'?'1':'0')},body),'ai_session_required',403);
  assert.equal(f.model.calls.length,0);
 });
 
