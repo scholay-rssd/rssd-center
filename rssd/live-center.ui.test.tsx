@@ -261,7 +261,7 @@ test('the sidebar groups its tabs, and workspaces, personas and labels are board
   await screen.findByText('人格库是空的');
   // Settings no longer holds what became a board.
   fireEvent.click(screen.getByRole('button',{name:'设置'}));
-  expect(Array.from(screen.getByLabelText('设置分类').querySelectorAll('button')).map(button=>button.textContent)).toEqual(['执行设备','运行状况','留言审核','账号']);
+  expect(Array.from(screen.getByLabelText('设置分类').querySelectorAll('button')).map(button=>button.textContent)).toEqual(['执行设备','运行状况','留言审核','站点服务','账号']);
   cleanup();
   render(<RssdCenter initialTab="labels"/>);
   expect(screen.getByRole('button',{name:'平台热词'}).getAttribute('aria-current')).toBe('page');

@@ -1,0 +1,96 @@
+import React from 'react';
+import {render,screen,fireEvent,waitFor,cleanup,within} from '@testing-library/react';
+import {SiteServices} from '../apps/frontend/src/components/rssd/site-services';
+afterEach(cleanup);
+beforeAll(()=>{HTMLDialogElement.prototype.showModal??=function(this:HTMLDialogElement){this.open=true;};HTMLDialogElement.prototype.close??=function(this:HTMLDialogElement){this.open=false;};});
+const registry=[{id:'research',name:'Research'}];
+const settings={models:['fast','deep'],defaultModel:'fast',dailySignedIn:30,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false};
+function center(start:{upstream:any;sites:any[]}){
+ const state=JSON.parse(JSON.stringify(start)),calls:any[]=[];
+ const api=async(path:string,method='GET',body?:any)=>{
+  calls.push([path,method,body]);
+  if(path==='/site-services')return JSON.parse(JSON.stringify(state));
+  if(path==='/site-services/upstream'){state.upstream=body;return body;}
+  const [,id,rest]=path.match(/^\/site-services\/([^/]+)\/(.+)$/)!;let site=state.sites.find(s=>s.siteId===id);
+  if(rest==='access'){const created=!site;if(!site)state.sites.push(site={siteId:id,ai:null});Object.assign(site,{home:body.home,timezone:body.timezone});return {siteId:id,home:body.home,timezone:body.timezone,...(created||body.rotate?{token:'rssd_site_fixture-'+state.sites.length}:{})};}
+  if(rest==='ai'){if(body.enabled&&!state.upstream)throw Error('Set the AI upstream first');site.ai={workspaceId:body.workspaceId,enabled:body.enabled,settings:{...settings,...body.settings},hasUpstreamToken:Boolean(body.upstreamToken)||Boolean(site.ai?.hasUpstreamToken)};return {siteId:id,enabled:body.enabled};}
+  return {siteId:id,days:30,usage:[{day:'2026-12-14',model:'fast',signedIn:false,ownKey:false,requests:12,callers:5,inputTokens:3400,outputTokens:9100},{day:'2026-12-13',model:'deep',signedIn:true,ownKey:false,requests:2,callers:1,inputTokens:600,outputTokens:1500}]};
+ };
+ return {api,calls,state};
+}
+
+test('registering a site shows its credential once, and the AI service is set up from the same list',async()=>{
+ const {api,calls}=center({upstream:null,sites:[]});
+ render(<SiteServices api={api} registry={registry}/>);
+ await screen.findByText('还没有登记站点');
+ fireEvent.click(screen.getByRole('button',{name:'登记站点'}));
+ fireEvent.change(screen.getByLabelText(/^站点标识/),{target:{value:'fixture'}});fireEvent.change(screen.getByLabelText(/^站点主页/),{target:{value:'https://fixture.example'}});
+ fireEvent.click(screen.getByRole('button',{name:'登记并生成令牌'}));
+ const token=await screen.findByLabelText('站点令牌') as HTMLInputElement;
+ expect(token.value).toBe('rssd_site_fixture-1');expect(token.type).toBe('password');
+ expect(calls.at(-2)).toEqual(['/site-services/fixture/access','POST',{home:'https://fixture.example',timezone:'Asia/Shanghai'}]);
+ fireEvent.click(screen.getByRole('button',{name:'完成'}));
+ expect(screen.queryByLabelText('站点令牌')).toBeNull();
+ const row=screen.getByText('fixture').closest('tr')!;expect(within(row).getByText('未设置')).toBeTruthy();
+
+ // The upstream is set once for every site.
+ const upstream=screen.getByRole('form',{name:'AI 上游'});
+ fireEvent.change(within(upstream).getByLabelText('上游地址'),{target:{value:'https://models.example/v1'}});
+ fireEvent.click(within(upstream).getByRole('button',{name:'保存上游'}));
+ await screen.findByText('AI 上游已保存');
+ expect(calls.find(([path])=>path==='/site-services/upstream')[2]).toEqual({baseUrl:'https://models.example/v1',ownKeyEndpoints:[]});
+
+ fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'AI 设置'}));
+ const key=screen.getByLabelText(/^本站的上游令牌/) as HTMLInputElement;expect(key.required).toBe(true);
+ fireEvent.click(screen.getByLabelText('开通'));
+ fireEvent.change(screen.getByLabelText('所属工作空间'),{target:{value:'research'}});
+ fireEvent.change(key,{target:{value:'sk-fixture-key'}});
+ fireEvent.change(screen.getByLabelText('可用的模型'),{target:{value:'fast\ndeep\nfast'}});
+ fireEvent.change(screen.getByLabelText('匿名访客每天'),{target:{value:'5'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await screen.findByText('fixture 的 AI 服务已开通');
+ expect(calls.find(([path])=>path==='/site-services/fixture/ai')[2]).toEqual({workspaceId:'research',enabled:true,upstreamToken:'sk-fixture-key',
+  settings:{models:['fast','deep'],defaultModel:'fast',dailySignedIn:30,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,ownKey:false}});
+ const saved=screen.getByText('fixture').closest('tr')!;
+ expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('登录 30 · 匿名 5')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
+});
+
+test('a saved key is never shown or resent, a credential is replaced only when asked, and usage is totalled',async()=>{
+ const {api,calls}=center({upstream:{baseUrl:'https://models.example/v1',ownKeyEndpoints:['https://own.example/v1']},sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:{workspaceId:'research',enabled:true,settings,hasUpstreamToken:true}}]});
+ render(<SiteServices api={api} registry={registry}/>);
+ const row=(await screen.findByText('fixture')).closest('tr')!;
+ expect((within(screen.getByRole('form',{name:'AI 上游'})).getByLabelText(/^访客自带密钥/) as HTMLTextAreaElement).value).toBe('https://own.example/v1');
+ fireEvent.click(within(row).getByRole('button',{name:'AI 设置'}));
+ const key=screen.getByLabelText(/^本站的上游令牌/) as HTMLInputElement;expect(key.value).toBe('');expect(key.required).toBe(false);
+ fireEvent.click(screen.getByLabelText('开通'));fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await screen.findByText('fixture 的 AI 服务已保存，尚未开通');
+ const sent=calls.find(([path,method])=>path==='/site-services/fixture/ai'&&method==='POST')[2];
+ expect('upstreamToken' in sent).toBe(false);expect(sent.enabled).toBe(false);
+
+ fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'登记信息'}));
+ expect(screen.queryByLabelText(/^站点标识/)).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await waitFor(()=>expect(calls.some(([path,,body])=>path==='/site-services/fixture/access'&&!('rotate' in body))).toBe(true));
+ await waitFor(()=>expect(screen.queryByLabelText(/^站点主页/)).toBeNull());expect(screen.queryByLabelText('站点令牌')).toBeNull();
+ fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'登记信息'}));
+ fireEvent.click(screen.getByLabelText(/^同时更换站点令牌/));fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ expect(((await screen.findByLabelText('站点令牌')) as HTMLInputElement).value).toBe('rssd_site_fixture-1');
+ expect(calls.at(-2)[2]).toEqual({home:'https://fixture.example',timezone:'UTC',rotate:true});
+ fireEvent.click(screen.getByRole('button',{name:'完成'}));
+
+ fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'用量'}));
+ await screen.findByText('共 14 次请求，输入 4,000、输出 10,600 token。');
+ expect(screen.getByText('匿名访客')).toBeTruthy();expect(screen.getByText('登录用户')).toBeTruthy();
+});
+
+test('a refusal from the Center is shown where the owner is working',async()=>{
+ const {api}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:null}]});
+ render(<SiteServices api={api} registry={registry}/>);
+ fireEvent.click(within((await screen.findByText('fixture')).closest('tr')!).getByRole('button',{name:'AI 设置'}));
+ expect(screen.getByText(/还没有设置 AI 上游/)).toBeTruthy();
+ fireEvent.click(screen.getByLabelText('开通'));fireEvent.change(screen.getByLabelText('所属工作空间'),{target:{value:'research'}});
+ fireEvent.change(screen.getByLabelText(/^本站的上游令牌/),{target:{value:'sk-fixture-key'}});fireEvent.change(screen.getByLabelText('可用的模型'),{target:{value:'fast'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ expect((await screen.findByRole('alert')).textContent).toBe('Set the AI upstream first');
+ expect(screen.getByLabelText('可用的模型')).toBeTruthy();
+});
