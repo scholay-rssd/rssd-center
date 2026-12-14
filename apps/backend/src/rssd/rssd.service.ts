@@ -14,6 +14,8 @@ const { RssdPublisher } = require('../../../../rssd/publisher.cjs');
 const { RssdMedia } = require('../../../../rssd/media.cjs');
 const { RssdPostiz } = require('../../../../rssd/postiz.cjs');
 const { RssdGuestbook } = require('../../../../rssd/guestbook.cjs');
+const { SiteServices } = require('../../../../rssd/site-services.cjs');
+const { SiteAi } = require('../../../../rssd/site-ai.cjs');
 const { RssdLabels } = require('../../../../rssd/labels.cjs');
 const { RssdCommunity } = require('../../../../rssd/community.cjs');
 const { RssdEditorial } = require('../../../../rssd/editorial.cjs');
@@ -38,6 +40,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly media: any;
   readonly postiz: any;
   readonly guestbook: any;
+  readonly siteServices: any;
+  readonly siteAi: any;
   readonly labels = new RssdLabels();
   readonly community: any;
   readonly editorial: any;
@@ -63,6 +67,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
       (await prisma.$queryRawUnsafe('SELECT id FROM "UserOrganization" WHERE "organizationId"=$1 AND "userId"=$2 AND disabled=false AND role IN (\'ADMIN\',\'SUPERADMIN\')',orgId,userId) as any[]).length>0});
     this.community = new RssdCommunity(this.store);
     this.guestbook = new RssdGuestbook(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
+    this.siteServices = new SiteServices(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
+    this.siteAi = new SiteAi(this.store, this.siteServices);
     this.media = new RssdMedia(this.store, {directory: process.env.RSSD_MEDIA_DIRECTORY, origin: process.env.FRONTEND_URL});
     this.migration = new RssdMigration(this.store, this.media);
     this.editorial = new RssdEditorial(this.store, this.media);

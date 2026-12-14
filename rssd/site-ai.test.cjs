@@ -1,0 +1,62 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {settings,prepare,UsageReader,DEFAULTS}=require('./site-ai.cjs');
+
+const config=settings({models:['fast','deep'],defaultModel:'fast',maxOutputTokens:1000});
+const ask=(extra={})=>({messages:[{role:'user',content:'问'}],...extra});
+const refused=(fn,code,status)=>assert.throws(fn,error=>error.code===code&&(!status||error.status===status),code);
+
+test('settings fill in the defaults and refuse what a site may not set',()=>{
+ assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',...DEFAULTS,maxOutputTokens:1000});
+ assert.equal(settings({dailyAnonymous:0},config).dailyAnonymous,0);
+ assert.deepEqual(settings({},config),config);
+ for(const input of [{models:[]},{models:['a','a'],defaultModel:'a'},{models:['a'],defaultModel:'b'},{models:['a'],defaultModel:'a',perMinute:0},
+  {models:['a'],defaultModel:'a',dailyAnonymous:-1},{models:['a'],defaultModel:'a',maxBodyBytes:5*1024*1024},{models:['a'],defaultModel:'a',ownKey:'yes'},
+  {models:['a'],defaultModel:'a',sealedToken:'x'},{models:['a'],defaultModel:'a',upstreamToken:'x'}])assert.throws(()=>settings(input),JSON.stringify(input));
+});
+
+test('a paid request uses the site\'s models and output limit',()=>{
+ assert.equal(prepare(ask(),config,[]).payload.model,'fast');
+ assert.equal(prepare(ask({model:'deep'}),config,[]).payload.model,'deep');
+ assert.equal(prepare(ask({model:'someone-elses'}),config,[]).payload.model,'fast');
+ const limited=prepare(ask({max_tokens:999999,max_completion_tokens:5,temperature:0.2,tools:[{type:'function'}]}),config,[]).payload;
+ assert.equal(limited.max_tokens,1000);assert.equal(limited.max_completion_tokens,5);assert.equal(limited.temperature,0.2);assert.equal(limited.tools.length,1);
+ // Neither the caller's label for its user nor a request for several answers is passed on.
+ const plain=prepare(ask({user:'someone',n:8}),config,[]).payload;
+ assert(!('user' in plain)&&!('n' in plain)&&!('stream_options' in plain));
+ assert.deepEqual(prepare(ask({stream:true,stream_options:{include_usage:false,other:1}}),config,[]).payload.stream_options,{include_usage:true,other:1});
+ assert(!('stream_options' in prepare(ask({stream:false,stream_options:{include_usage:true}}),config,[]).payload));
+});
+
+test('malformed and oversize requests are refused',()=>{
+ for(const body of [null,[],{},{messages:[]},{messages:'hi'},ask({stream:'yes'}),ask({max_tokens:0}),ask({max_tokens:1.5})])refused(()=>prepare(body,config,[]),'ai_invalid_request',400);
+ refused(()=>prepare(ask({messages:[{role:'user',content:'字'.repeat(2000)}]}),{...config,maxBodyBytes:1000},[]),'ai_request_too_large',413);
+});
+
+test('a visitor\'s own key goes only to a listed endpoint',()=>{
+ const own={...config,ownKey:true},listed=['https://models.example/v1'];
+ refused(()=>prepare(ask({api_key:'sk-own',base_url:listed[0]}),config,listed),'ai_own_key_disabled',403);
+ const sent=prepare(ask({api_key:'sk-own',base_url:listed[0]+'/',model:'their-model',max_tokens:999999}),own,listed);
+ assert.deepEqual(sent.own,{key:'sk-own',baseUrl:listed[0]});
+ // Their key, their model and their limits; the key itself is not in what is sent on.
+ assert.equal(sent.payload.model,'their-model');assert.equal(sent.payload.max_tokens,999999);assert(!JSON.stringify(sent.payload).includes('sk-own'));
+ for(const base of ['https://elsewhere.example/v1','http://models.example/v1','https://models.example/v1/extra','https://user:pass@models.example/v1','not a url'])
+  refused(()=>prepare(ask({api_key:'sk-own',base_url:base,model:'m'}),own,listed),'ai_own_key_endpoint',403);
+ for(const key of ['',' has space','k'.repeat(257),5])refused(()=>prepare(ask({api_key:key,base_url:listed[0],model:'m'}),own,listed),'ai_invalid_own_key',400);
+ refused(()=>prepare(ask({base_url:listed[0],model:'m'}),own,listed),'ai_invalid_own_key',400);
+ refused(()=>prepare(ask({api_key:'sk-own',base_url:listed[0]}),own,listed),'ai_invalid_request',400);
+});
+
+test('usage is read from a streamed or whole answer, however it is cut into chunks',()=>{
+ const encode=text=>new TextEncoder().encode(text);
+ const sse='data: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":34}}\n\ndata: [DONE]\n\n';
+ for(const size of [1,7,sse.length]){
+  const reader=new UsageReader(true),bytes=encode(sse);
+  for(let i=0;i<bytes.length;i+=size)reader.push(bytes.slice(i,i+size));
+  assert.deepEqual(reader.end(),{input:12,output:34},'chunks of '+size);
+ }
+ const whole=new UsageReader(false);whole.push(encode('{"choices":[],"usage":{"prompt_tok'));whole.push(encode('ens":3,"completion_tokens":4}}'));
+ assert.deepEqual(whole.end(),{input:3,output:4});
+ const none=new UsageReader(true);none.push(encode('data: {"choices":[{"delta":{"content":"\\"usage\\" 这个词"}}]}\n\ndata: [DONE]\n\n'));assert.equal(none.end(),null);
+ const broken=new UsageReader(false);broken.push(encode('not json'));assert.equal(broken.end(),null);
+});

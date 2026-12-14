@@ -1,0 +1,94 @@
+'use strict';
+// What every site service shares: the site's proxy credential, its visitor
+// cookie, and counters for limits. A service (site-ai.cjs is the first) keeps
+// its own settings in one rssd_site_services row per site.
+// The guestbook predates this file and keeps its own tables and credential.
+const {createHmac,randomBytes,timingSafeEqual}=require('node:crypto');
+const {isIP}=require('node:net');
+const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{CredentialCipher}=require('./publisher.cjs');
+
+const SERVICES=['ai','account','storage'];
+const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
+const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
+const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+// A site ID is part of a cookie name, so it is narrower than a protocol ID.
+function siteId(value){if(typeof value!=='string'||!/^[a-z][a-z0-9-]{1,48}$/.test(value))p.fail('Invalid site',400,'invalid_site');return value;}
+function service(value){if(!SERVICES.includes(value))p.fail('Unknown site service',400,'invalid_service');return value;}
+function home(value){
+ let url;try{url=new URL(value);}catch{p.fail('Invalid site home',400,'invalid_site');}
+ if(url.protocol!=='https:'||url.origin!==value)p.fail('A site home is an HTTPS origin',400,'invalid_site');
+ return value;
+}
+function timezone(value){try{new Intl.DateTimeFormat('en',{timeZone:value});}catch{p.fail('Invalid site timezone',400,'invalid_site');}return value;}
+
+class SiteServices{
+ constructor(store,{secret,now=Date.now}={}){this.store=store;this.db=store.db;this.cipher=new CredentialCipher(secret);this.now=now;}
+
+ // The owner registers a site once. The proxy credential is returned only
+ // when it is created or replaced; the Center keeps its hash.
+ async saveAccess(ctx,id,input){
+  admin(ctx);siteId(id);p.object(input,'site access');
+  const previous=await one(this.db,'SELECT * FROM rssd_site_access WHERE "siteId"=$1',id);
+  if(previous&&previous.orgId!==ctx.orgId)p.fail('Site belongs to another organization',409,'site_conflict');
+  const site={home:home(input.home??previous?.home),timezone:timezone(input.timezone??previous?.timezone)};
+  const replace=!previous||input.rotate===true,token=replace?'rssd_site_'+randomBytes(36).toString('base64url'):null;
+  // Replacing the credential keeps the cookie secret, so visitors stay who they were.
+  const sealed=previous?.sealedSecret||this.cipher.seal(randomBytes(32).toString('hex'),'site-access:'+ctx.orgId+':'+id);
+  await x(this.db,`INSERT INTO rssd_site_access ("siteId","orgId",home,timezone,"proxyTokenHash","sealedSecret") VALUES ($1,$2,$3,$4,$5,$6)
+   ON CONFLICT ("siteId") DO UPDATE SET home=EXCLUDED.home,timezone=EXCLUDED.timezone,"proxyTokenHash"=EXCLUDED."proxyTokenHash","updatedAt"=CURRENT_TIMESTAMP`,
+   id,ctx.orgId,site.home,site.timezone,token?p.hash(token):previous.proxyTokenHash,sealed);
+  return {siteId:id,...site,...(token?{token}:{})};
+ }
+
+ async save(ctx,id,name,{workspaceId,enabled,config}){
+  admin(ctx);siteId(id);service(name);p.id(workspaceId,'workspace');
+  if(typeof enabled!=='boolean')p.fail('enabled must be true or false',400,'invalid_request');
+  await this.store.workspace(this.db,ctx,workspaceId);
+  const access=await one(this.db,'SELECT "orgId" FROM rssd_site_access WHERE "siteId"=$1',id);
+  if(!access||access.orgId!==ctx.orgId)p.fail('Register the site before its services',409,'site_access_required');
+  await x(this.db,`INSERT INTO rssd_site_services ("siteId",service,"orgId","workspaceId",config,enabled) VALUES ($1,$2,$3,$4,$5::jsonb,$6)
+   ON CONFLICT ("siteId",service) DO UPDATE SET "workspaceId"=EXCLUDED."workspaceId",config=EXCLUDED.config,enabled=EXCLUDED.enabled,"updatedAt"=CURRENT_TIMESTAMP`,
+   id,name,ctx.orgId,workspaceId,JSON.stringify(config),enabled);
+  return {siteId:id,service:name,workspaceId,enabled};
+ }
+ async row(ctx,id,name){admin(ctx);return one(this.db,'SELECT * FROM rssd_site_services WHERE "siteId"=$1 AND service=$2 AND "orgId"=$3',siteId(id),service(name),ctx.orgId);}
+ async list(ctx){
+  admin(ctx);
+  const sites=await q(this.db,'SELECT "siteId",home,timezone,"updatedAt" FROM rssd_site_access WHERE "orgId"=$1 ORDER BY "siteId"',ctx.orgId);
+  const services=await q(this.db,'SELECT "siteId",service,"workspaceId",config,enabled,"updatedAt" FROM rssd_site_services WHERE "orgId"=$1 ORDER BY "siteId",service',ctx.orgId);
+  return {sites,services};
+ }
+
+ // A public request: only the site's reverse proxy holds the credential and
+ // may state the visitor's address.
+ async authorized(id,name,headers){
+  const row=await one(this.db,`SELECT a."orgId",a.home,a.timezone,a."proxyTokenHash",a."sealedSecret",s.config,s.enabled,s."workspaceId"
+   FROM rssd_site_access a LEFT JOIN rssd_site_services s ON s."siteId"=a."siteId" AND s.service=$2 WHERE a."siteId"=$1`,siteId(id),service(name));
+  if(!row||!row.enabled||!equal(row.proxyTokenHash,p.hash(String(headers['x-rssd-site-token']||''))))p.fail('Service unavailable',403,'service_unavailable');
+  const clientIp=headers['x-rssd-client-ip'];if(typeof clientIp!=='string'||!isIP(clientIp))p.fail('Trusted site proxy required',403,'service_unavailable');
+  const secret=this.cipher.open(row.sealedSecret,'site-access:'+row.orgId+':'+id),hash=value=>createHmac('sha256',secret).update(id+':'+value).digest('hex');
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:row.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(this.now()));
+  return {siteId:id,orgId:row.orgId,workspaceId:row.workspaceId,home:row.home,config:row.config,hash,cookieName:'__Host-rssd-visitor-'+id,day,clientIp};
+ }
+ visitor(context,cookies){const [v,sig]=String(cookies?.[context.cookieName]||'').split('.');return /^[a-f0-9]{48}$/.test(v||'')&&equal(sig,context.hash('cookie:'+v))?v:null;}
+ issueVisitor(context){const v=randomBytes(24).toString('hex');return {visitor:v,cookie:{name:context.cookieName,value:v+'.'+context.hash('cookie:'+v)}};}
+ csrf(context,visitor){return context.hash('csrf:'+visitor);}
+ // Browser requests must come from the site's own pages with the visitor's token.
+ sameSite(context,headers,visitor){return headers.origin===context.home&&Boolean(visitor)&&equal(headers['x-rssd-csrf'],this.csrf(context,visitor));}
+
+ // Counters. Keys are stored hashed; a counter starts again once its window has passed.
+ async take(context,key,max,windowMs,failure){
+  const now=this.now(),row=await one(this.db,`INSERT INTO rssd_service_guard VALUES ($1,$2,1,$3) ON CONFLICT ("siteId",key) DO UPDATE
+   SET count=CASE WHEN rssd_service_guard.expires<=$4 THEN 1 ELSE rssd_service_guard.count+1 END,
+   expires=CASE WHEN rssd_service_guard.expires<=$4 THEN $3 ELSE rssd_service_guard.expires END RETURNING count`,context.siteId,context.hash(key),now+windowMs,now);
+  if(row.count>max){
+   // A refused attempt does not count, so the counter never runs past its limit.
+   await this.giveBack(context,key);
+   p.fail(failure.message,failure.status||429,failure.code);
+  }
+  return row.count;
+ }
+ async giveBack(context,key){await x(this.db,'UPDATE rssd_service_guard SET count=GREATEST(count-1,0) WHERE "siteId"=$1 AND key=$2 AND expires>$3',context.siteId,context.hash(key),this.now());}
+ async count(context,key){const row=await one(this.db,'SELECT count FROM rssd_service_guard WHERE "siteId"=$1 AND key=$2 AND expires>$3',context.siteId,context.hash(key),this.now());return row?row.count:0;}
+}
+module.exports={SiteServices,SERVICES,equal};

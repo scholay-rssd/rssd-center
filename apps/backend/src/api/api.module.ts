@@ -59,6 +59,7 @@ import { StripeController } from '@gitroom/backend/api/routes/stripe.controller'
 import { RssdController } from '../rssd/rssd.controller';
 import { RssdAuthController } from '../rssd/rssd.auth.controller';
 import { RssdGuestbookController } from '../rssd/rssd.guestbook.controller';
+import { RssdSiteAiController } from '../rssd/rssd.site-ai.controller';
 import { RssdCommunityController } from '../rssd/rssd.community.controller';
 import { RssdWritingDefaultsController } from '../rssd/rssd.writing-defaults.controller';
 import { RssdObsidianPluginController } from '../rssd/rssd.obsidian-plugin.controller';
@@ -102,6 +103,7 @@ const authenticatedController = [
         RssdController,
         RssdAuthController,
         RssdGuestbookController,
+        RssdSiteAiController,
         RssdCommunityController,
         RssdWritingDefaultsController,
         RssdObsidianPluginController,

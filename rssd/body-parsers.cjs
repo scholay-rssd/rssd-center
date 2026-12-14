@@ -19,6 +19,10 @@ function registerBodyParsers(app) {
   app.use('/rssd/v1/sources/catalog',(req,res,next)=>{
     json({limit:'4mb'})(req,res,next);
   });
+  // A chat request carries its whole conversation; each site sets its own lower limit.
+  app.use('/rssd/public/v1/sites',(req,res,next)=>{
+    json({limit:'4mb'})(req,res,next);
+  });
   app.use('/rssd/public/v1/community/discourse',raw({type:'application/json',limit:'512kb'}));
 }
 

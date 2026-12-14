@@ -71,6 +71,11 @@ export class RssdController {
   @Get('/guestbooks') guestbooks(@Req() req: any) { return this.rssd.guestbook.books(req.rssd); }
   @Get('/guestbooks/:siteId/messages') guestbookMessages(@Req() req: any, @Param('siteId') siteId: string, @Query('status') status: string) { return this.rssd.guestbook.moderation(req.rssd, siteId, status); }
   @Post('/guestbooks/:siteId/messages/:id/review') reviewGuestbook(@Req() req: any, @Param('siteId') siteId: string, @Param('id') id: string, @Body() body: any) { return this.rssd.guestbook.review(req.rssd, siteId, id, body.status); }
+  @Get('/site-services') @Header('Cache-Control', 'private, no-store') siteServices(@Req() req: any) { return this.rssd.siteAi.overview(req.rssd); }
+  @Post('/site-services/upstream') @Header('Cache-Control', 'no-store') saveAiUpstream(@Req() req: any, @Body() body: any) { return this.rssd.siteAi.saveUpstream(req.rssd, body); }
+  @Post('/site-services/:siteId/access') @Header('Cache-Control', 'no-store') saveSiteAccess(@Req() req: any, @Param('siteId') siteId: string, @Body() body: any) { return this.rssd.siteServices.saveAccess(req.rssd, siteId, body); }
+  @Post('/site-services/:siteId/ai') @Header('Cache-Control', 'no-store') saveSiteAi(@Req() req: any, @Param('siteId') siteId: string, @Body() body: any) { return this.rssd.siteAi.save(req.rssd, siteId, body); }
+  @Get('/site-services/:siteId/ai/usage') @Header('Cache-Control', 'private, no-store') siteAiUsage(@Req() req: any, @Param('siteId') siteId: string, @Query() query: any) { return this.rssd.siteAi.usage(req.rssd, siteId, query); }
   @Post('/media') uploadMedia(@Req() req: any, @Body() body: any) { return this.rssd.media.upload(req.rssd, body); }
   @Post('/media/missing') missingMedia(@Req() req: any, @Body() body: any) { return this.rssd.media.missing(req.rssd, body); }
   @Get('/media/:id') media(@Req() req: any, @Param('id') id: string) { return this.rssd.media.status(req.rssd, id); }

@@ -1,0 +1,116 @@
+# Site services
+
+A site may ask the Center for more than its works. The guestbook was the first
+such service and keeps its own tables (`GUESTBOOK.md`). The services added here
+share one registration per site. The AI relay is the first; accounts and
+per-user storage follow. The design is `docs/app-sites.md` in the rssd repository.
+
+Three rules hold for every service:
+
+1. Visitors and clients only talk to the site's own domain. The site's reverse
+   proxy forwards a fixed set of `/api/` routes to the Center.
+2. Only that proxy holds the site's credential. It sets (overwrites, never passes
+   through a visitor's value) `X-RSSD-Site-Token` and `X-RSSD-Client-IP`. The
+   Center stores the credential's hash. No Center credential and no model key
+   enters a page, a client or a public file.
+3. A service is one module under `rssd/` with `rssd_` tables in `schema.sql`.
+
+## Registering a site
+
+All owner routes extend `/api/rssd/v1` and need owner access.
+
+| Route | Contract |
+| --- | --- |
+| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone` and its AI service. No credential or token is ever returned here |
+| POST /site-services/:siteId/access | `home` (the site's HTTPS origin), `timezone`. Creating a site returns `token`, its proxy credential, once. `rotate: true` replaces the credential and returns the new one; visitors' cookies stay valid |
+| POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
+| POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
+| GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, signed-in or not, own key or not |
+
+A site ID is lowercase letters, digits and hyphens. A site belongs to the
+organization that registered it.
+
+## The AI relay
+
+The site proxies exactly two routes to `CENTER/api/rssd/public/v1/sites/SITE/ai/`:
+
+| Site route | Center route | |
+| --- | --- | --- |
+| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `models`, `defaultModel`, `ownKey` |
+| POST /api/ai/chat | chat | An OpenAI-compatible chat completions body. The answer is the upstream's, streamed as it arrives |
+
+Proxy configuration for the chat route: preserve the browser's `Origin`,
+`Cookie` and `X-RSSD-CSRF` headers, verify upstream TLS, switch response
+buffering off, allow a long read timeout, and limit the request body to the
+site's `maxBodyBytes` (the Center refuses more than 4 MiB for any site).
+
+The visitor cookie is `__Host-rssd-visitor-SITE`, HttpOnly, Secure,
+SameSite=Strict, path `/`, signed with a per-site secret. A browser request to
+`chat` must carry that cookie, the site's own `Origin` and the session's `csrf`
+in `X-RSSD-CSRF`.
+
+### The upstream
+
+The Center relays to one upstream per organization and knows nothing about the
+providers behind it. In production that upstream is a self-hosted aggregator
+that holds the provider keys, maps model names, fails over between channels and
+enforces a money budget per token. Each site has its own upstream token, so the
+aggregator's budget for that token is the site's budget. When the upstream
+refuses for lack of budget the visitor gets `ai_site_budget`.
+
+### Settings
+
+| Setting | Default | |
+| --- | --- | --- |
+| `models`, `defaultModel` | required | A paid request asking for any other model gets the default |
+| `dailySignedIn` | 30 | Requests a day for a signed-in caller |
+| `dailyAnonymous` | 3 | Requests a day for a visitor; 0 closes anonymous use |
+| `dailyAnonymousPerAddress` | 30 | All visitors from one address, so clearing cookies does not reset the allowance |
+| `perMinute` | 10 | Requests a minute for one caller |
+| `maxOutputTokens` | 8192 | `max_tokens` and `max_completion_tokens` are lowered to this |
+| `maxBodyBytes` | 1048576 | |
+| `maxConcurrent` | 10 | Answers in progress for the site |
+| `ownKey` | false | Whether a visitor may bring a key |
+
+The day is the site's, by its timezone. A request that gets no answer (the
+upstream cannot be reached or refuses, or the Center is at its limit) does not
+use up an allowance. `RSSD_AI_MAX_STREAMS` (40) caps answers in progress for the
+whole Center; beyond a cap the caller gets `ai_busy` (503) at once.
+
+### A visitor's own key
+
+With `ownKey` on, a request may carry `api_key` and `base_url`. `base_url` must
+equal one of the organization's `ownKeyEndpoints`. The key is used for that one
+request and is never stored or logged. Such a request keeps its own model and
+limits, does not count against the daily allowances, and is still limited by
+the minute and recorded as usage.
+
+### What is stored
+
+`rssd_ai_usage` holds counts by site, day, caller (hashed), model: requests and,
+when the upstream reports them, input and output tokens. Questions and answers
+are not stored or logged.
+
+### Errors
+
+Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
+
+| Code | Status | |
+| --- | --- | --- |
+| `service_unavailable` | 403 | Service off, wrong site credential, or no trusted client address |
+| `ai_session_required` | 403 | Not from the site's pages; fetch `session` again |
+| `ai_sign_in_required` | 403 | Anonymous use is closed |
+| `ai_invalid_request`, `ai_request_rejected` | 400 | Malformed, or refused by the model |
+| `ai_request_too_large` | 413 | |
+| `ai_rate_limited`, `ai_daily_limit`, `ai_site_budget` | 429 | |
+| `ai_busy` | 503 | |
+| `ai_upstream_unreachable`, `ai_upstream_error`, `ai_upstream_rejected` | 502 | |
+| `ai_own_key_disabled`, `ai_own_key_endpoint` | 403 | |
+| `ai_invalid_own_key` | 400 | |
+| `ai_own_key_rejected` | 401 | The visitor's provider refused the key |
+
+### Signed-in callers
+
+The account service will tell the relay who a caller is. Until it exists every
+caller is anonymous. A client that presents its own user token is not a browser
+page and needs neither the cookie nor the CSRF value.
