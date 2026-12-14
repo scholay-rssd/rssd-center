@@ -355,3 +355,14 @@ CREATE TABLE IF NOT EXISTS rssd_account_codes (
  expires BIGINT NOT NULL,"usedAt" TIMESTAMPTZ(3),"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS rssd_account_codes_account ON rssd_account_codes ("accountId");
+-- A client's tokens are a session of kind 'client': "tokenHash" is its refresh token, replaced at each use
+-- ("previousHash" is the one before, to notice a replay), and "accessHash" its short-lived access token.
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "clientId" TEXT;
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "deviceName" TEXT;
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "accessHash" TEXT;
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "accessExpires" BIGINT;
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "previousHash" TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS rssd_account_sessions_access ON rssd_account_sessions ("accessHash");
+CREATE INDEX IF NOT EXISTS rssd_account_sessions_previous ON rssd_account_sessions ("previousHash");
+-- What a client sign-in code was issued for: site, client, redirect address and PKCE challenge.
+ALTER TABLE rssd_account_codes ADD COLUMN IF NOT EXISTS details JSONB;

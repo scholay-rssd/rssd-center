@@ -148,13 +148,14 @@ class SiteAi{
  }
  async session(siteId,headers,cookies){
   const c=await this.services.authorized(siteId,'ai',headers);let who=await this.caller(c,headers,cookies),cookie;
-  if(!who.visitor){
+  // A client with its user's token is not a browser: it gets no visitor cookie and needs no CSRF value.
+  if(!who.visitor&&!who.account?.client){
    await this.services.take(c,'identity:'+c.clientIp,30,MINUTE,{message:'请求过于频繁，请稍后重试',code:'ai_rate_limited'});
    const issued=this.services.issueVisitor(c);cookie=issued.cookie;
    who={...who,visitor:issued.visitor,subject:who.subject||'visitor:'+issued.visitor};
   }
   const used=await this.services.count(c,'ai:day:'+c.day+':'+who.subject);
-  return {cookie,body:{csrf:this.services.csrf(c,who.visitor),signedIn:Boolean(who.account),day:c.day,limit:who.limit,remaining:Math.max(0,who.limit-used),
+  return {cookie,body:{csrf:who.visitor?this.services.csrf(c,who.visitor):null,signedIn:Boolean(who.account),day:c.day,limit:who.limit,remaining:Math.max(0,who.limit-used),
    models:c.config.models,defaultModel:c.config.defaultModel,visionModel:c.config.visionModel??null,ownKey:c.config.ownKey}};
  }
 

@@ -38,15 +38,22 @@ test('the owner opens the account service for a site in a pool that then stays f
  fireEvent.change(screen.getByLabelText(/^用户池/),{target:{value:'readers'}});
  fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('fixture 的账号服务已开通');
- expect(calls.find(([path])=>path==='/site-services/fixture/account')[2]).toEqual({workspaceId:'research',enabled:true,settings:{pool:'readers',registration:true}});
+ expect(calls.find(([path])=>path==='/site-services/fixture/account')[2]).toEqual({workspaceId:'research',enabled:true,settings:{pool:'readers',registration:true,clients:[]}});
  const saved=screen.getByText('fixture').closest('tr')!;
  expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('readers')).toBeTruthy();expect(within(saved).getByText('开放')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
  // Opening it again offers no way to move the site to another pool.
  fireEvent.click(within(saved).getByRole('button',{name:'账号设置'}));
  expect(screen.queryByLabelText(/^用户池/)).toBeNull();
- fireEvent.click(screen.getByLabelText('允许访客自行注册'));fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ fireEvent.click(screen.getByLabelText('允许访客自行注册'));
+ // Clients are listed one per line; blank lines and stray spaces do not matter.
+ fireEvent.change(screen.getByLabelText(/^客户端应用/),{target:{value:' ime | 输入法 | xsime://sign-in  http://127.0.0.1:53682/callback \n\nphone|命理|xsiching://sign-in'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('关闭');
- expect(calls.filter(([path])=>path==='/site-services/fixture/account').at(-1)[2]).toEqual({workspaceId:'research',enabled:true,settings:{pool:'readers',registration:false}});
+ const clients=[{id:'ime',name:'输入法',redirectUris:['xsime://sign-in','http://127.0.0.1:53682/callback']},{id:'phone',name:'命理',redirectUris:['xsiching://sign-in']}];
+ expect(calls.filter(([path])=>path==='/site-services/fixture/account').at(-1)[2]).toEqual({workspaceId:'research',enabled:true,settings:{pool:'readers',registration:false,clients}});
+ // The saved list is shown again in the same form.
+ fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'账号设置'}));
+ expect((screen.getByLabelText(/^客户端应用/) as HTMLTextAreaElement).value).toBe('ime | 输入法 | xsime://sign-in http://127.0.0.1:53682/callback\nphone | 命理 | xsiching://sign-in');
 });
 
 test('the owner looks an account up by its address, ends its sessions, hands over a reset code and disables it',async()=>{
