@@ -7,12 +7,12 @@ const ask=(extra={})=>({messages:[{role:'user',content:'问'}],...extra});
 const refused=(fn,code,status)=>assert.throws(fn,error=>error.code===code&&(!status||error.status===status),code);
 
 test('settings fill in the defaults and refuse what a site may not set',()=>{
- assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',...DEFAULTS,maxOutputTokens:1000});
+ assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',visionModel:null,...DEFAULTS,maxOutputTokens:1000});
  assert.equal(settings({dailyAnonymous:0},config).dailyAnonymous,0);
  assert.deepEqual(settings({},config),config);
  for(const input of [{models:[]},{models:['a','a'],defaultModel:'a'},{models:['a'],defaultModel:'b'},{models:['a'],defaultModel:'a',perMinute:0},
   {models:['a'],defaultModel:'a',dailyAnonymous:-1},{models:['a'],defaultModel:'a',maxBodyBytes:5*1024*1024},{models:['a'],defaultModel:'a',ownKey:'yes'},
-  {models:['a'],defaultModel:'a',sealedToken:'x'},{models:['a'],defaultModel:'a',upstreamToken:'x'}])assert.throws(()=>settings(input),JSON.stringify(input));
+  {models:['a'],defaultModel:'a',visionModel:'b'},{models:['a'],defaultModel:'a',sealedToken:'x'},{models:['a'],defaultModel:'a',upstreamToken:'x'}])assert.throws(()=>settings(input),JSON.stringify(input));
 });
 
 test('a paid request uses the site\'s models and output limit',()=>{
@@ -59,4 +59,26 @@ test('usage is read from a streamed or whole answer, however it is cut into chun
  assert.deepEqual(whole.end(),{input:3,output:4});
  const none=new UsageReader(true);none.push(encode('data: {"choices":[{"delta":{"content":"\\"usage\\" 这个词"}}]}\n\ndata: [DONE]\n\n'));assert.equal(none.end(),null);
  const broken=new UsageReader(false);broken.push(encode('not json'));assert.equal(broken.end(),null);
+});
+
+test('a picture model is used for requests that carry a picture, and only for those',()=>{
+ const sees=settings({models:['fast','deep','eyes'],defaultModel:'fast',visionModel:'eyes'}),text=[{role:'user',content:'hello'}];
+ const picture=[{role:'system',content:'be brief'},{role:'user',content:[{type:'text',text:'what is this?'},{type:'image_url',image_url:{url:'data:image/png;base64,AAAA'}}]}];
+ const model=(body,c=sees)=>prepare(body,c,[]).payload.model;
+ assert.equal(model({messages:picture}),'eyes');
+ assert.equal(model({messages:picture,model:'deep'}),'eyes','a picture goes to the picture model whatever was asked');
+ assert.equal(model({messages:[{role:'user',content:[{type:'input_image',image_url:'https://pictures.example/a.png'}]}]}),'eyes');
+ assert.equal(model({messages:text}),'fast');
+ assert.equal(model({messages:text,model:'deep'}),'deep');
+ assert.equal(model({messages:text,model:'eyes'}),'fast','text alone never reaches the picture model');
+ assert.equal(model({messages:[{role:'user',content:[{type:'text',text:'parts without a picture'}]}]}),'fast');
+ // A site whose default is its picture model uses it for everything.
+ assert.equal(model({messages:text},settings({models:['eyes','deep'],defaultModel:'eyes',visionModel:'eyes'})),'eyes');
+ // With no picture model the request decides, as before; settings saved before this existed read as none.
+ assert.equal(model({messages:picture,model:'deep'},config),'deep');assert.equal(model({messages:picture},config),'fast');
+ const {visionModel,...older}=config;assert.equal(settings({},older).visionModel,null);assert.equal(model({messages:picture},older),'fast');
+ assert.equal(settings({visionModel:null},sees).visionModel,null);
+ // An own key is the visitor's choice of model.
+ const open=settings({models:['fast','eyes'],defaultModel:'fast',visionModel:'eyes',ownKey:true});
+ assert.equal(prepare({messages:picture,model:'theirs',api_key:'sk-own',base_url:'https://own.example/v1'},open,['https://own.example/v1']).payload.model,'theirs');
 });

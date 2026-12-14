@@ -36,7 +36,7 @@ The site proxies exactly two routes to `CENTER/api/rssd/public/v1/sites/SITE/ai/
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `models`, `defaultModel`, `ownKey` |
+| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `models`, `defaultModel`, `visionModel`, `ownKey` |
 | POST /api/ai/chat | chat | An OpenAI-compatible chat completions body. The answer is the upstream's, streamed as it arrives |
 
 Proxy configuration for the chat route: preserve the browser's `Origin`,
@@ -63,6 +63,7 @@ refuses for lack of budget the visitor gets `ai_site_budget`.
 | Setting | Default | |
 | --- | --- | --- |
 | `models`, `defaultModel` | required | A paid request asking for any other model gets the default |
+| `visionModel` | none | One of `models`, or null. When set, a paid request with a picture (a message part of type `image_url`, `input_image` or `image`) always uses it, and a request without a picture never does: asking for it by name gets the default. When null, the request's own choice stands |
 | `dailySignedIn` | 30 | Requests a day for a signed-in caller |
 | `dailyAnonymous` | 3 | Requests a day for a visitor; 0 closes anonymous use |
 | `dailyAnonymousPerAddress` | 30 | All visitors from one address, so clearing cookies does not reset the allowance |

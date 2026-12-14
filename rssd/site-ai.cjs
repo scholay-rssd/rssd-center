@@ -21,15 +21,26 @@ function endpoint(value,{https=false}={}){
 function modelName(value){if(typeof value!=='string'||!value.trim()||value.length>200||/[\x00-\x1f\x7f]/.test(value))fail('Invalid model name',400,'invalid_request');return value;}
 function settings(input,previous={}){
  p.object(input,'AI settings');
- const known=['models','defaultModel',...Object.keys(DEFAULTS)];
+ const known=['models','defaultModel','visionModel',...Object.keys(DEFAULTS)];
  if(Object.keys(input).some(key=>!known.includes(key)))fail('Unknown AI setting',400,'invalid_request');
- const value={...DEFAULTS,...previous,...input};
+ const value={...DEFAULTS,visionModel:null,...previous,...input};
  if(!Array.isArray(value.models)||!value.models.length||value.models.length>50||new Set(value.models).size!==value.models.length)fail('List the models this site may use',400,'invalid_request');
  value.models.forEach(modelName);
  if(!value.models.includes(value.defaultModel))fail('The default model must be one of the site\'s models',400,'invalid_request');
+ if(value.visionModel!==null&&!value.models.includes(value.visionModel))fail('The picture model must be one of the site\'s models',400,'invalid_request');
  for(const key of Object.keys(LIMITS))p.integer(value[key],key,key.startsWith('daily')?0:1,LIMITS[key]);
  if(typeof value.ownKey!=='boolean')fail('ownKey must be true or false',400,'invalid_request');
  return Object.fromEntries(known.map(key=>[key,value[key]]));
+}
+
+// A request carries a picture when any message has an image part.
+const pictured=messages=>messages.some(message=>Array.isArray(message?.content)&&message.content.some(part=>['image_url','input_image','image'].includes(part?.type)));
+// A paid request uses one of the site's models. With a picture model set, a
+// request with a picture always gets it and a request without one never does.
+function choose(body,config){
+ const asked=config.models.includes(body.model)?body.model:config.defaultModel,picture=config.visionModel;
+ if(!picture)return asked;
+ return pictured(body.messages)?picture:asked===picture?config.defaultModel:asked;
 }
 
 // Validate a chat request and decide what is sent upstream.
@@ -48,7 +59,7 @@ function prepare(body,config,ownKeyEndpoints){
   if(typeof payload.model!=='string'||!payload.model.trim()||payload.model.length>200)fail('请指定模型',400,'ai_invalid_request');
   own={key,baseUrl};
  }else{
-  payload.model=config.models.includes(payload.model)?payload.model:config.defaultModel;
+  payload.model=choose(payload,config);
   for(const name of ['max_tokens','max_completion_tokens'])if(payload[name]!==undefined){
    if(!Number.isSafeInteger(payload[name])||payload[name]<1)fail('请求格式不正确',400,'ai_invalid_request');
    payload[name]=Math.min(payload[name],config.maxOutputTokens);
@@ -144,7 +155,7 @@ class SiteAi{
   }
   const used=await this.services.count(c,'ai:day:'+c.day+':'+who.subject);
   return {cookie,body:{csrf:this.services.csrf(c,who.visitor),signedIn:Boolean(who.account),day:c.day,limit:who.limit,remaining:Math.max(0,who.limit-used),
-   models:c.config.models,defaultModel:c.config.defaultModel,ownKey:c.config.ownKey}};
+   models:c.config.models,defaultModel:c.config.defaultModel,visionModel:c.config.visionModel??null,ownKey:c.config.ownKey}};
  }
 
  // Relays one chat request. Returns {status, contentType, stream}: the caller writes the stream out and
