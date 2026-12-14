@@ -1,6 +1,6 @@
 'use client';
-// The settings tab of the work centre: devices, health, guestbook review and
-// the signed-in account. Workspaces, personas and labels are boards of their own.
+// The settings tab of the work centre: devices, health, guestbook review, site
+// services and the signed-in account. Workspaces, personas and labels are boards of their own.
 import { useCallback, useEffect, useState } from 'react';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
@@ -8,13 +8,14 @@ import { Drawer } from './view/center/preview/parts';
 import type { RssdApi } from './api';
 import { CenterHealth } from './health';
 import { GuestbookModeration } from './guestbook';
+import { SiteServices } from './site-services';
 import { StoreOnlyTransferPanel } from './store-only-transfer-panel';
 import { OpsPermissions, opsSummary } from './ops-permissions';
 import { DeviceScope, ScopePicker, emptyScope, scopeBody, scopeOf, scopeReady, scopeSummary } from './device-scope';
 import './center-admin.css';
 
 type Row = Record<string, any>;
-export const settingsSections = [['devices', '执行设备'], ['health', '运行状况'], ['guestbooks', '留言审核'], ['account', '账号']] as const;
+export const settingsSections = [['devices', '执行设备'], ['health', '运行状况'], ['guestbooks', '留言审核'], ['services', '站点服务'], ['account', '账号']] as const;
 export type SettingsSection = typeof settingsSections[number][0];
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const stateNames: Record<string, string> = { idle: '空闲', running: '工作中', paused: '已暂停', revoked: '已撤销' };
@@ -158,6 +159,7 @@ export function SettingsPanel({ api, registry, initialSection = 'devices', works
     {section === 'devices' && <Devices api={api} registry={registry} />}
     {section === 'health' && <CenterHealth api={api} />}
     {section === 'guestbooks' && <GuestbookModeration api={api} workspaceId={workspaceId || ''} />}
+    {section === 'services' && <SiteServices api={api} registry={registry} />}
     {section === 'account' && <Account />}
   </section>;
 }

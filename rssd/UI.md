@@ -34,7 +34,7 @@ drawn by the view in `apps/frontend/src/components/rssd/view/`:
 | 全网热榜 | Board: the trending boards of other sites, one card per board, read from a NewsNow service beside the Center | `hot.tsx` (backend `rssd/hot.cjs`, see `HOT.md`) |
 | 站点数据 | Board: daily GA4 and Clarity aggregates per site, top pages linked to published works, traffic channels, archive freshness | `site-metrics.tsx` (backend `rssd/site-metrics.cjs`) |
 | 发布渠道 | Destinations and their state; add or edit one, connect social accounts | view, `channels-admin.tsx` |
-| 设置 | Devices, health, guestbook review, account | `settings.tsx`, `health.tsx`, `guestbook.tsx` |
+| 设置 | Devices, health, guestbook review, site services (registered sites, the AI upstream, each site's AI settings and usage), account | `settings.tsx`, `health.tsx`, `guestbook.tsx`, `site-services.tsx` (see `SITE-SERVICES.md`) |
 
 The first four are the 生产 group, the six boards the 看板 group, and the last
 two the 配置 group. A board is handed to the view through `live.boards`; the

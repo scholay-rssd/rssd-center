@@ -1,0 +1,165 @@
+'use client';
+// The "site services" section of settings: the sites that reach the Center
+// through their own domain, the AI upstream they share, and each site's AI
+// settings and usage. See rssd/SITE-SERVICES.md.
+import { useCallback, useEffect, useState } from 'react';
+import { Drawer } from './view/center/preview/parts';
+import type { RssdApi } from './api';
+
+type Row = Record<string, any>;
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const lines = (text: string) => text.split(/[\n,]/).map(line => line.trim()).filter(Boolean);
+const limits: [string, string, number][] = [
+  ['dailySignedIn', '登录用户每天', 0], ['dailyAnonymous', '匿名访客每天', 0], ['dailyAnonymousPerAddress', '同一地址的匿名访客每天合计', 0],
+  ['perMinute', '每人每分钟', 1], ['maxOutputTokens', '单次回答最多 token', 1], ['maxConcurrent', '本站同时进行的回答', 1],
+];
+const defaults: Row = { dailySignedIn: 30, dailyAnonymous: 3, dailyAnonymousPerAddress: 30, perMinute: 10, maxOutputTokens: 8192, maxConcurrent: 10, ownKey: false };
+
+/** A credential the Center shows once: the owner copies it to where it is used. */
+function Credential({ token, onDone }: { token: string; onDone: () => void }) {
+  const [copied, setCopied] = useState('');
+  return <>
+    <p className="cp-notice"><strong>站点令牌只显示这一次。</strong></p>
+    <p className="cp-muted">把它写进站点服务器的反向代理配置，由代理在转发 <code>/api/</code> 时附上。不要放进网页或应用。</p>
+    <input aria-label="站点令牌" readOnly type="password" value={token} />
+    {copied && <p role="status" className="cp-muted">{copied}</p>}
+    <div className="ca-actions"><button onClick={() => void navigator.clipboard.writeText(token).then(() => setCopied('站点令牌已复制')).catch(() => setCopied('复制失败，请选择后复制'))}>复制令牌</button><button className="cp-primary" onClick={onDone}>完成</button></div>
+  </>;
+}
+
+function AccessDrawer({ api, site, onClose, onSaved }: { api: RssdApi; site?: Row; onClose: () => void; onSaved: () => Promise<unknown> }) {
+  const [token, setToken] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [rotate, setRotate] = useState(false);
+  const submit = (values: FormData) => {
+    setBusy(true); setError('');
+    api('/site-services/' + encodeURIComponent(String(site?.siteId || values.get('siteId'))) + '/access', 'POST', { home: values.get('home'), timezone: values.get('timezone'), ...(rotate ? { rotate: true } : {}) })
+      .then(async saved => { await onSaved(); if (saved.token) setToken(saved.token); else onClose(); })
+      .catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  return <Drawer title={site ? '站点登记' : '登记站点'} onClose={onClose}>
+    <div className="cp-detail-body">
+      <h2>{site ? site.siteId : '登记一个站点'}</h2>
+      {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+      {token ? <Credential token={token} onDone={onClose} /> : <form className="cp-detail-form ca-form" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
+        {!site && <label>站点标识<input name="siteId" required pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="例如：xsiching" /><small>和站点配置里的 id 一致。</small></label>}
+        <label>站点主页<input name="home" type="url" required defaultValue={site?.home} placeholder="https://example.com" /><small>只接受从这个地址的页面发来的请求。</small></label>
+        <label>时区<input name="timezone" required defaultValue={site?.timezone || 'Asia/Shanghai'} /><small>每日次数按这个时区的零点重置。</small></label>
+        {site && <label className="ca-check"><input type="checkbox" checked={rotate} onChange={event => setRotate(event.target.checked)} />同时更换站点令牌（旧令牌立即失效）</label>}
+        <footer><button className="cp-primary" disabled={busy}>{site ? '保存' : '登记并生成令牌'}</button></footer>
+      </form>}
+    </div>
+  </Drawer>;
+}
+
+function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; upstream: Row | null; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
+  const ai: Row | null = site.ai, saved: Row = { ...defaults, ...(ai?.settings || {}) };
+  const [models, setModels] = useState<string>((saved.models || []).join('\n')), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const list = [...new Set(lines(models))];
+  const submit = (values: FormData) => {
+    const token = String(values.get('upstreamToken') || '');
+    const settings = { models: list, defaultModel: values.get('defaultModel'), ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ownKey: values.get('ownKey') === 'on' };
+    setBusy(true); setError('');
+    api('/site-services/' + encodeURIComponent(site.siteId) + '/ai', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings, ...(token ? { upstreamToken: token } : {}) })
+      .then(async result => { await onSaved(`${site.siteId} 的 AI 服务已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
+      .catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  return <Drawer title="AI 服务" onClose={onClose}>
+    <div className="cp-detail-body">
+      <h2>{site.siteId} 的 AI 服务</h2>
+      {!upstream && <p className="cp-notice">还没有设置 AI 上游，可以先保存设置，设好上游后再开通。</p>}
+      {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+      <form className="cp-detail-form ca-form" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
+        <label className="ca-check"><input type="checkbox" name="enabled" defaultChecked={Boolean(ai?.enabled)} />开通</label>
+        <label>所属工作空间<select name="workspaceId" required defaultValue={ai?.workspaceId || ''}><option value="" disabled>请选择</option>{registry.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+        <label>本站的上游令牌<input name="upstreamToken" type="password" autoComplete="off" required={!ai?.hasUpstreamToken} placeholder={ai?.hasUpstreamToken ? '已保存，留空则不改' : '上游为本站签发的密钥'} /><small>加密保存，保存后不再显示。本站的花费上限由上游按这把令牌控制。</small></label>
+        <label>可用的模型<textarea name="models" required rows={3} value={models} onChange={event => setModels(event.target.value)} placeholder="每行一个上游的模型名" /></label>
+        <label>默认模型<select name="defaultModel" required defaultValue={saved.defaultModel || ''} key={list.join('|')}>{list.map(model => <option key={model} value={model}>{model}</option>)}</select><small>请求没有指定模型，或指定了清单以外的模型时用它。</small></label>
+        <fieldset><legend>次数和上限</legend>
+          {limits.map(([key, label, min]) => <label key={key}>{label}<input name={key} type="number" required min={min} step={1} defaultValue={saved[key]} /></label>)}
+          <small>匿名访客每天填 0 表示必须登录后才能使用。</small>
+        </fieldset>
+        <label className="ca-check"><input type="checkbox" name="ownKey" defaultChecked={Boolean(saved.ownKey)} />允许访客使用自己的密钥（只发往上游设置里列出的地址，不占本站次数）</label>
+        <footer><button className="cp-primary" disabled={busy || !list.length}>保存</button></footer>
+      </form>
+    </div>
+  </Drawer>;
+}
+
+function UsageDrawer({ api, site, onClose }: { api: RssdApi; site: Row; onClose: () => void }) {
+  const [rows, setRows] = useState<Row[] | null>(null), [error, setError] = useState('');
+  useEffect(() => { let live = true; api('/site-services/' + encodeURIComponent(site.siteId) + '/ai/usage?days=30').then(result => { if (live) setRows(result.usage); }).catch(e => { if (live) setError(message(e)); }); return () => { live = false; }; }, [api, site.siteId]);
+  const total = (rows || []).reduce((sum, row) => ({ requests: sum.requests + row.requests, inputTokens: sum.inputTokens + row.inputTokens, outputTokens: sum.outputTokens + row.outputTokens }), { requests: 0, inputTokens: 0, outputTokens: 0 });
+  return <Drawer title="AI 用量" onClose={onClose}>
+    <div className="cp-detail-body">
+      <h2>{site.siteId} 近 30 天的 AI 用量</h2>
+      <p className="cp-muted">只记次数和 token 数，不保存问题和回答。花费以上游的账单为准。</p>
+      {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+      {rows && rows.length > 0 && <p>共 {total.requests.toLocaleString('zh-CN')} 次请求，输入 {total.inputTokens.toLocaleString('zh-CN')}、输出 {total.outputTokens.toLocaleString('zh-CN')} token。</p>}
+      <div className="cp-table-wrap">
+        {rows && rows.length > 0 && <table className="cp-demands-table">
+          <thead><tr><th>日期</th><th>模型</th><th>来源</th><th>请求</th><th>人数</th><th>输入</th><th>输出</th></tr></thead>
+          <tbody>{rows.map(row => <tr key={[row.day, row.model, row.signedIn, row.ownKey].join('|')}>
+            <td><time>{row.day}</time></td><td>{row.model}</td><td>{row.ownKey ? '自带密钥' : row.signedIn ? '登录用户' : '匿名访客'}</td>
+            <td>{row.requests.toLocaleString('zh-CN')}</td><td>{row.callers.toLocaleString('zh-CN')}</td><td>{row.inputTokens.toLocaleString('zh-CN')}</td><td>{row.outputTokens.toLocaleString('zh-CN')}</td>
+          </tr>)}</tbody>
+        </table>}
+        {rows && !rows.length && <div className="cp-empty"><h3>这 30 天还没有请求</h3></div>}
+        {!rows && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
+      </div>
+    </div>
+  </Drawer>;
+}
+
+function Upstream({ api, upstream, onSaved }: { api: RssdApi; upstream: Row | null; onSaved: (notice: string) => Promise<unknown> }) {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const submit = (values: FormData) => {
+    setBusy(true); setError('');
+    api('/site-services/upstream', 'POST', { baseUrl: values.get('baseUrl'), ownKeyEndpoints: lines(String(values.get('ownKeyEndpoints') || '')) })
+      .then(() => onSaved('AI 上游已保存')).catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  return <form className="ca-form ca-wide" style={{ marginTop: 28 }} aria-label="AI 上游" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
+    <h3>AI 上游</h3>
+    <p>所有站点的 AI 请求都转给这一个兼容 OpenAI 接口的地址，通常是自己部署的聚合服务。各家模型的密钥放在那里，不放在 Center。</p>
+    {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+    <label>上游地址<input name="baseUrl" type="url" required defaultValue={upstream?.baseUrl} key={upstream?.baseUrl} placeholder="https://…/v1" /></label>
+    <label>访客自带密钥时可以发往的地址<textarea name="ownKeyEndpoints" rows={2} defaultValue={(upstream?.ownKeyEndpoints || []).join('\n')} key={(upstream?.ownKeyEndpoints || []).join('|')} placeholder="每行一个 https 地址；没有就留空" /></label>
+    <div className="ca-actions"><button className="cp-primary" disabled={busy}>保存上游</button></div>
+  </form>;
+}
+
+export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] }) {
+  const [data, setData] = useState<{ upstream: Row | null; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [open, setOpen] = useState<{ kind: 'access' | 'ai' | 'usage'; siteId?: string } | null>(null);
+  const load = useCallback(() => api('/site-services').then(setData), [api]);
+  useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
+  const site = data?.sites.find(item => item.siteId === open?.siteId);
+  const saved = async (text: string) => { setNotice(text); await load(); };
+  const spaceName = (id: string) => registry.find(w => w.id === id)?.name || id;
+  return <section aria-label="站点服务">
+    <div className="cp-section-heading"><div><h2>站点服务</h2><p>站点上的应用通过站点自己的域名使用 Center 的能力。先登记站点、把站点令牌配进它的反向代理，再为它开通服务。现在有 AI 一项。</p></div>
+      <button className="cp-primary" onClick={() => { setNotice(''); setOpen({ kind: 'access' }); }}>登记站点</button></div>
+    {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+    {notice && <p role="status" className="cp-notice">{notice}</p>}
+    <div className="cp-table-wrap">
+      <table className="cp-demands-table">
+        <thead><tr><th>站点</th><th>AI</th><th>模型</th><th>每日次数</th><th>操作</th></tr></thead>
+        <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
+          <td><strong>{row.siteId}</strong><small>{row.home} · {row.timezone}</small></td>
+          <td><span className="cp-state">{!row.ai ? '未设置' : row.ai.enabled ? '已开通' : '未开通'}</span>{row.ai && <small>{spaceName(row.ai.workspaceId)}</small>}</td>
+          <td>{row.ai ? <>{row.ai.settings.defaultModel}{row.ai.settings.models.length > 1 && <small>共 {row.ai.settings.models.length} 个</small>}</> : '—'}</td>
+          <td>{row.ai ? `登录 ${row.ai.settings.dailySignedIn} · 匿名 ${row.ai.settings.dailyAnonymous}` : '—'}</td>
+          <td><span className="ca-row-actions">
+            <button className="cp-text-button" onClick={() => { setNotice(''); setOpen({ kind: 'ai', siteId: row.siteId }); }}>AI 设置</button>
+            {row.ai && <button className="cp-text-button" onClick={() => setOpen({ kind: 'usage', siteId: row.siteId })}>用量</button>}
+            <button className="cp-text-button" onClick={() => { setNotice(''); setOpen({ kind: 'access', siteId: row.siteId }); }}>登记信息</button>
+          </span></td>
+        </tr>)}</tbody>
+      </table>
+      {data && !data.sites.length && <div className="cp-empty"><h3>还没有登记站点</h3><p>登记后会得到一把站点令牌，配进站点服务器的反向代理。</p></div>}
+      {!data && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
+    </div>
+    {data && <Upstream api={api} upstream={data.upstream} onSaved={saved} />}
+    {open?.kind === 'access' && (!open.siteId || site) && <AccessDrawer api={api} site={site} onClose={() => setOpen(null)} onSaved={load} />}
+    {open?.kind === 'ai' && site && data && <AiDrawer api={api} site={site} registry={registry} upstream={data.upstream} onClose={() => setOpen(null)} onSaved={saved} />}
+    {open?.kind === 'usage' && site && <UsageDrawer api={api} site={site} onClose={() => setOpen(null)} />}
+  </section>;
+}
