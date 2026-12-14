@@ -8,6 +8,8 @@ const settings={models:['fast','deep'],defaultModel:'fast',dailySignedIn:30,dail
 function center(start:{upstream:any;sites:any[]}){
  const state=JSON.parse(JSON.stringify(start)),calls:any[]=[];
  const api=async(path:string,method='GET',body?:any)=>{
+  // The accounts part of the section reads its own list; its screen has its own test.
+  if(path==='/site-accounts')return {pools:[],recent:[],sites:state.sites.map((s:any)=>({siteId:s.siteId,account:null}))};
   calls.push([path,method,body]);
   if(path==='/site-services')return JSON.parse(JSON.stringify(state));
   if(path==='/site-services/upstream'){state.upstream=body;return body;}
@@ -31,7 +33,7 @@ test('registering a site shows its credential once, and the AI service is set up
  expect(calls.at(-2)).toEqual(['/site-services/fixture/access','POST',{home:'https://fixture.example',timezone:'Asia/Shanghai'}]);
  fireEvent.click(screen.getByRole('button',{name:'完成'}));
  expect(screen.queryByLabelText('站点令牌')).toBeNull();
- const row=screen.getByText('fixture').closest('tr')!;expect(within(row).getByText('未设置')).toBeTruthy();
+ const row=screen.getAllByText('fixture')[0].closest('tr')!;expect(within(row).getByText('未设置')).toBeTruthy();
 
  // The upstream is set once for every site.
  const upstream=screen.getByRole('form',{name:'AI 上游'});
@@ -40,7 +42,7 @@ test('registering a site shows its credential once, and the AI service is set up
  await screen.findByText('AI 上游已保存');
  expect(calls.find(([path])=>path==='/site-services/upstream')[2]).toEqual({baseUrl:'https://models.example/v1',ownKeyEndpoints:[]});
 
- fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'AI 设置'}));
+ fireEvent.click(within(screen.getAllByText('fixture')[0].closest('tr')!).getByRole('button',{name:'AI 设置'}));
  const key=screen.getByLabelText(/^本站的上游令牌/) as HTMLInputElement;expect(key.required).toBe(true);
  fireEvent.click(screen.getByLabelText('开通'));
  fireEvent.change(screen.getByLabelText('所属工作空间'),{target:{value:'research'}});
@@ -51,14 +53,14 @@ test('registering a site shows its credential once, and the AI service is set up
  await screen.findByText('fixture 的 AI 服务已开通');
  expect(calls.find(([path])=>path==='/site-services/fixture/ai')[2]).toEqual({workspaceId:'research',enabled:true,upstreamToken:'sk-fixture-key',
   settings:{models:['fast','deep'],defaultModel:'fast',visionModel:null,dailySignedIn:30,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,ownKey:false}});
- const saved=screen.getByText('fixture').closest('tr')!;
+ const saved=screen.getAllByText('fixture')[0].closest('tr')!;
  expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('登录 30 · 匿名 5')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
 });
 
 test('a saved key is never shown or resent, a credential is replaced only when asked, and usage is totalled',async()=>{
  const {api,calls}=center({upstream:{baseUrl:'https://models.example/v1',ownKeyEndpoints:['https://own.example/v1']},sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:{workspaceId:'research',enabled:true,settings,hasUpstreamToken:true}}]});
  render(<SiteServices api={api} registry={registry}/>);
- const row=(await screen.findByText('fixture')).closest('tr')!;
+ const row=(await screen.findAllByText('fixture'))[0].closest('tr')!;
  expect((within(screen.getByRole('form',{name:'AI 上游'})).getByLabelText(/^访客自带密钥/) as HTMLTextAreaElement).value).toBe('https://own.example/v1');
  fireEvent.click(within(row).getByRole('button',{name:'AI 设置'}));
  const key=screen.getByLabelText(/^本站的上游令牌/) as HTMLInputElement;expect(key.value).toBe('');expect(key.required).toBe(false);
@@ -68,18 +70,18 @@ test('a saved key is never shown or resent, a credential is replaced only when a
  const sent=calls.find(([path,method])=>path==='/site-services/fixture/ai'&&method==='POST')[2];
  expect('upstreamToken' in sent).toBe(false);expect(sent.enabled).toBe(false);expect(sent.settings.visionModel).toBe('deep');
 
- fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'登记信息'}));
+ fireEvent.click(within(screen.getAllByText('fixture')[0].closest('tr')!).getByRole('button',{name:'登记信息'}));
  expect(screen.queryByLabelText(/^站点标识/)).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await waitFor(()=>expect(calls.some(([path,,body])=>path==='/site-services/fixture/access'&&!('rotate' in body))).toBe(true));
  await waitFor(()=>expect(screen.queryByLabelText(/^站点主页/)).toBeNull());expect(screen.queryByLabelText('站点令牌')).toBeNull();
- fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'登记信息'}));
+ fireEvent.click(within(screen.getAllByText('fixture')[0].closest('tr')!).getByRole('button',{name:'登记信息'}));
  fireEvent.click(screen.getByLabelText(/^同时更换站点令牌/));fireEvent.click(screen.getByRole('button',{name:'保存'}));
  expect(((await screen.findByLabelText('站点令牌')) as HTMLInputElement).value).toBe('rssd_site_fixture-1');
  expect(calls.at(-2)[2]).toEqual({home:'https://fixture.example',timezone:'UTC',rotate:true});
  fireEvent.click(screen.getByRole('button',{name:'完成'}));
 
- fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'用量'}));
+ fireEvent.click(within(screen.getAllByText('fixture')[0].closest('tr')!).getByRole('button',{name:'用量'}));
  await screen.findByText('共 14 次请求，输入 4,000、输出 10,600 token。');
  expect(screen.getByText('匿名访客')).toBeTruthy();expect(screen.getByText('登录用户')).toBeTruthy();
 });
@@ -87,7 +89,7 @@ test('a saved key is never shown or resent, a credential is replaced only when a
 test('a refusal from the Center is shown where the owner is working',async()=>{
  const {api}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:null}]});
  render(<SiteServices api={api} registry={registry}/>);
- fireEvent.click(within((await screen.findByText('fixture')).closest('tr')!).getByRole('button',{name:'AI 设置'}));
+ fireEvent.click(within((await screen.findAllByText('fixture'))[0].closest('tr')!).getByRole('button',{name:'AI 设置'}));
  expect(screen.getByText(/还没有设置 AI 上游/)).toBeTruthy();
  fireEvent.click(screen.getByLabelText('开通'));fireEvent.change(screen.getByLabelText('所属工作空间'),{target:{value:'research'}});
  fireEvent.change(screen.getByLabelText(/^本站的上游令牌/),{target:{value:'sk-fixture-key'}});fireEvent.change(screen.getByLabelText('可用的模型'),{target:{value:'fast'}});

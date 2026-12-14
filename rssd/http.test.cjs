@@ -11,6 +11,7 @@ require.cache[path]={id:path,filename:path,loaded:true,exports:{RssdService}};
 const {RssdController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.controller.js');
 const {RssdGuestbookController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.guestbook.controller.js');
 const {RssdSiteAiController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.site-ai.controller.js');
+const {RssdSiteAccountController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.site-account.controller.js');
 const {RssdCommunityController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.community.controller.js');
 const {RssdAuthController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.auth.controller.js');
 
@@ -223,4 +224,34 @@ test('operations message routes: next is 204 when empty, routes reach the right 
  assert.equal(hook.headers.get('cache-control'),'no-store');assert.equal((await hook.json()).hasKey,true);
  assert.deepEqual(seen.map(s=>s[0]),['next','next','send','list','get','cancel','result','setWebhook']);
  assert.deepEqual({...seen.find(s=>s[0]==='list')[1]},{state:'queued'});
+});
+
+test('site account routes set the session cookie under the site\'s own domain and clear it on sign-out',async t=>{
+ const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');
+ const service={siteAccounts:{
+  session:async(site,headers)=>{assert.equal(site,'fixture');assert.equal(headers['x-rssd-site-token'],'fixture-token');return {cookie:{name:'__Host-rssd-visitor-fixture',value:'fixture-cookie'},body:{csrf:'fixture-csrf',signedIn:false,account:null,registration:true}};},
+  signIn:async(site,headers,cookies,body)=>{
+   assert.equal(cookies['__Host-rssd-visitor-fixture'],'fixture-cookie');assert.equal(headers['x-rssd-csrf'],'fixture-csrf');
+   if(body.password!=='right')throw new ProtocolError('邮箱或密码不正确',401,'account_sign_in_failed');
+   return {sessionCookie:{name:'__Host-rssd-account-fixture',value:'rssd_acct_fixture',maxAge:60*86400000},body:{signedIn:true,account:{email:body.email}}};
+  },
+  signOut:async(site,headers,cookies)=>{assert.equal(cookies['__Host-rssd-account-fixture'],'rssd_acct_fixture');return {clearCookie:'__Host-rssd-account-fixture',body:{signedIn:false,account:null}};},
+ }};
+ const module=await Test.createTestingModule({controllers:[RssdSiteAccountController],providers:[{provide:RssdService,useValue:service}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());
+ await app.listen(0,'127.0.0.1');t.after(()=>app.close());const base=await app.getUrl()+'/rssd/public/v1/sites/fixture/account';
+ const session=await fetch(base+'/session',{headers:{'x-rssd-site-token':'fixture-token'}});assert.equal(session.status,200);assert.equal(session.headers.get('cache-control'),'no-store');
+ for(const attr of ['__Host-rssd-visitor-fixture=','HttpOnly','Secure','SameSite=Strict','Path=/'])assert(session.headers.get('set-cookie').includes(attr));
+ assert.equal((await session.json()).registration,true);
+ const headers={'content-type':'application/json',cookie:'__Host-rssd-visitor-fixture=fixture-cookie','x-rssd-csrf':'fixture-csrf'};
+ const signedIn=await fetch(base+'/sign-in',{method:'POST',headers,body:JSON.stringify({email:'reader@mail.example',password:'right'})});
+ assert.equal(signedIn.status,201);assert.equal(signedIn.headers.get('cache-control'),'no-store');
+ const cookie=signedIn.headers.get('set-cookie');
+ for(const attr of ['__Host-rssd-account-fixture=rssd_acct_fixture','HttpOnly','Secure','SameSite=Lax','Path=/','Max-Age=5184000'])assert(cookie.includes(attr),attr);assert(!cookie.includes('Domain='));
+ assert.deepEqual(await signedIn.json(),{signedIn:true,account:{email:'reader@mail.example'}});
+ const refused=await fetch(base+'/sign-in',{method:'POST',headers,body:JSON.stringify({email:'reader@mail.example',password:'wrong'})});
+ assert.equal(refused.status,401);assert.equal(refused.headers.get('set-cookie'),null);assert.deepEqual(await refused.json(),{error:{code:'account_sign_in_failed',message:'邮箱或密码不正确'}});
+ const out=await fetch(base+'/sign-out',{method:'POST',headers:{...headers,cookie:headers.cookie+'; __Host-rssd-account-fixture=rssd_acct_fixture'}});
+ const cleared=out.headers.get('set-cookie');assert.match(cleared,/^__Host-rssd-account-fixture=;/);assert(cleared.includes('Expires=Thu, 01 Jan 1970'));assert(cleared.includes('Secure')&&cleared.includes('Path=/'));
+ assert.deepEqual(await out.json(),{signedIn:false,account:null});
 });

@@ -331,3 +331,27 @@ CREATE TABLE IF NOT EXISTS rssd_ai_usage (
  requests INTEGER NOT NULL DEFAULT 0,"inputTokens" BIGINT NOT NULL DEFAULT 0,"outputTokens" BIGINT NOT NULL DEFAULT 0,
  PRIMARY KEY ("siteId",day,subject,model,"ownKey")
 );
+-- Site accounts (rssd/site-accounts.cjs). A pool's sites share its accounts.
+CREATE TABLE IF NOT EXISTS rssd_account_pools (
+ "orgId" TEXT NOT NULL,id TEXT NOT NULL,"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",id)
+);
+CREATE TABLE IF NOT EXISTS rssd_accounts (
+ id TEXT PRIMARY KEY,"orgId" TEXT NOT NULL,"poolId" TEXT NOT NULL,email TEXT NOT NULL,"passwordHash" TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'active',"emailVerifiedAt" TIMESTAMPTZ(3),"createdSiteId" TEXT NOT NULL,
+ "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"lastSignInAt" TIMESTAMPTZ(3),
+ UNIQUE ("orgId","poolId",email)
+);
+CREATE INDEX IF NOT EXISTS rssd_accounts_recent ON rssd_accounts ("orgId","createdAt" DESC);
+-- Web sessions now, client tokens later (kind). Only a token's hash is kept.
+CREATE TABLE IF NOT EXISTS rssd_account_sessions (
+ id TEXT PRIMARY KEY,"accountId" TEXT NOT NULL,"siteId" TEXT NOT NULL,kind TEXT NOT NULL,"tokenHash" TEXT NOT NULL UNIQUE,
+ expires BIGINT NOT NULL,"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ "lastSeenAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"revokedAt" TIMESTAMPTZ(3)
+);
+CREATE INDEX IF NOT EXISTS rssd_account_sessions_account ON rssd_account_sessions ("accountId");
+-- Short-lived, single-use codes: password reset now, address confirmation and client sign-in later.
+CREATE TABLE IF NOT EXISTS rssd_account_codes (
+ id TEXT PRIMARY KEY,"accountId" TEXT NOT NULL,kind TEXT NOT NULL,"codeHash" TEXT NOT NULL UNIQUE,
+ expires BIGINT NOT NULL,"usedAt" TIMESTAMPTZ(3),"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS rssd_account_codes_account ON rssd_account_codes ("accountId");

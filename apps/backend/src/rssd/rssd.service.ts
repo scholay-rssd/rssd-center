@@ -16,6 +16,7 @@ const { RssdPostiz } = require('../../../../rssd/postiz.cjs');
 const { RssdGuestbook } = require('../../../../rssd/guestbook.cjs');
 const { SiteServices } = require('../../../../rssd/site-services.cjs');
 const { SiteAi } = require('../../../../rssd/site-ai.cjs');
+const { SiteAccounts } = require('../../../../rssd/site-accounts.cjs');
 const { RssdLabels } = require('../../../../rssd/labels.cjs');
 const { RssdCommunity } = require('../../../../rssd/community.cjs');
 const { RssdEditorial } = require('../../../../rssd/editorial.cjs');
@@ -42,6 +43,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly guestbook: any;
   readonly siteServices: any;
   readonly siteAi: any;
+  readonly siteAccounts: any;
   readonly labels = new RssdLabels();
   readonly community: any;
   readonly editorial: any;
@@ -68,7 +70,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.community = new RssdCommunity(this.store);
     this.guestbook = new RssdGuestbook(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
     this.siteServices = new SiteServices(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
-    this.siteAi = new SiteAi(this.store, this.siteServices);
+    this.siteAccounts = new SiteAccounts(this.store, this.siteServices);
+    this.siteAi = new SiteAi(this.store, this.siteServices, {identify: (context: any, headers: any, cookies: any) => this.siteAccounts.identify(context, headers, cookies)});
     this.media = new RssdMedia(this.store, {directory: process.env.RSSD_MEDIA_DIRECTORY, origin: process.env.FRONTEND_URL});
     this.migration = new RssdMigration(this.store, this.media);
     this.editorial = new RssdEditorial(this.store, this.media);
