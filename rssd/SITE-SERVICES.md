@@ -2,8 +2,8 @@
 
 A site may ask the Center for more than its works. The guestbook was the first
 such service and keeps its own tables (`GUESTBOOK.md`). The services added here
-share one registration per site. The AI relay is the first; accounts and
-per-user storage follow. The design is `docs/app-sites.md` in the rssd repository.
+share one registration per site: the AI relay and accounts. Per-user storage
+follows. The design is `docs/app-sites.md` in the rssd repository.
 
 Three rules hold for every service:
 
@@ -26,6 +26,12 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
 | GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, signed-in or not, own key or not |
+| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`). Omitted fields keep their stored values. A site keeps the pool it started with |
+| GET /site-accounts | Pools with their account counts and sites, the 20 latest registrations, and each registered site's account service |
+| GET /site-accounts/search | `email`. The organization's accounts with that address, one per pool, each with its count of live sessions |
+| POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
+| POST /site-accounts/:id/revoke | Ends the account's sessions |
+| POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces every earlier one |
 
 A site ID is lowercase letters, digits and hyphens. A site belongs to the
 organization that registered it.
@@ -112,6 +118,90 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 
 ### Signed-in callers
 
-The account service will tell the relay who a caller is. Until it exists every
-caller is anonymous. A client that presents its own user token is not a browser
-page and needs neither the cookie nor the CSRF value.
+The account service tells the relay who a caller is: a request that carries a
+live account session of the same site counts against `dailySignedIn`, by
+account, on whatever browser. Where the site's account service is off, every
+caller is anonymous. A browser request still needs the visitor cookie, the
+site's `Origin` and the CSRF value. A client that presents its own user token
+(not built yet) is not a browser page and needs neither.
+
+## Accounts
+
+A site's visitors may register and sign in ("通行证"). An account belongs to a
+pool and a pool to the organization. Sites that name the same pool share its
+accounts, each with its own sign-in; pools know nothing of each other. These
+accounts are not Center users: they are not in the Postiz user table and open
+nothing under `/rssd`.
+
+This version sends no mail. An address is not confirmed, so it identifies an
+account and proves nothing about who registered it. A forgotten password is
+reset with a code the owner creates and hands over. Confirmation and recovery
+by mail, and sign-in for clients that are not web pages, are not built.
+
+The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`:
+
+| Site route | Center route | |
+| --- | --- | --- |
+| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email}` or null), `registration` |
+| POST /api/account/register | register | `email`, `password`. Creates the account and signs it in |
+| POST /api/account/sign-in | sign-in | `email`, `password` |
+| POST /api/account/sign-out | sign-out | Ends this browser's session |
+| POST /api/account/password | password | `current`, `password`. Ends every session of the account and starts a new one here |
+| POST /api/account/password/reset | password/reset | `code`, `password`. Ends every session; the visitor signs in afterwards |
+
+The visitor cookie and its `csrf` value are the ones the AI relay uses. Every
+POST must carry that cookie, the site's own `Origin` and `X-RSSD-CSRF`. The
+proxy must pass the Center's `Set-Cookie` through unchanged. A page that has no
+visitor cookie yet must not fetch the two `session` routes at the same moment:
+each would issue a cookie, the browser keeps one, and the `csrf` from the other
+answer stops matching. Fetch one and wait for it.
+
+A session is `__Host-rssd-account-SITE`: HttpOnly, Secure, SameSite=Lax, path
+`/`, 60 days. Its value is a random token. The Center keeps the token's hash
+and can end a session at any time. An account keeps its 20 newest sessions.
+No session starts for a password that was replaced, or an account that was
+disabled, between the check and the start.
+
+An address is trimmed and lowercased. A password has 8 to 200 characters and is
+stored as a salted scrypt hash.
+
+Limits, counted in `rssd_service_guard`:
+
+| What | Limit |
+| --- | --- |
+| Registrations from one network address | 3 an hour and 5 a day |
+| Sign-in attempts from one network address, right or wrong | 30 in 15 minutes |
+| Failed sign-ins for one email from one network address | 10 in 15 minutes |
+| Failed sign-ins for one email from anywhere | 100 an hour |
+| Password changes for one account, right or wrong | 10 in 15 minutes |
+| Reset attempts from one network address | 10 an hour |
+
+Beyond a limit even the right password waits. The limits on an email or an
+account are counted for the pool, so a second site of the pool is not a second
+set of attempts. A failed sign-in answers the same whether the address is
+unknown, the password wrong or the account disabled. Registering an address
+that is taken does say so.
+
+Because an address is not confirmed, an account is cheap to make, and every
+account has its own `dailySignedIn` allowance at the AI relay. The registration
+limit is what bounds that: one network address can reach five accounts' worth a
+day. The site's upstream budget remains the ceiling on cost.
+
+`rssd_audit` records registration, sign-in, password change and reset, and the
+owner's disabling, enabling, ending of sessions and creation of a reset code.
+
+| Code | Status | |
+| --- | --- | --- |
+| `service_unavailable` | 403 | Service off, wrong site credential, or no trusted client address |
+| `account_session_required` | 403 | Not from the site's pages; fetch `session` again |
+| `account_invalid_request`, `account_invalid_email`, `account_invalid_password` | 400 | |
+| `account_registration_closed` | 403 | |
+| `account_email_taken` | 409 | |
+| `account_sign_in_failed` | 401 | |
+| `account_sign_in_required` | 401 | Changing a password without a session |
+| `account_wrong_password` | 403 | The current password did not match |
+| `account_reset_code_invalid` | 403 | Unknown, used, replaced, expired, or from another pool |
+| `account_rate_limited` | 429 | |
+
+Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
+`rssd_account_codes`.

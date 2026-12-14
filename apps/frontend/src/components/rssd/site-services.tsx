@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Drawer } from './view/center/preview/parts';
 import type { RssdApi } from './api';
+import { SiteAccounts } from './site-accounts';
 
 type Row = Record<string, any>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -136,7 +137,7 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
   const saved = async (text: string) => { setNotice(text); await load(); };
   const spaceName = (id: string) => registry.find(w => w.id === id)?.name || id;
   return <section aria-label="站点服务">
-    <div className="cp-section-heading"><div><h2>站点服务</h2><p>站点上的应用通过站点自己的域名使用 Center 的能力。先登记站点、把站点令牌配进它的反向代理，再为它开通服务。现在有 AI 一项。</p></div>
+    <div className="cp-section-heading"><div><h2>站点服务</h2><p>站点上的应用通过站点自己的域名使用 Center 的能力。先登记站点、把站点令牌配进它的反向代理，再为它开通服务。现在有 AI 和账号两项。</p></div>
       <button className="cp-primary" onClick={() => { setNotice(''); setOpen({ kind: 'access' }); }}>登记站点</button></div>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {notice && <p role="status" className="cp-notice">{notice}</p>}
@@ -159,6 +160,7 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
       {!data && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
     </div>
     {data && <Upstream api={api} upstream={data.upstream} onSaved={saved} />}
+    {data && <SiteAccounts api={api} registry={registry} key={data.sites.map(item => item.siteId).join('|')} />}
     {open?.kind === 'access' && (!open.siteId || site) && <AccessDrawer api={api} site={site} onClose={() => setOpen(null)} onSaved={load} />}
     {open?.kind === 'ai' && site && data && <AiDrawer api={api} site={site} registry={registry} upstream={data.upstream} onClose={() => setOpen(null)} onSaved={saved} />}
     {open?.kind === 'usage' && site && <UsageDrawer api={api} site={site} onClose={() => setOpen(null)} />}

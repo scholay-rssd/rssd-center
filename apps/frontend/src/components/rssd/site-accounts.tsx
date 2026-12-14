@@ -1,0 +1,109 @@
+'use client';
+// The accounts part of "site services": which sites let their visitors sign
+// in, the pools those accounts live in, and what the owner may do to one
+// account. Nothing about a password is ever shown. See rssd/SITE-SERVICES.md.
+import { useCallback, useEffect, useState } from 'react';
+import { Drawer } from './view/center/preview/parts';
+import type { RssdApi } from './api';
+
+type Row = Record<string, any>;
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const when = (value?: string | null) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—');
+
+function AccountDrawer({ api, site, registry, pools, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; pools: Row[]; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
+  const account: Row | null = site.account, pool: string | undefined = account?.settings.pool;
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const submit = (values: FormData) => {
+    setBusy(true); setError('');
+    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings: { pool: pool || values.get('pool'), registration: values.get('registration') === 'on' } })
+      .then(async result => { await onSaved(`${site.siteId} 的账号服务已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
+      .catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  return <Drawer title="账号服务" onClose={onClose}>
+    <div className="cp-detail-body">
+      <h2>{site.siteId} 的账号服务</h2>
+      <p className="cp-muted">访客用邮箱和密码在站点上注册、登录。现在不发邮件：邮箱不做验证，忘记密码时由你在这里生成一次性的重置码交给对方。</p>
+      {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+      <form className="cp-detail-form ca-form" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
+        <label className="ca-check"><input type="checkbox" name="enabled" defaultChecked={Boolean(account?.enabled)} />开通</label>
+        <label>所属工作空间<select name="workspaceId" required defaultValue={account?.workspaceId || ''}><option value="" disabled>请选择</option>{registry.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+        {pool ? <p>用户池：<strong>{pool}</strong><small>　站点开通后不能换用户池。</small></p>
+          : <label>用户池<input name="pool" required pattern="[a-z][a-z0-9-]{1,48}" list="rssd-account-pools" placeholder="例如：scholay" /><datalist id="rssd-account-pools">{pools.map(pool => <option key={pool.id} value={pool.id} />)}</datalist><small>填同一个用户池的站点共用账号；不同用户池互不相通。保存后不能更改。</small></label>}
+        <label className="ca-check"><input type="checkbox" name="registration" defaultChecked={account ? Boolean(account.settings.registration) : true} />允许访客自行注册</label>
+        <footer><button className="cp-primary" disabled={busy}>保存</button></footer>
+      </form>
+    </div>
+  </Drawer>;
+}
+
+/** One account the owner looked up, with the three things the owner may do to it. */
+function Found({ api, account, onChanged }: { api: RssdApi; account: Row; onChanged: (notice: string) => Promise<unknown> }) {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [reset, setReset] = useState<Row | null>(null), [copied, setCopied] = useState('');
+  const act = (path: string, body: Row | undefined, done: (result: Row) => string | void) => {
+    setBusy(true); setError('');
+    api('/site-accounts/' + encodeURIComponent(account.id) + path, 'POST', body).then(async result => { const text = done(result); if (text) await onChanged(text); })
+      .catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  const disabled = account.status === 'disabled';
+  return <div className="ca-form ca-wide" role="group" aria-label={account.email + '（' + account.poolId + '）'}>
+    <p><strong>{account.email}</strong>　用户池 {account.poolId} · <span className="cp-state">{disabled ? '已停用' : '正常'}</span></p>
+    <p className="cp-muted">注册于 {when(account.createdAt)}（{account.createdSiteId}）· 最近登录 {when(account.lastSignInAt)} · 有效会话 {account.sessions} 个</p>
+    {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+    {reset && <>
+      <p className="cp-notice"><strong>重置码只显示这一次，24 小时内有效，只能用一次。</strong></p>
+      <p className="cp-muted">交给账号本人，对方在站点的登录页选择"用重置码设新密码"。设好后这个账号的所有会话都会退出。</p>
+      <input aria-label="重置码" readOnly value={reset.code} />
+      {copied && <p role="status" className="cp-muted">{copied}</p>}
+      <div className="ca-actions"><button onClick={() => void navigator.clipboard.writeText(reset.code).then(() => setCopied('重置码已复制')).catch(() => setCopied('复制失败，请选择后复制'))}>复制重置码</button><button onClick={() => { setReset(null); setCopied(''); }}>收起</button></div>
+    </>}
+    <div className="ca-actions">
+      <button disabled={busy} onClick={() => act('/status', { status: disabled ? 'active' : 'disabled' }, () => `${account.email} 已${disabled ? '恢复' : '停用'}`)}>{disabled ? '恢复账号' : '停用账号'}</button>
+      <button disabled={busy || !account.sessions} onClick={() => act('/revoke', undefined, result => `${account.email} 的 ${result.revoked} 个会话已退出`)}>退出所有会话</button>
+      <button disabled={busy || disabled} onClick={() => act('/reset-code', undefined, result => { setReset(result); })}>生成重置码</button>
+    </div>
+  </div>;
+}
+
+export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] }) {
+  const [data, setData] = useState<{ pools: Row[]; recent: Row[]; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [open, setOpen] = useState<string | null>(null), [query, setQuery] = useState(''), [found, setFound] = useState<Row[] | null>(null);
+  const load = useCallback(() => api('/site-accounts').then(setData), [api]);
+  useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
+  const search = useCallback((email: string) => api('/site-accounts/search?email=' + encodeURIComponent(email)).then(result => setFound(result.accounts)), [api]);
+  const site = data?.sites.find(item => item.siteId === open);
+  const saved = async (text: string) => { setNotice(text); await load(); if (found && query) await search(query); };
+  const spaceName = (id: string) => registry.find(w => w.id === id)?.name || id;
+  return <section aria-label="站点账号" style={{ marginTop: 28 }}>
+    <div className="cp-section-heading"><div><h3>账号</h3><p>让站点的访客注册和登录。账号属于用户池，同一个用户池的站点共用账号。这些账号进不了 Center 后台。</p></div></div>
+    {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+    {notice && <p role="status" className="cp-notice">{notice}</p>}
+    <div className="cp-table-wrap">
+      <table className="cp-demands-table">
+        <thead><tr><th>站点</th><th>账号服务</th><th>用户池</th><th>注册</th><th>操作</th></tr></thead>
+        <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
+          <td><strong>{row.siteId}</strong></td>
+          <td><span className="cp-state">{!row.account ? '未设置' : row.account.enabled ? '已开通' : '未开通'}</span>{row.account && <small>{spaceName(row.account.workspaceId)}</small>}</td>
+          <td>{row.account ? <>{row.account.settings.pool}<small>{data!.pools.find(pool => pool.id === row.account.settings.pool)?.accounts ?? 0} 个账号</small></> : '—'}</td>
+          <td>{row.account ? (row.account.settings.registration ? '开放' : '关闭') : '—'}</td>
+          <td><button className="cp-text-button" onClick={() => { setNotice(''); setOpen(row.siteId); }}>账号设置</button></td>
+        </tr>)}</tbody>
+      </table>
+      {data && !data.sites.length && <div className="cp-empty"><h3>先登记站点，再为它开通账号服务</h3></div>}
+      {!data && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
+    </div>
+    {data && data.recent.length > 0 && <>
+      <h4>最近注册</h4>
+      <div className="cp-table-wrap"><table className="cp-demands-table">
+        <thead><tr><th>邮箱</th><th>用户池</th><th>注册站点</th><th>时间</th><th>状态</th></tr></thead>
+        <tbody>{data.recent.map(row => <tr key={row.id}><td>{row.email}</td><td>{row.poolId}</td><td>{row.createdSiteId}</td><td><time>{when(row.createdAt)}</time></td><td>{row.status === 'disabled' ? '已停用' : '正常'}</td></tr>)}</tbody>
+      </table></div>
+    </>}
+    {data && data.pools.length > 0 && <form className="ca-form ca-wide" aria-label="查找账号" onSubmit={event => { event.preventDefault(); setNotice(''); setError(''); search(query).catch(e => setError(message(e))); }}>
+      <label>按邮箱查找账号<input type="email" required value={query} onChange={event => { setQuery(event.target.value); setFound(null); }} placeholder="完整的邮箱地址" /></label>
+      <div className="ca-actions"><button className="cp-primary">查找</button></div>
+    </form>}
+    {found && !found.length && <p className="cp-muted" role="status">没有这个邮箱的账号。</p>}
+    {found?.map(account => <Found key={account.id} api={api} account={account} onChanged={saved} />)}
+    {site && data && <AccountDrawer api={api} site={site} registry={registry} pools={data.pools} onClose={() => setOpen(null)} onSaved={saved} />}
+  </section>;
+}
