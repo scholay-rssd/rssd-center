@@ -10,6 +10,7 @@ class RssdService {}
 require.cache[path]={id:path,filename:path,loaded:true,exports:{RssdService}};
 const {RssdController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.controller.js');
 const {RssdGuestbookController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.guestbook.controller.js');
+const {RssdSiteAiController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.site-ai.controller.js');
 const {RssdCommunityController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.community.controller.js');
 const {RssdAuthController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.auth.controller.js');
 
@@ -61,6 +62,38 @@ test('guestbook HTTP session keeps secure same-site cookies and owner fields out
  assert.equal((await session.json()).remaining,2);
  const posted=await fetch(base+'/messages',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestKey:'original-request'})});assert.equal(posted.status,201);assert.equal((await posted.json()).id,'original-request');
  const publicResult=await(await fetch(base+'/messages')).json();assert.deepEqual(Object.keys(publicResult.messages[0]).sort(),['created','id','kind','message','name']);
+});
+test('site AI HTTP streams an answer as it arrives, stops the upstream when the visitor leaves and reports refusals as OpenAI errors',async t=>{
+ const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');
+ const encode=text=>new TextEncoder().encode(text);let release,aborted;
+ const service={siteAi:{
+  session:async(site,headers)=>{assert.equal(site,'fixture');assert.equal(headers['x-rssd-site-token'],'fixture-token');return {cookie:{name:'__Host-rssd-visitor-fixture',value:'fixture-cookie'},body:{csrf:'fixture-csrf',remaining:3}};},
+  chat:async(site,headers,cookies,body,{signal})=>{
+   if(body.refuse)throw new ProtocolError('今天的次数已用完，请明天再来',429,'ai_daily_limit');
+   assert.equal(cookies['__Host-rssd-visitor-fixture'],'fixture-cookie');assert.equal(headers['x-rssd-csrf'],'fixture-csrf');
+   const held=new Promise(resolve=>{release=resolve;});aborted=new Promise(resolve=>signal.addEventListener('abort',()=>resolve(true),{once:true}));
+   return {status:200,contentType:'text/event-stream',stream:(async function*(){yield encode('data: first\n\n');await Promise.race([held,aborted]);yield encode('data: second\n\n');})()};
+  },
+ }};
+ const module=await Test.createTestingModule({controllers:[RssdSiteAiController],providers:[{provide:RssdService,useValue:service}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());app.use(require('compression')());
+ await app.listen(0,'127.0.0.1');t.after(()=>app.close());const origin=await app.getUrl(),base=origin+'/rssd/public/v1/sites/fixture/ai';
+ const session=await fetch(base+'/session',{headers:{'x-rssd-site-token':'fixture-token'}});assert.equal(session.status,200);assert.equal(session.headers.get('cache-control'),'no-store');
+ const cookie=session.headers.get('set-cookie');for(const attr of ['HttpOnly','Secure','SameSite=Strict','Path=/'])assert(cookie.includes(attr));assert(!cookie.includes('Domain='));
+ assert.equal((await session.json()).remaining,3);
+ const headers={'content-type':'application/json','accept-encoding':'gzip',cookie:'__Host-rssd-visitor-fixture=fixture-cookie','x-rssd-csrf':'fixture-csrf'};
+ const answer=await fetch(base+'/chat',{method:'POST',headers,body:JSON.stringify({messages:[{role:'user',content:'问'}],stream:true})});
+ assert.equal(answer.status,200);assert.match(answer.headers.get('content-type'),/^text\/event-stream/);assert.equal(answer.headers.get('cache-control'),'no-store, no-transform');
+ // Neither compression nor a proxy may hold the answer back.
+ assert.equal(answer.headers.get('content-encoding'),null);assert.equal(answer.headers.get('x-accel-buffering'),'no');
+ const reader=answer.body.getReader(),decoder=new TextDecoder();
+ // The first part arrives while the upstream is still answering.
+ assert.equal(decoder.decode((await reader.read()).value),'data: first\n\n');
+ release();assert.equal(decoder.decode((await reader.read()).value),'data: second\n\n');assert.equal((await reader.read()).done,true);
+ const leaving=new AbortController(),left=await fetch(base+'/chat',{method:'POST',headers,signal:leaving.signal,body:JSON.stringify({messages:[{role:'user',content:'问'}],stream:true})});
+ await left.body.getReader().read();leaving.abort();assert.equal(await aborted,true);
+ const refused=await fetch(base+'/chat',{method:'POST',headers,body:JSON.stringify({refuse:true})});
+ assert.equal(refused.status,429);assert.equal(refused.headers.get('cache-control'),'no-store');assert.deepEqual(await refused.json(),{error:{code:'ai_daily_limit',message:'今天的次数已用完，请明天再来'}});
 });
 test('HTTP schedule and grant writes return 403 from coordination, not from MCP listing',async t=>{
  const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');

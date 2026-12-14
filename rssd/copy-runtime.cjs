@@ -23,6 +23,7 @@ for(const file of ['mounts.cjs','persona-voice.mjs','sources.cjs','source-activi
 for(const file of ['external-posts.cjs','external-posts.mjs'])copyFileSync(join(__dirname,file),join(target,file));
 for(const file of ['annotations.cjs','annotation-forms.mjs','annotation-forms.json','work-types.mjs','writing-column-families.json'])copyFileSync(join(__dirname,file),join(target,file));
 for(const file of ['community.cjs','community-engine.mjs','topic-repeat.mjs'])copyFileSync(join(__dirname,file),join(target,file));
+for(const file of ['site-services.cjs','site-ai.cjs'])copyFileSync(join(__dirname,file),join(target,file));
 copyFileSync(join(__dirname,'editorial.cjs'),join(target,'editorial.cjs'));
 copyFileSync(join(__dirname,'renditions.cjs'),join(target,'renditions.cjs'));
 copyFileSync(join(__dirname,'editorial-actions.cjs'),join(target,'editorial-actions.cjs'));

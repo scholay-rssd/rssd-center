@@ -306,3 +306,28 @@ CREATE TABLE IF NOT EXISTS rssd_ops_webhooks (
  "orgId" TEXT NOT NULL,"workerId" TEXT NOT NULL,url TEXT NOT NULL,"sealedKey" TEXT NOT NULL,enabled BOOLEAN NOT NULL DEFAULT true,
  "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId","workerId")
 );
+-- Site services: what a site's own domain may ask of the Center besides the guestbook.
+CREATE TABLE IF NOT EXISTS rssd_site_access (
+ "siteId" TEXT PRIMARY KEY,"orgId" TEXT NOT NULL,home TEXT NOT NULL,timezone TEXT NOT NULL,
+ "proxyTokenHash" TEXT NOT NULL,"sealedSecret" TEXT NOT NULL,
+ "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rssd_site_services (
+ "siteId" TEXT NOT NULL,service TEXT NOT NULL,"orgId" TEXT NOT NULL,"workspaceId" TEXT NOT NULL,
+ config JSONB NOT NULL DEFAULT '{}',enabled BOOLEAN NOT NULL DEFAULT false,
+ "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("siteId",service)
+);
+CREATE INDEX IF NOT EXISTS rssd_site_services_org ON rssd_site_services ("orgId");
+CREATE TABLE IF NOT EXISTS rssd_service_guard (
+ "siteId" TEXT NOT NULL,key TEXT NOT NULL,count INTEGER NOT NULL,expires BIGINT NOT NULL,PRIMARY KEY ("siteId",key)
+);
+CREATE INDEX IF NOT EXISTS rssd_service_guard_expiry ON rssd_service_guard (expires);
+CREATE TABLE IF NOT EXISTS rssd_ai_upstreams (
+ "orgId" TEXT PRIMARY KEY,"baseUrl" TEXT NOT NULL,"ownKeyEndpoints" JSONB NOT NULL DEFAULT '[]',
+ "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS rssd_ai_usage (
+ "siteId" TEXT NOT NULL,day TEXT NOT NULL,subject TEXT NOT NULL,"signedIn" BOOLEAN NOT NULL,model TEXT NOT NULL,"ownKey" BOOLEAN NOT NULL,
+ requests INTEGER NOT NULL DEFAULT 0,"inputTokens" BIGINT NOT NULL DEFAULT 0,"outputTokens" BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY ("siteId",day,subject,model,"ownKey")
+);
