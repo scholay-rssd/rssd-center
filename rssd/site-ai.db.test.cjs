@@ -84,7 +84,7 @@ test('a service is switched on only once it can work',async()=>{
 test('only the site\'s proxy reaches the service, and only the site\'s pages may ask',async()=>{
  const f=await setup(),b=await f.browser();
  assert.equal(b.session.cookie.name,'__Host-rssd-visitor-'+f.siteId);
- assert.deepEqual({...b.session.body,csrf:undefined},{csrf:undefined,signedIn:false,day:'2026-12-14',limit:3,remaining:3,models:['fast','deep'],defaultModel:'fast',ownKey:false});
+ assert.deepEqual({...b.session.body,csrf:undefined},{csrf:undefined,signedIn:false,day:'2026-12-14',limit:3,remaining:3,models:['fast','deep'],defaultModel:'fast',visionModel:null,ownKey:false});
  await refused(f.ai.session(f.siteId,{'x-rssd-site-token':'wrong','x-rssd-client-ip':'203.0.113.7'},{}),'service_unavailable',403);
  await refused(f.ai.session(f.siteId,{'x-rssd-site-token':f.access.token},{}),'service_unavailable',403);
  await refused(f.ai.session(f.siteId,{'x-rssd-site-token':f.access.token,'x-rssd-client-ip':'not an address'},{}),'service_unavailable',403);

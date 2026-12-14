@@ -50,7 +50,7 @@ test('registering a site shows its credential once, and the AI service is set up
  fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('fixture 的 AI 服务已开通');
  expect(calls.find(([path])=>path==='/site-services/fixture/ai')[2]).toEqual({workspaceId:'research',enabled:true,upstreamToken:'sk-fixture-key',
-  settings:{models:['fast','deep'],defaultModel:'fast',dailySignedIn:30,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,ownKey:false}});
+  settings:{models:['fast','deep'],defaultModel:'fast',visionModel:null,dailySignedIn:30,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,ownKey:false}});
  const saved=screen.getByText('fixture').closest('tr')!;
  expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('登录 30 · 匿名 5')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
 });
@@ -62,10 +62,11 @@ test('a saved key is never shown or resent, a credential is replaced only when a
  expect((within(screen.getByRole('form',{name:'AI 上游'})).getByLabelText(/^访客自带密钥/) as HTMLTextAreaElement).value).toBe('https://own.example/v1');
  fireEvent.click(within(row).getByRole('button',{name:'AI 设置'}));
  const key=screen.getByLabelText(/^本站的上游令牌/) as HTMLInputElement;expect(key.value).toBe('');expect(key.required).toBe(false);
+ fireEvent.change(screen.getByLabelText(/^识图模型/),{target:{value:'deep'}});
  fireEvent.click(screen.getByLabelText('开通'));fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('fixture 的 AI 服务已保存，尚未开通');
  const sent=calls.find(([path,method])=>path==='/site-services/fixture/ai'&&method==='POST')[2];
- expect('upstreamToken' in sent).toBe(false);expect(sent.enabled).toBe(false);
+ expect('upstreamToken' in sent).toBe(false);expect(sent.enabled).toBe(false);expect(sent.settings.visionModel).toBe('deep');
 
  fireEvent.click(within(screen.getByText('fixture').closest('tr')!).getByRole('button',{name:'登记信息'}));
  expect(screen.queryByLabelText(/^站点标识/)).toBeNull();
