@@ -309,7 +309,8 @@ async function clientSetup(){
 
 test('a client is sent back only to its own scheme or to the device itself',()=>{
  for(const good of ['xsime://sign-in','com.example.app:/callback','http://127.0.0.1:53682/callback','http://localhost/cb','http://[::1]:8000/'])assert.equal(redirectUri(good),good);
- for(const bad of ['https://evil.example/cb','http://evil.example/cb','http://user@127.0.0.1/cb','javascript:alert(1)','data:text/html,x','file:///etc/passwd','xsime://sign-in#frag','x://short','no scheme',5,'a'.repeat(301)])
+ for(const bad of ['https://evil.example/cb','http://evil.example/cb','http://user@127.0.0.1/cb','javascript:alert(1)','data:text/html,x','file:///etc/passwd','xsime://sign-in#frag','x://short','no scheme',5,'a'.repeat(301),
+  'googlechromes://evil.example/x','microsoft-edge:https://evil.example/','x-safari-https://evil.example/','intent://evil.example/x','view-source:https://evil.example/','xsime://user:pw@host/x'])
   assert.throws(()=>redirectUri(bad),{code:'invalid_request'},String(bad));
 });
 
@@ -319,7 +320,7 @@ test('the owner lists a site\'s clients, and the list is checked',async()=>{
  assert.deepEqual(saved.settings,{pool:'readers',registration:true,clients:[CLIENT]});
  // Other settings keep the list.
  assert.deepEqual((await f.accounts.save(f.owner,site.siteId,{settings:{registration:false}})).settings.clients,[CLIENT]);
- for(const bad of [[{...CLIENT,redirectUris:['https://evil.example/cb']}],[{...CLIENT,redirectUris:[]}],[{...CLIENT,id:'Bad Id'}],[CLIENT,CLIENT],[{...CLIENT,secret:'x'}],'ime'])
+ for(const bad of [[{...CLIENT,redirectUris:['https://evil.example/cb']}],[{...CLIENT,redirectUris:[]}],[{...CLIENT,id:'Bad Id'}],[CLIENT,CLIENT],[{...CLIENT,secret:'x'}],[{...CLIENT,name:'a | b'}],'ime'])
   await refused(f.accounts.save(f.owner,site.siteId,{settings:{clients:bad}}),'invalid_request',400);
 });
 
@@ -334,7 +335,7 @@ test('a client signs its user in through the site and gets tokens it can use',as
  assert.equal(tokens.expiresIn,3600);assert.equal(tokens.tokenType,'Bearer');assert.deepEqual(tokens.account,{email:mail});
  assert.deepEqual((await me(tokens.accessToken)).body,{account:{email:mail},client:{id:'ime'}});
  // Neither token nor the code is stored as it is.
- const rows=await db.$queryRawUnsafe('SELECT s."tokenHash",s."accessHash",s."previousHash",k."codeHash" FROM rssd_account_sessions s JOIN rssd_account_codes k ON k."accountId"=s."accountId" WHERE s.kind=$1 AND s."accountId"=$2','client',await accountId(f,mail));
+ const rows=await db.$queryRawUnsafe('SELECT s."tokenHash",s."accessHash",k."codeHash" FROM rssd_account_sessions s JOIN rssd_account_codes k ON k."accountId"=s."accountId" WHERE s.kind=$1 AND s."accountId"=$2','client',await accountId(f,mail));
  const stored=JSON.stringify(rows);assert.equal(rows.length,1);
  assert(!stored.includes(tokens.accessToken)&&!stored.includes(tokens.refreshToken)&&!stored.includes(code));
  // The access token ends after an hour, on this site only.
@@ -364,6 +365,19 @@ test('asking for a sign-in is refused for an unknown client, another address, or
  assert.deepEqual((await stranger.authorizeCheck(ask())).body,{client:{id:'ime',name:'输入法'},signedIn:false,account:null});
  await refused(stranger.authorize(ask()),'account_sign_in_required',401);
  assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_codes k JOIN rssd_accounts a ON a.id=k."accountId" WHERE a."orgId"=$1',f.owner.orgId))[0].n,0);
+});
+
+test('no code is made from a session that has just been ended, and none made earlier outlives it',async()=>{
+ const {f,site,browser,mail,code,token}=await clientSetup(),id=await accountId(f,mail);
+ const pending=await code();
+ // "Sign out everywhere" lands between the page's check and the code being written: the stale session makes none.
+ const c=await f.accounts.context(site.siteId,site.proxy()),stale=await f.accounts.signedIn(c,'readers',browser.cookies);
+ await f.accounts.revoke(f.owner,id);
+ assert.equal(await f.accounts.locked(id,tx=>tx.$executeRawUnsafe(`INSERT INTO rssd_account_codes (id,"accountId",kind,"codeHash",expires,details)
+  SELECT $1,s."accountId",'client',$3,$4,$5::jsonb FROM rssd_account_sessions s WHERE s.id=$2 AND s."revokedAt" IS NULL`,randomUUID(),stale.sessionId,'h'+randomUUID(),NOW+60000,'{}')),0);
+ await refused(browser.authorize(ask()),'account_sign_in_required',401);
+ await refused(token({grantType:'authorization_code',code:pending,codeVerifier:VERIFIER,clientId:'ime',redirectUri:'xsime://sign-in'}),'account_grant_invalid',400);
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_sessions WHERE "accountId"=$1 AND "revokedAt" IS NULL',id))[0].n,0);
 });
 
 test('a code works once, only with its verifier, its client and its address, and only for five minutes',async()=>{
@@ -399,8 +413,9 @@ test('a refresh token is replaced at each use, and replaying an old one ends tha
  assert.equal((await me(second.accessToken)).body.account.email,mail);
  await refused(refresh(second.refreshToken,'other'),'account_grant_invalid',400);
  const third=(await refresh(second.refreshToken)).body;
- // Someone presents the token that was already replaced: this client is signed out, tokens and all.
- await refused(refresh(second.refreshToken),'account_grant_invalid',400);
+ assert.equal((await me(third.accessToken)).body.account.email,mail);
+ // Someone presents a token that was replaced, however long ago: this client is signed out, tokens and all.
+ await refused(refresh(first.refreshToken),'account_grant_invalid',400);
  await refused(refresh(third.refreshToken),'account_grant_invalid',400);
  await refused(me(third.accessToken),'account_token_invalid',401);
  assert.deepEqual((await db.$queryRawUnsafe('SELECT action FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.client-token-replayed')).length,1);
@@ -455,6 +470,9 @@ test('the AI relay serves a client by its token, without a page, and refuses a t
  // A bad or expired token is told so; it is not served as an anonymous visitor.
  await refused(chat('rssd_at_'+'x'.repeat(43)),'account_token_invalid',401);
  await refused(ai.session(site.siteId,headers('rssd_at_'+'x'.repeat(43)),{}),'account_token_invalid',401);
+ // Anything shown as a token is judged as one: a cut-off or foreign token is not an anonymous visitor either.
+ await refused(ai.session(site.siteId,headers(tokens.accessToken.slice(0,30)),{}),'account_token_invalid',401);
+ await refused(ai.session(site.siteId,headers('sk-something-else'),{}),'account_token_invalid',401);
  f.advance(3600000+1);
  await refused(chat(tokens.accessToken),'account_token_invalid',401);
  // Without a token and without a page there is still nothing.
