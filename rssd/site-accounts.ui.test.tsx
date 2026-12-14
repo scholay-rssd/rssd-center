@@ -14,8 +14,8 @@ function center(start:{pools:any[];recent:any[];sites:any[]},accounts:any[]=[]){
   const service=path.match(/^\/site-services\/([^/]+)\/account$/);
   if(service){
    const site=state.sites.find((s:any)=>s.siteId===service[1]);
-   if(site.account&&site.account.pool!==body.pool)throw Error('A site keeps the account pool it started with');
-   site.account=body;if(!state.pools.some((p:any)=>p.id===body.pool))state.pools.push({id:body.pool,accounts:0,disabled:0,sites:[site.siteId]});
+   if(site.account&&site.account.settings.pool!==body.settings.pool)throw Error('A site keeps the account pool it started with');
+   site.account=body;if(!state.pools.some((p:any)=>p.id===body.settings.pool))state.pools.push({id:body.settings.pool,accounts:0,disabled:0,sites:[site.siteId]});
    return {siteId:site.siteId,...body};
   }
   const [,id,action]=path.match(/^\/site-accounts\/([^/]+)\/(.+)$/)!,account=people.find((a:any)=>a.id===id);
@@ -38,7 +38,7 @@ test('the owner opens the account service for a site in a pool that then stays f
  fireEvent.change(screen.getByLabelText(/^用户池/),{target:{value:'readers'}});
  fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('fixture 的账号服务已开通');
- expect(calls.find(([path])=>path==='/site-services/fixture/account')[2]).toEqual({workspaceId:'research',enabled:true,pool:'readers',registration:true});
+ expect(calls.find(([path])=>path==='/site-services/fixture/account')[2]).toEqual({workspaceId:'research',enabled:true,settings:{pool:'readers',registration:true}});
  const saved=screen.getByText('fixture').closest('tr')!;
  expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('readers')).toBeTruthy();expect(within(saved).getByText('开放')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
  // Opening it again offers no way to move the site to another pool.
@@ -46,11 +46,11 @@ test('the owner opens the account service for a site in a pool that then stays f
  expect(screen.queryByLabelText(/^用户池/)).toBeNull();
  fireEvent.click(screen.getByLabelText('允许访客自行注册'));fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('关闭');
- expect(calls.filter(([path])=>path==='/site-services/fixture/account').at(-1)[2]).toEqual({workspaceId:'research',enabled:true,pool:'readers',registration:false});
+ expect(calls.filter(([path])=>path==='/site-services/fixture/account').at(-1)[2]).toEqual({workspaceId:'research',enabled:true,settings:{pool:'readers',registration:false}});
 });
 
 test('the owner looks an account up by its address, ends its sessions, hands over a reset code and disables it',async()=>{
- const {api,calls}=center({pools:[{id:'readers',accounts:1,disabled:0,sites:['fixture']}],recent:[reader],sites:[{siteId:'fixture',account:{workspaceId:'research',enabled:true,pool:'readers',registration:true}}]},[reader]);
+ const {api,calls}=center({pools:[{id:'readers',accounts:1,disabled:0,sites:['fixture']}],recent:[reader],sites:[{siteId:'fixture',account:{workspaceId:'research',enabled:true,settings:{pool:'readers',registration:true}}}]},[reader]);
  render(<SiteAccounts api={api} registry={registry}/>);
  await screen.findByText('最近注册');expect(within(screen.getByText('fixture',{selector:'strong'}).closest('tr')!).getByText('1 个账号')).toBeTruthy();
  const form=screen.getByRole('form',{name:'查找账号'});

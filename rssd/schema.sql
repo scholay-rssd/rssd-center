@@ -337,14 +337,14 @@ CREATE TABLE IF NOT EXISTS rssd_account_pools (
 );
 CREATE TABLE IF NOT EXISTS rssd_accounts (
  id TEXT PRIMARY KEY,"orgId" TEXT NOT NULL,"poolId" TEXT NOT NULL,email TEXT NOT NULL,"passwordHash" TEXT NOT NULL,
- status TEXT NOT NULL DEFAULT 'active',"emailVerifiedAt" TIMESTAMPTZ(3),"createdSiteId" TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),"emailVerifiedAt" TIMESTAMPTZ(3),"createdSiteId" TEXT NOT NULL,
  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"lastSignInAt" TIMESTAMPTZ(3),
  UNIQUE ("orgId","poolId",email)
 );
 CREATE INDEX IF NOT EXISTS rssd_accounts_recent ON rssd_accounts ("orgId","createdAt" DESC);
 -- Web sessions now, client tokens later (kind). Only a token's hash is kept.
 CREATE TABLE IF NOT EXISTS rssd_account_sessions (
- id TEXT PRIMARY KEY,"accountId" TEXT NOT NULL,"siteId" TEXT NOT NULL,kind TEXT NOT NULL,"tokenHash" TEXT NOT NULL UNIQUE,
+ id TEXT PRIMARY KEY,"accountId" TEXT NOT NULL,"siteId" TEXT NOT NULL,kind TEXT NOT NULL CHECK (kind IN ('web','client')),"tokenHash" TEXT NOT NULL UNIQUE,
  expires BIGINT NOT NULL,"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  "lastSeenAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"revokedAt" TIMESTAMPTZ(3)
 );

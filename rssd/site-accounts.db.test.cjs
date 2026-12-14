@@ -29,7 +29,7 @@ async function setup({registration=true}={}){
  const services=new SiteServices(store,{secret:SECRET,now:()=>now}),accounts=new SiteAccounts(store,services);
  const site=async(pool='readers',settings={})=>{
   const siteId=newSite(),access=await services.saveAccess(owner,siteId,{home:HOME,timezone:'Asia/Shanghai'});
-  await accounts.save(owner,siteId,{workspaceId:'research',enabled:true,pool,registration,...settings});
+  await accounts.save(owner,siteId,{workspaceId:'research',enabled:true,settings:{pool,registration,...settings}});
   const proxy=(ip='203.0.113.7')=>({'x-rssd-site-token':access.token,'x-rssd-client-ip':ip});
   // A browser keeps its cookies between calls, as a real one does.
   const browser=async(ip)=>{
@@ -122,18 +122,53 @@ test('a failed sign-in says the same thing whatever was wrong, and repeated fail
  // Two failures so far for this address; a success does not add to them.
  await browser.signIn({email:mail,password:PASSWORD});await browser.signOut();
  for(let i=0;i<8;i++)await refused(browser.signIn({email:mail,password:'wrong password'}),'account_sign_in_failed',401);
- // Ten failures: now even the right password waits, from any address.
+ // Ten failures from this address: here even the right password waits. The account's owner, elsewhere, is not shut out.
+ await refused(browser.signIn({email:mail,password:PASSWORD}),'account_rate_limited',429);
  const elsewhere=await site.browser('198.51.100.9');
- await refused(elsewhere.signIn({email:mail,password:PASSWORD}),'account_rate_limited',429);
- f.advance(15*60000+1);
  assert.equal((await elsewhere.signIn({email:mail,password:PASSWORD})).body.signedIn,true);
+ f.advance(15*60000+1);
+ assert.equal((await browser.signIn({email:mail,password:PASSWORD})).body.signedIn,true);
 });
 
-test('one address cannot register without end',async()=>{
+test('one address makes few accounts: three an hour and five a day',async()=>{
  const f=await setup(),site=await f.site(),browser=await site.browser('203.0.113.50');
- for(let i=0;i<10;i++)await browser.register({email:address(),password:PASSWORD});
+ for(let i=0;i<3;i++)await browser.register({email:address(),password:PASSWORD});
+ await refused(browser.register({email:address(),password:PASSWORD}),'account_rate_limited',429);
+ f.advance(3600000+1);
+ for(let i=0;i<2;i++)await browser.register({email:address(),password:PASSWORD});
+ f.advance(3600000+1);
  await refused(browser.register({email:address(),password:PASSWORD}),'account_rate_limited',429);
  assert.equal((await (await site.browser('203.0.113.51')).register({email:address(),password:PASSWORD})).body.signedIn,true);
+});
+
+test('failures for one email add up across the pool\'s sites, and every attempt from one address counts',async()=>{
+ const f=await setup(),one=await f.site('readers'),two=await f.site('readers'),mail=address();
+ await (await one.browser()).register({email:mail,password:PASSWORD});
+ const here=await one.browser('203.0.113.60'),there=await two.browser('203.0.113.60');
+ for(let i=0;i<5;i++)await refused(here.signIn({email:mail,password:'wrong password'}),'account_sign_in_failed',401);
+ for(let i=0;i<5;i++)await refused(there.signIn({email:mail,password:'wrong password'}),'account_sign_in_failed',401);
+ await refused(there.signIn({email:mail,password:PASSWORD}),'account_rate_limited',429);
+ await refused(here.signIn({email:mail,password:PASSWORD}),'account_rate_limited',429);
+ // Signing in over and over with the right password is stopped as well: each check costs the Center.
+ const busy=await one.browser('203.0.113.61');
+ for(let i=0;i<30;i++)await busy.signIn({email:mail,password:PASSWORD});
+ await refused(busy.signIn({email:mail,password:PASSWORD}),'account_rate_limited',429);
+ // An account keeps its twenty newest sessions.
+ assert.equal((await f.accounts.find(f.owner,{email:mail})).accounts[0].sessions,20);
+});
+
+test('no session starts for a password that has just been replaced or an account that has just been disabled',async()=>{
+ const f=await setup(),site=await f.site(),browser=await site.browser(),mail=address();
+ await browser.register({email:mail,password:PASSWORD});
+ const id=await accountId(f,mail),c=await f.accounts.context(site.siteId,site.proxy());
+ const [{passwordHash:checked}]=await db.$queryRawUnsafe('SELECT "passwordHash" FROM rssd_accounts WHERE id=$1',id);
+ // A sign-in checked the old password; before its session is written, the password is changed elsewhere.
+ await browser.changePassword({current:PASSWORD,password:'a new password'});
+ await refused(f.accounts.open(c,{id},checked),'account_sign_in_failed',401);
+ const [{passwordHash:current}]=await db.$queryRawUnsafe('SELECT "passwordHash" FROM rssd_accounts WHERE id=$1',id);
+ await f.accounts.setStatus(f.owner,id,{status:'disabled'});
+ await refused(f.accounts.open(c,{id},current),'account_sign_in_failed',401);
+ assert.equal((await f.accounts.find(f.owner,{email:mail})).accounts[0].sessions,0);
 });
 
 test('changing the password needs the current one and ends every other session',async()=>{
@@ -192,8 +227,12 @@ test('sites in one pool share accounts but not sessions, and pools are apart',as
  assert.deepEqual(overview.pools.map(pool=>[pool.id,pool.accounts,pool.sites.sort()]),[['others',1,[apart.siteId]],['readers',1,[one.siteId,two.siteId].sort()]]);
  assert.deepEqual(overview.recent.map(row=>row.email),[mail,mail]);
  assert(!JSON.stringify(overview).includes('scrypt'));
- assert.deepEqual(overview.sites.find(site=>site.siteId===one.siteId).account,{workspaceId:'research',enabled:true,pool:'readers',registration:true});
- await refused(f.accounts.save(f.owner,one.siteId,{pool:'others'}),'account_pool_fixed',409);
+ assert.deepEqual(overview.sites.find(site=>site.siteId===one.siteId).account,{workspaceId:'research',enabled:true,settings:{pool:'readers',registration:true}});
+ await refused(f.accounts.save(f.owner,one.siteId,{settings:{pool:'others'}}),'account_pool_fixed',409);
+ await refused(f.accounts.save(f.owner,one.siteId,{settings:{anything:1}}),'invalid_request',400);
+ // Changing one setting keeps the other.
+ assert.deepEqual((await f.accounts.save(f.owner,one.siteId,{settings:{registration:false}})).settings,{pool:'readers',registration:false});
+ await refused(f.accounts.find(f.owner,{email:'not an address'}),'invalid_request',400);
  // Another organization sees and reaches none of it.
  const stranger={orgId:randomUUID(),userId:'other',admin:true,workspaceIds:null},id=await accountId(f,mail);
  assert.deepEqual((await f.accounts.find(stranger,{email:mail})).accounts,[]);

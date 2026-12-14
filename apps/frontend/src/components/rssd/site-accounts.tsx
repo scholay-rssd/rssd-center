@@ -11,11 +11,11 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const when = (value?: string | null) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—');
 
 function AccountDrawer({ api, site, registry, pools, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; pools: Row[]; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
-  const account: Row | null = site.account;
+  const account: Row | null = site.account, pool: string | undefined = account?.settings.pool;
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const submit = (values: FormData) => {
     setBusy(true); setError('');
-    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', pool: account?.pool || values.get('pool'), registration: values.get('registration') === 'on' })
+    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings: { pool: pool || values.get('pool'), registration: values.get('registration') === 'on' } })
       .then(async result => { await onSaved(`${site.siteId} 的账号服务已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
       .catch(e => setError(message(e))).finally(() => setBusy(false));
   };
@@ -27,9 +27,9 @@ function AccountDrawer({ api, site, registry, pools, onClose, onSaved }: { api: 
       <form className="cp-detail-form ca-form" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
         <label className="ca-check"><input type="checkbox" name="enabled" defaultChecked={Boolean(account?.enabled)} />开通</label>
         <label>所属工作空间<select name="workspaceId" required defaultValue={account?.workspaceId || ''}><option value="" disabled>请选择</option>{registry.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
-        {account ? <p>用户池：<strong>{account.pool}</strong><small>　站点开通后不能换用户池。</small></p>
+        {pool ? <p>用户池：<strong>{pool}</strong><small>　站点开通后不能换用户池。</small></p>
           : <label>用户池<input name="pool" required pattern="[a-z][a-z0-9-]{1,48}" list="rssd-account-pools" placeholder="例如：scholay" /><datalist id="rssd-account-pools">{pools.map(pool => <option key={pool.id} value={pool.id} />)}</datalist><small>填同一个用户池的站点共用账号；不同用户池互不相通。保存后不能更改。</small></label>}
-        <label className="ca-check"><input type="checkbox" name="registration" defaultChecked={account ? Boolean(account.registration) : true} />允许访客自行注册</label>
+        <label className="ca-check"><input type="checkbox" name="registration" defaultChecked={account ? Boolean(account.settings.registration) : true} />允许访客自行注册</label>
         <footer><button className="cp-primary" disabled={busy}>保存</button></footer>
       </form>
     </div>
@@ -83,8 +83,8 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
         <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
           <td><strong>{row.siteId}</strong></td>
           <td><span className="cp-state">{!row.account ? '未设置' : row.account.enabled ? '已开通' : '未开通'}</span>{row.account && <small>{spaceName(row.account.workspaceId)}</small>}</td>
-          <td>{row.account ? <>{row.account.pool}<small>{data!.pools.find(pool => pool.id === row.account.pool)?.accounts ?? 0} 个账号</small></> : '—'}</td>
-          <td>{row.account ? (row.account.registration ? '开放' : '关闭') : '—'}</td>
+          <td>{row.account ? <>{row.account.settings.pool}<small>{data!.pools.find(pool => pool.id === row.account.settings.pool)?.accounts ?? 0} 个账号</small></> : '—'}</td>
+          <td>{row.account ? (row.account.settings.registration ? '开放' : '关闭') : '—'}</td>
           <td><button className="cp-text-button" onClick={() => { setNotice(''); setOpen(row.siteId); }}>账号设置</button></td>
         </tr>)}</tbody>
       </table>

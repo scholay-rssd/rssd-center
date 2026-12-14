@@ -26,12 +26,12 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
 | GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, signed-in or not, own key or not |
-| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `pool`, `registration`. Omitted fields keep their stored values. A site keeps the pool it started with |
+| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`). Omitted fields keep their stored values. A site keeps the pool it started with |
 | GET /site-accounts | Pools with their account counts and sites, the 20 latest registrations, and each registered site's account service |
 | GET /site-accounts/search | `email`. The organization's accounts with that address, one per pool, each with its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
 | POST /site-accounts/:id/revoke | Ends the account's sessions |
-| POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces an older one |
+| POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces every earlier one |
 
 A site ID is lowercase letters, digits and hyphens. A site belongs to the
 organization that registered it.
@@ -151,21 +151,41 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`
 
 The visitor cookie and its `csrf` value are the ones the AI relay uses. Every
 POST must carry that cookie, the site's own `Origin` and `X-RSSD-CSRF`. The
-proxy must pass the Center's `Set-Cookie` through unchanged.
+proxy must pass the Center's `Set-Cookie` through unchanged. A page that has no
+visitor cookie yet must not fetch the two `session` routes at the same moment:
+each would issue a cookie, the browser keeps one, and the `csrf` from the other
+answer stops matching. Fetch one and wait for it.
 
 A session is `__Host-rssd-account-SITE`: HttpOnly, Secure, SameSite=Lax, path
 `/`, 60 days. Its value is a random token. The Center keeps the token's hash
-and can end a session at any time.
+and can end a session at any time. An account keeps its 20 newest sessions.
+No session starts for a password that was replaced, or an account that was
+disabled, between the check and the start.
 
 An address is trimmed and lowercased. A password has 8 to 200 characters and is
 stored as a salted scrypt hash.
 
-Limits, counted in `rssd_service_guard`: 10 registrations an hour from one
-address. 30 failed sign-ins in 15 minutes from one address and 10 for one email;
-beyond that even the right password waits. 10 wrong current passwords in 15
-minutes for one account. 10 reset attempts an hour from one address. A failed
-sign-in answers the same whether the address is unknown, the password wrong or
-the account disabled. Registering an address that is taken does say so.
+Limits, counted in `rssd_service_guard`:
+
+| What | Limit |
+| --- | --- |
+| Registrations from one network address | 3 an hour and 5 a day |
+| Sign-in attempts from one network address, right or wrong | 30 in 15 minutes |
+| Failed sign-ins for one email from one network address | 10 in 15 minutes |
+| Failed sign-ins for one email from anywhere | 100 an hour |
+| Password changes for one account, right or wrong | 10 in 15 minutes |
+| Reset attempts from one network address | 10 an hour |
+
+Beyond a limit even the right password waits. The limits on an email or an
+account are counted for the pool, so a second site of the pool is not a second
+set of attempts. A failed sign-in answers the same whether the address is
+unknown, the password wrong or the account disabled. Registering an address
+that is taken does say so.
+
+Because an address is not confirmed, an account is cheap to make, and every
+account has its own `dailySignedIn` allowance at the AI relay. The registration
+limit is what bounds that: one network address can reach five accounts' worth a
+day. The site's upstream budget remains the ceiling on cost.
 
 `rssd_audit` records registration, sign-in, password change and reset, and the
 owner's disabling, enabling, ending of sessions and creation of a reset code.
