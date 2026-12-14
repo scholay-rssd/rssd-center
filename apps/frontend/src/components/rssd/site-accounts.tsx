@@ -6,6 +6,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { Drawer } from './view/center/preview/parts';
 import type { RssdApi } from './api';
 
+// The clients of a site, one per line: id | name | redirect URIs separated by spaces.
+const clientLines = (list?: Row[]) => (list || []).map(c => [c.id, c.name, c.redirectUris.join(' ')].join(' | ')).join('\n');
+const clientList = (text: string) => text.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+  const [id = '', name = '', uris = ''] = line.split('|').map(part => part.trim());
+  return { id, name, redirectUris: uris.split(/\s+/).filter(Boolean) };
+});
+
 type Row = Record<string, any>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const when = (value?: string | null) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—');
@@ -15,7 +22,7 @@ function AccountDrawer({ api, site, registry, pools, onClose, onSaved }: { api: 
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const submit = (values: FormData) => {
     setBusy(true); setError('');
-    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings: { pool: pool || values.get('pool'), registration: values.get('registration') === 'on' } })
+    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings: { pool: pool || values.get('pool'), registration: values.get('registration') === 'on', clients: clientList(String(values.get('clients') || '')) } })
       .then(async result => { await onSaved(`${site.siteId} 的账号服务已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
       .catch(e => setError(message(e))).finally(() => setBusy(false));
   };
@@ -30,6 +37,8 @@ function AccountDrawer({ api, site, registry, pools, onClose, onSaved }: { api: 
         {pool ? <p>用户池：<strong>{pool}</strong><small>　站点开通后不能换用户池。</small></p>
           : <label>用户池<input name="pool" required pattern="[a-z][a-z0-9-]{1,48}" list="rssd-account-pools" placeholder="例如：scholay" /><datalist id="rssd-account-pools">{pools.map(pool => <option key={pool.id} value={pool.id} />)}</datalist><small>填同一个用户池的站点共用账号；不同用户池互不相通。保存后不能更改。</small></label>}
         <label className="ca-check"><input type="checkbox" name="registration" defaultChecked={account ? Boolean(account.settings.registration) : true} />允许访客自行注册</label>
+        <label>客户端应用<textarea name="clients" rows={3} spellCheck={false} defaultValue={clientLines(account?.settings.clients)} placeholder="ime | 输入法 | xsime://sign-in" />
+          <small>不是网页的应用（输入法、手机应用）让用户在本站登录时用。每行一个：标识 | 名称 | 回调地址，多个回调地址用空格分开。回调地址只能是应用自己的协议，或本机地址（http://127.0.0.1）。从这里删掉一个应用，它已有的登录在下次续期时失效。</small></label>
         <footer><button className="cp-primary" disabled={busy}>保存</button></footer>
       </form>
     </div>

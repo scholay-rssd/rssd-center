@@ -26,7 +26,7 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
 | GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, signed-in or not, own key or not |
-| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`). Omitted fields keep their stored values. A site keeps the pool it started with |
+| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`). Omitted fields keep their stored values. A site keeps the pool it started with |
 | GET /site-accounts | Pools with their account counts and sites, the 20 latest registrations, and each registered site's account service |
 | GET /site-accounts/search | `email`. The organization's accounts with that address, one per pool, each with its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
@@ -122,8 +122,8 @@ The account service tells the relay who a caller is: a request that carries a
 live account session of the same site counts against `dailySignedIn`, by
 account, on whatever browser. Where the site's account service is off, every
 caller is anonymous. A browser request still needs the visitor cookie, the
-site's `Origin` and the CSRF value. A client that presents its own user token
-(not built yet) is not a browser page and needs neither.
+site's `Origin` and the CSRF value. A client that presents its user's access
+token (see Clients, under Accounts) is not a browser page and needs neither.
 
 ## Accounts
 
@@ -136,7 +136,7 @@ nothing under `/rssd`.
 This version sends no mail. An address is not confirmed, so it identifies an
 account and proves nothing about who registered it. A forgotten password is
 reset with a code the owner creates and hands over. Confirmation and recovery
-by mail, and sign-in for clients that are not web pages, are not built.
+by mail are not built.
 
 The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`:
 
@@ -187,8 +187,10 @@ account has its own `dailySignedIn` allowance at the AI relay. The registration
 limit is what bounds that: one network address can reach five accounts' worth a
 day. The site's upstream budget remains the ceiling on cost.
 
-`rssd_audit` records registration, sign-in, password change and reset, and the
-owner's disabling, enabling, ending of sessions and creation of a reset code.
+`rssd_audit` records registration, sign-in, password change and reset, a
+visitor's agreeing to a client's sign-in, a client's sign-in and a replayed
+client token, and the owner's disabling, enabling, ending of sessions and
+creation of a reset code.
 
 | Code | Status | |
 | --- | --- | --- |
@@ -205,3 +207,70 @@ owner's disabling, enabling, ending of sessions and creation of a reset code.
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
 `rssd_account_codes`.
+
+### Clients
+
+A client is an application that is not a page of the site: an input method, a
+phone application. It signs its user in through the site's own pages and then
+calls the site's `/api/` routes itself, with a token in place of the cookie.
+The site's proxy adds the site credential as for any other request, so a client
+never reaches the Center directly and holds nothing but its user's tokens.
+
+The owner lists a site's clients in the account settings (`settings.clients`,
+at most 10): `id`, `name` (shown to the visitor) and one to five `redirectUris`.
+A redirect URI is the client's own URL scheme (`xsime://sign-in`) or a port on
+the device itself (`http://127.0.0.1:PORT/…`, `localhost`, `[::1]`); it is
+matched exactly. Schemes that a browser or the system answers to are refused,
+and so is anything with `http` in the scheme or a user name in the address. A client has no secret: a secret shipped inside an application
+is not one. PKCE is what ties a code to the client that asked for it.
+
+| Step | Who | Call |
+| --- | --- | --- |
+| 1 | Client | Makes a `codeVerifier` (43 to 128 characters of `A-Z a-z 0-9 - . _ ~`) and a `state`, and opens the system browser at the site's sign-in page with `client_id`, `redirect_uri`, `code_challenge` (base64url of the verifier's SHA-256), `code_challenge_method=S256` and `state` |
+| 2 | Site page | POST /api/account/authorize/check with `clientId`, `redirectUri`, `codeChallenge`, `codeChallengeMethod`, `state`. Returns `client` (`{id,name}`), `signedIn`, `account`. The page has the visitor sign in if needed and shows who is asking |
+| 3 | Site page | When the visitor agrees: POST /api/account/authorize with the same five fields. Returns `callback`, the redirect URI with `code` and `state` added; the page sends the browser there |
+| 4 | Client | Checks `state`, then POST /api/account/token with `grantType: "authorization_code"`, `code`, `codeVerifier`, `clientId`, `redirectUri` and optionally `deviceName`. Returns `tokenType` (`Bearer`), `accessToken`, `expiresIn` (seconds), `refreshToken`, `account` |
+| 5 | Client | Calls `/api/ai/session`, `/api/ai/chat` and `GET /api/account/me` with `Authorization: Bearer ACCESS` |
+| 6 | Client | Before the access token ends, or on `account_token_invalid`: POST /api/account/token with `grantType: "refresh_token"`, `refreshToken`, `clientId`. Returns the same shape with new tokens |
+| 7 | Client | To sign out: POST /api/account/token/revoke with `refreshToken` |
+
+Steps 2 and 3 are page calls: visitor cookie, `Origin` and `X-RSSD-CSRF` as for
+the other account routes, and step 3 needs a signed-in visitor. Steps 4 to 7
+carry no cookie, `Origin` or CSRF value, and the AI relay issues no visitor
+cookie to a client.
+
+- A code lasts 5 minutes. It works only on the site that issued it, with the
+  client, redirect URI and verifier it was issued for, and the first attempt
+  to trade it at a site of its pool spends it, right or wrong.
+- An access token lasts one hour, or until the next refresh if that comes
+  first. A refresh token lasts 90 days from its last use. A refresh replaces
+  both tokens: keep the new pair, the old pair is dead at once, so a client
+  refreshes in one place and not while a request of its own is under way.
+- The Center remembers every refresh token a sign-in has used up
+  (`rssd_account_spent_tokens`, hashes). If one of them is presented again,
+  it was copied or replayed, so that client's sign-in ends and `rssd_audit`
+  records `account.client-token-replayed`. A client that loses the answer to a
+  refresh therefore has to sign its user in again.
+- A code is written, and a code is traded for tokens, while holding the
+  account's row, as is the ending of an account's sessions. So a password
+  change or "sign out everywhere" leaves neither a code nor a client sign-in
+  that was being made at the same moment.
+- Tokens are random strings (`rssd_at_…`, `rssd_rt_…`). The Center keeps their
+  hashes, in `rssd_account_sessions` rows of kind `client`; they count toward
+  the account's 20 sessions, of which the least recently used make way.
+- A password change or reset, the owner's "sign out everywhere" and disabling
+  the account end every client's tokens and any unused code. Removing a client
+  from the site's list ends its sign-ins at their next refresh.
+- A request with an `Authorization: Bearer` header is judged by that token
+  alone, whatever cookies it carries. One whose token is not good is refused with
+  `account_token_invalid`, at the AI relay too; it is never served as an
+  anonymous visitor. A signed-in client is counted against `dailySignedIn`
+  like a signed-in browser, under the same account.
+- Limits: 60 token calls in 15 minutes from one network address, 20 agreed
+  sign-ins an hour for one account.
+
+| Code | Status | |
+| --- | --- | --- |
+| `account_client_unknown` | 400 | The client or its redirect URI is not in the site's list |
+| `account_grant_invalid` | 400 | The code or refresh token is not good: start the sign-in again |
+| `account_token_invalid` | 401 | No access token, or one that is not good: refresh it |

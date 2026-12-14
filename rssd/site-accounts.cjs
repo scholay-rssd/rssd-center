@@ -7,11 +7,18 @@
 // mail: an address is not verified, and a forgotten password is reset with a
 // one-time code the owner hands over. The Center stores a password's scrypt
 // hash and only hashes of session tokens and codes.
-const {randomBytes,randomUUID,scrypt,timingSafeEqual}=require('node:crypto');
+//
+// A client that is not a page of the site (an input method, a phone
+// application) signs its user in through the site's own pages: the
+// authorization-code flow with PKCE, approved by the signed-in visitor. It
+// then holds a short-lived access token and a refresh token that is replaced
+// each time it is used. The owner lists a site's clients in its settings.
+const {randomBytes,randomUUID,scrypt,timingSafeEqual,createHash}=require('node:crypto');
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20;
+const CLIENT_CODE_MS=5*MINUTE,ACCESS_MS=HOUR,REFRESH_MS=90*DAY;
 const SCRYPT={N:16384,r:8,p:1,length:32};
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
@@ -42,13 +49,44 @@ function password(value){
  return value;
 }
 function poolId(value){if(typeof value!=='string'||!/^[a-z][a-z0-9-]{1,48}$/.test(value))fail('Invalid account pool',400,'invalid_request');return value;}
+// Where a client is sent back to with its code: its own URL scheme, or a port on the device itself.
+// Never a web address, which would hand the code to whoever serves it.
+function redirectUri(value){
+ if(typeof value!=='string'||value.length>300||/[\s#]/.test(value))fail('Invalid redirect URI',400,'invalid_request');
+ let url;try{url=new URL(value);}catch{fail('Invalid redirect URI',400,'invalid_request');}
+ const scheme=url.protocol.slice(0,-1),refuse=()=>fail('A redirect URI is the client\'s own scheme or a loopback address',400,'invalid_request');
+ if(url.username||url.password)refuse();
+ if(scheme==='http'){if(!['127.0.0.1','localhost','[::1]'].includes(url.hostname))refuse();}
+ // Not a scheme a browser or the system answers to: some of those open a web address, which would carry the code away.
+ else if(!/^[a-z][a-z0-9+.-]{2,39}$/.test(scheme)||scheme.includes('http')||OTHERS_SCHEMES.has(scheme))refuse();
+ return value;
+}
+const OTHERS_SCHEMES=new Set(['javascript','data','file','blob','about','mailto','tel','sms','ftp','ws','wss','vbscript','intent','view-source','jar','chrome','googlechrome','googlechromes',
+ 'microsoft-edge','edge','firefox','opera','brave','safari','itms','itms-apps','itms-services','market','android-app','ms-settings','content','filesystem','resource']);
+function clients(input){
+ if(!Array.isArray(input)||input.length>10)fail('clients is a list of at most 10',400,'invalid_request');
+ const list=input.map(item=>{
+  p.object(item,'client');
+  if(Object.keys(item).some(key=>!['id','name','redirectUris'].includes(key)))fail('Unknown client setting',400,'invalid_request');
+  if(typeof item.id!=='string'||!/^[a-z][a-z0-9-]{1,48}$/.test(item.id))fail('Invalid client id',400,'invalid_request');
+  if(!Array.isArray(item.redirectUris)||!item.redirectUris.length||item.redirectUris.length>5)fail('A client has one to five redirect URIs',400,'invalid_request');
+  const name=p.text(item.name,'client name',100);if(/[|\r\n]/.test(name))fail('A client name has no | and no line break',400,'invalid_request');
+  return {id:item.id,name,redirectUris:[...new Set(item.redirectUris.map(redirectUri))]};
+ });
+ if(new Set(list.map(item=>item.id)).size!==list.length)fail('Client ids must differ',400,'invalid_request');
+ return list;
+}
 function settings(input,previous={}){
  p.object(input,'account settings');
- if(Object.keys(input).some(key=>!['pool','registration'].includes(key)))fail('Unknown account setting',400,'invalid_request');
- const value={pool:poolId(input.pool??previous.pool),registration:input.registration??previous.registration??true};
+ if(Object.keys(input).some(key=>!['pool','registration','clients'].includes(key)))fail('Unknown account setting',400,'invalid_request');
+ const value={pool:poolId(input.pool??previous.pool),registration:input.registration??previous.registration??true,clients:clients(input.clients??previous.clients??[])};
  if(typeof value.registration!=='boolean')fail('registration must be true or false',400,'invalid_request');
  return value;
 }
+const challengeOf=verifier=>createHash('sha256').update(verifier).digest('base64url');
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const opaque=prefix=>prefix+randomBytes(32).toString('base64url');
+const GRANT=['请重新登录',400,'account_grant_invalid'];
 function fields(body,names){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>!names.includes(key)))fail('请求格式不正确',400,'account_invalid_request');
  return body;
@@ -77,7 +115,7 @@ class SiteAccounts{
    FROM rssd_account_pools o LEFT JOIN rssd_accounts a ON a."orgId"=o."orgId" AND a."poolId"=o.id WHERE o."orgId"=$1 GROUP BY o.id ORDER BY o.id`,ctx.orgId);
   const recent=await q(this.db,'SELECT id,"poolId",email,status,"createdSiteId","createdAt" FROM rssd_accounts WHERE "orgId"=$1 ORDER BY "createdAt" DESC,id LIMIT 20',ctx.orgId);
   return {pools:pools.map(pool=>({...pool,sites:services.filter(row=>row.service==='account'&&row.config.pool===pool.id).map(row=>row.siteId)})),recent,
-   sites:sites.map(site=>{const row=services.find(item=>item.siteId===site.siteId&&item.service==='account');return {siteId:site.siteId,account:row?{workspaceId:row.workspaceId,enabled:row.enabled,settings:row.config}:null};})};
+   sites:sites.map(site=>{const row=services.find(item=>item.siteId===site.siteId&&item.service==='account');return {siteId:site.siteId,account:row?{workspaceId:row.workspaceId,enabled:row.enabled,settings:{clients:[],...row.config}}:null};})};
  }
  async find(ctx,query){
   admin(ctx);let address;try{address=email(query?.email);}catch{fail('Invalid email',400,'invalid_request');}
@@ -89,7 +127,17 @@ class SiteAccounts{
   admin(ctx);p.id(id,'account');
   return await one(this.db,'SELECT id,"poolId",email,status FROM rssd_accounts WHERE id=$1 AND "orgId"=$2',id,ctx.orgId)||fail('Account not found',404,'not_found');
  }
- revokeAll(accountId){return x(this.db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE "accountId"=$1 AND "revokedAt" IS NULL',accountId);}
+ // Ends every web session and every client's tokens, and drops client codes that were not exchanged yet.
+ // It holds the account's row while it does, as does everything that starts a client's sign-in (authorize, tradeCode),
+ // so none of those can slip a code or a session in around it.
+ revokeAll(accountId){
+  return this.locked(accountId,async db=>{
+   const revoked=await x(db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE "accountId"=$1 AND "revokedAt" IS NULL',accountId);
+   await x(db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1 AND kind=$2',accountId,'client');
+   return revoked;
+  });
+ }
+ locked(accountId,work){return this.store.transaction(async db=>{await q(db,'SELECT id FROM rssd_accounts WHERE id=$1 FOR UPDATE',accountId);return work(db);});}
  async setStatus(ctx,id,input){
   const account=await this.owned(ctx,id),status=input?.status;
   if(!['active','disabled'].includes(status))fail('status is active or disabled',400,'invalid_request');
@@ -139,13 +187,18 @@ class SiteAccounts{
    SELECT $1,a.id,$3,'web',$4,$5,$6::timestamptz,$6::timestamptz FROM rssd_accounts a WHERE a.id=$2 AND a."passwordHash"=$7 AND a.status='active'`,
    randomUUID(),account.id,c.siteId,p.hash(token),now+SESSION_MS,at,passwordHash);
   if(!made)fail('请重新登录',401,'account_sign_in_failed');
-  // Sessions that have ended are not kept, and an account holds at most MAX_SESSIONS: the oldest make way.
-  await x(this.db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1 AND ("revokedAt" IS NOT NULL OR expires<=$2)',account.id,now);
-  await x(this.db,`DELETE FROM rssd_account_sessions WHERE id IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1 ORDER BY "createdAt" DESC,id OFFSET $2)`,account.id,MAX_SESSIONS);
+  await this.prune(account.id,now);
   await x(this.db,'UPDATE rssd_accounts SET "lastSignInAt"=$2::timestamptz WHERE id=$1',account.id,at);
   return {name:cookieName(c.siteId),value:token,maxAge:SESSION_MS};
  }
  // Every change must come from the site's own pages, with the visitor's token.
+ // Sessions that have ended are not kept, and an account holds at most MAX_SESSIONS, web and client together: the oldest make way.
+ async prune(accountId,now){
+  await x(this.db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1 AND ("revokedAt" IS NOT NULL OR expires<=$2)',accountId,now);
+  // Least recently used first: a client that refreshes every day is not the one to go.
+  await x(this.db,`DELETE FROM rssd_account_sessions WHERE id IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1 ORDER BY "lastSeenAt" DESC,"createdAt" DESC,id OFFSET $2)`,accountId,MAX_SESSIONS);
+  await x(this.db,'DELETE FROM rssd_account_spent_tokens WHERE expires<=$1 OR "sessionId" NOT IN (SELECT id FROM rssd_account_sessions)',now);
+ }
  page(c,headers,cookies){
   const visitor=this.services.visitor(c,cookies);
   if(!this.services.sameSite(c,headers,visitor))fail('请刷新页面后重试',403,'account_session_required');
@@ -234,14 +287,137 @@ class SiteAccounts{
   return {clearCookie:cookieName(siteId),body:{signedIn:false,account:null}};
  }
 
- // For other services of the same site (the AI relay): who the request's session cookie names.
+ // --- clients ---------------------------------------------------------
+
+ // What a client asks for when it sends its user to the site: checked against the site's list of clients.
+ asked(c,body){
+  const input=fields(body,['clientId','redirectUri','codeChallenge','codeChallengeMethod','state']);
+  const client=(c.config.clients||[]).find(item=>item.id===input.clientId);
+  if(!client||!client.redirectUris.includes(input.redirectUri))fail('这个应用没有在本站登记',400,'account_client_unknown');
+  if(input.codeChallengeMethod!=='S256'||typeof input.codeChallenge!=='string'||!/^[-_A-Za-z0-9]{43}$/.test(input.codeChallenge)
+   ||typeof input.state!=='string'||!/^[-._~A-Za-z0-9]{8,200}$/.test(input.state))fail('登录请求不完整，请回到应用重新开始',400,'account_invalid_request');
+  return {client,input};
+ }
+ // The site's page shows which client is asking before the visitor agrees.
+ async authorizeCheck(siteId,headers,cookies,body){
+  const c=await this.context(siteId,headers);this.page(c,headers,cookies);
+  const {client}=this.asked(c,body),account=await this.signedIn(c,c.config.pool,cookies);
+  return {body:{client:{id:client.id,name:client.name},signedIn:Boolean(account),account:account?shown(account):null}};
+ }
+ // The signed-in visitor agrees. The answer is the address that takes the code back to the client.
+ async authorize(siteId,headers,cookies,body){
+  const c=await this.context(siteId,headers);this.page(c,headers,cookies);
+  const {client,input}=this.asked(c,body),account=await this.signedIn(c,c.config.pool,cookies);
+  if(!account)fail('请先登录',401,'account_sign_in_required');
+  await this.limit(this.pool(c),'account:authorize:'+account.id,20,HOUR);
+  const code=opaque('rssd_code_'),now=this.services.now();
+  await x(this.db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1 AND kind=$2 AND (expires<=$3 OR "usedAt" IS NOT NULL)',account.id,'client',now);
+  // Only while the session that agreed is still good: a password change or "sign out everywhere" that got in first leaves no code behind.
+  const made=await this.locked(account.id,db=>x(db,`INSERT INTO rssd_account_codes (id,"accountId",kind,"codeHash",expires,details)
+   SELECT $1,s."accountId",'client',$3,$4,$5::jsonb FROM rssd_account_sessions s WHERE s.id=$2 AND s."revokedAt" IS NULL`,randomUUID(),account.sessionId,p.hash(code),now+CLIENT_CODE_MS,
+   JSON.stringify({siteId,clientId:client.id,redirectUri:input.redirectUri,challenge:input.codeChallenge})));
+  if(!made)fail('请先登录',401,'account_sign_in_required');
+  await this.audit(c.orgId,'account:'+account.id,'account.client-authorize',{accountId:account.id,poolId:c.config.pool,siteId,clientId:client.id});
+  const callback=new URL(input.redirectUri);callback.searchParams.set('code',code);callback.searchParams.set('state',input.state);
+  return {body:{callback:callback.toString()}};
+ }
+ // The client's own call: no cookie, no page. It trades the code, or its refresh token, for tokens.
+ async token(siteId,headers,body){
+  const c=await this.context(siteId,headers);
+  await this.limit(c,'account:token:'+c.clientIp,60,15*MINUTE);
+  if(body?.grantType==='authorization_code')return this.tradeCode(c,siteId,fields(body,['grantType','code','codeVerifier','clientId','redirectUri','deviceName']));
+  if(body?.grantType==='refresh_token')return this.refresh(c,siteId,fields(body,['grantType','refreshToken','clientId']));
+  fail('请求格式不正确',400,'account_invalid_request');
+ }
+ async tradeCode(c,siteId,input){
+  if(typeof input.code!=='string'||!/^rssd_code_[-_A-Za-z0-9]{43}$/.test(input.code))fail(...GRANT);
+  if(input.deviceName!==undefined&&(typeof input.deviceName!=='string'||!input.deviceName.trim()||input.deviceName.length>100||/[\x00-\x1f\x7f]/.test(input.deviceName)))fail('请求格式不正确',400,'account_invalid_request');
+  const hash=p.hash(input.code),now=this.services.now(),at=new Date(now).toISOString();
+  const owner=await one(this.db,'SELECT "accountId" FROM rssd_account_codes WHERE "codeHash"=$1 AND kind=$2',hash,'client');
+  if(!owner)fail(...GRANT);
+  const access=opaque('rssd_at_'),refresh=opaque('rssd_rt_');
+  // Under the account's lock, so that revokeAll comes wholly before (the code is gone) or wholly after (the session is ended).
+  const account=await this.locked(owner.accountId,async db=>{
+   // A code that reaches this site is spent by the first attempt to trade it, right or wrong.
+   const row=await one(db,`UPDATE rssd_account_codes k SET "usedAt"=CURRENT_TIMESTAMP FROM rssd_accounts a
+    WHERE k."codeHash"=$1 AND k.kind='client' AND k."usedAt" IS NULL AND k.expires>$2 AND a.id=k."accountId" AND a."orgId"=$3 AND a."poolId"=$4 AND a.status='active'
+    RETURNING a.id,a.email,k.details`,hash,now,c.orgId,c.config.pool);
+   const d=row?.details;
+   if(!d||d.siteId!==siteId||d.clientId!==input.clientId||d.redirectUri!==input.redirectUri||typeof input.codeVerifier!=='string'||!/^[-._~A-Za-z0-9]{43,128}$/.test(input.codeVerifier)
+    ||!same(challengeOf(input.codeVerifier),d.challenge)||!(c.config.clients||[]).some(item=>item.id===d.clientId))return null;
+   await x(db,`INSERT INTO rssd_account_sessions (id,"accountId","siteId",kind,"tokenHash",expires,"createdAt","lastSeenAt","clientId","accessHash","accessExpires","deviceName")
+    VALUES ($1,$2,$3,'client',$4,$5,$6::timestamptz,$6::timestamptz,$7,$8,$9,$10::text)`,randomUUID(),row.id,siteId,p.hash(refresh),now+REFRESH_MS,at,d.clientId,p.hash(access),now+ACCESS_MS,input.deviceName?.trim()??null);
+   await x(db,'UPDATE rssd_accounts SET "lastSignInAt"=$2::timestamptz WHERE id=$1',row.id,at);
+   return {...row,clientId:d.clientId};
+  });
+  // Outside the transaction, so that a wrong attempt still leaves the code spent.
+  if(!account)fail(...GRANT);
+  await this.prune(account.id,now);
+  await this.audit(c.orgId,'account:'+account.id,'account.client-sign-in',{accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId});
+  return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:shown(account)}};
+ }
+ // A refresh token is used once: each use replaces it, and the access token that came with it. Every token a
+ // sign-in has used up is remembered. One of those shown again has been copied or replayed, so that client's
+ // sign-in ends and the user signs in again.
+ async refresh(c,siteId,input){
+  if(typeof input.refreshToken!=='string'||!/^rssd_rt_[-_A-Za-z0-9]{43}$/.test(input.refreshToken)||typeof input.clientId!=='string')fail(...GRANT);
+  const old=p.hash(input.refreshToken),access=opaque('rssd_at_'),refresh=opaque('rssd_rt_'),now=this.services.now();
+  const row=await one(this.db,`WITH moved AS (UPDATE rssd_account_sessions s SET "tokenHash"=$1,"accessHash"=$3,"accessExpires"=$4,expires=$5,"lastSeenAt"=$6::timestamptz FROM rssd_accounts a
+    WHERE s."tokenHash"=$2 AND s.kind='client' AND s."siteId"=$7 AND s."clientId"=$8 AND s."revokedAt" IS NULL AND s.expires>$9 AND a.id=s."accountId" AND a."orgId"=$10 AND a."poolId"=$11 AND a.status='active'
+    RETURNING a.id,a.email,s.id AS "sessionId"),
+   kept AS (INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires) SELECT $2,"sessionId",$5 FROM moved)
+   SELECT id,email,"sessionId" FROM moved`,p.hash(refresh),old,p.hash(access),now+ACCESS_MS,now+REFRESH_MS,new Date(now).toISOString(),siteId,input.clientId,now,c.orgId,c.config.pool);
+  if(!row){
+   const replayed=await one(this.db,`UPDATE rssd_account_sessions s SET "revokedAt"=CURRENT_TIMESTAMP FROM rssd_account_spent_tokens t
+    WHERE t.hash=$1 AND s.id=t."sessionId" AND s.kind='client' AND s."siteId"=$2 AND s."revokedAt" IS NULL RETURNING s."accountId",s."clientId"`,old,siteId);
+   if(replayed)await this.audit(c.orgId,'account:'+replayed.accountId,'account.client-token-replayed',{accountId:replayed.accountId,poolId:c.config.pool,siteId,clientId:replayed.clientId});
+   fail(...GRANT);
+  }
+  if(!(c.config.clients||[]).some(item=>item.id===input.clientId)){await x(this.db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',row.sessionId);fail(...GRANT);}
+  return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:shown(row)}};
+ }
+ // The client signs out: its own tokens end, nothing else.
+ async tokenRevoke(siteId,headers,body){
+  const c=await this.context(siteId,headers),input=fields(body,['refreshToken']);
+  await this.limit(c,'account:token:'+c.clientIp,60,15*MINUTE);
+  if(typeof input.refreshToken==='string'&&/^rssd_rt_[-_A-Za-z0-9]{43}$/.test(input.refreshToken))
+   await x(this.db,`UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE "tokenHash"=$1 AND kind='client' AND "siteId"=$2 AND "revokedAt" IS NULL`,p.hash(input.refreshToken),siteId);
+  return {body:{signedIn:false}};
+ }
+ // The account an access token names. undefined: the request carries no such token. null: it carries one that is not good.
+ async bearer(c,pool,headers){
+  const value=headers?.authorization;
+  if(typeof value!=='string'||!/^Bearer /i.test(value))return undefined;
+  const token=value.slice(7);
+  if(!/^rssd_at_[-_A-Za-z0-9]{43}$/.test(token))return null;
+  return one(this.db,`SELECT a.id,a.email,s."clientId" FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
+   WHERE s."accessHash"=$1 AND s."siteId"=$2 AND s.kind='client' AND s."revokedAt" IS NULL AND s."accessExpires">$3 AND a."orgId"=$4 AND a."poolId"=$5 AND a.status='active'`,
+   p.hash(token),c.siteId,this.services.now(),c.orgId,pool);
+ }
+ // Who the client's access token names.
+ async me(siteId,headers){
+  const c=await this.context(siteId,headers),account=await this.bearer(c,c.config.pool,headers);
+  if(!account)fail('登录已过期',401,'account_token_invalid');
+  return {body:{account:shown(account),client:{id:account.clientId}}};
+ }
+
+ // For other services of the same site (the AI relay): who the request's access token or session cookie names.
  // `c` is that service's own context. Nobody is signed in where the account service is off.
+ // A request that shows an access token which is not good is refused, so the client knows to refresh it;
+ // it is never served as an anonymous visitor.
  async identify(c,headers,cookies){
-  if(typeof cookies?.[cookieName(c.siteId)]!=='string')return null;
+  const token=typeof headers?.authorization==='string'&&/^Bearer /i.test(headers.authorization);
+  if(!token&&typeof cookies?.[cookieName(c.siteId)]!=='string')return null;
   const row=await one(this.db,'SELECT config FROM rssd_site_services WHERE "siteId"=$1 AND service=$2 AND "orgId"=$3 AND enabled',c.siteId,'account',c.orgId);
-  if(typeof row?.config?.pool!=='string')return null;
-  const account=await this.signedIn(c,row.config.pool,cookies);
+  const pool=typeof row?.config?.pool==='string'?row.config.pool:null;
+  if(token){
+   const account=pool?await this.bearer(c,pool,headers):null;
+   if(!account)fail('登录已过期',401,'account_token_invalid');
+   return {id:account.id,client:true};
+  }
+  if(!pool)return null;
+  const account=await this.signedIn(c,pool,cookies);
   return account?{id:account.id,client:false}:null;
  }
 }
-module.exports={SiteAccounts,settings,hashPassword,verifyPassword,email,password,cookieName};
+module.exports={SiteAccounts,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName};

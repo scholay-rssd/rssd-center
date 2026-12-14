@@ -255,3 +255,31 @@ test('site account routes set the session cookie under the site\'s own domain an
  const cleared=out.headers.get('set-cookie');assert.match(cleared,/^__Host-rssd-account-fixture=;/);assert(cleared.includes('Expires=Thu, 01 Jan 1970'));assert(cleared.includes('Secure')&&cleared.includes('Path=/'));
  assert.deepEqual(await out.json(),{signedIn:false,account:null});
 });
+
+test('a client\'s token routes take no cookie, pass the Authorization header on and set none',async t=>{
+ const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');
+ const service={siteAccounts:{
+  authorize:async(site,headers,cookies,body)=>{assert.equal(cookies['__Host-rssd-account-fixture'],'rssd_acct_fixture');return {body:{callback:body.redirectUri+'?code=rssd_code_fixture&state='+body.state}};},
+  token:async(site,headers,body)=>{
+   assert.equal(site,'fixture');assert.equal(headers['x-rssd-site-token'],'fixture-token');
+   if(body.code!=='rssd_code_fixture')throw new ProtocolError('请重新登录',400,'account_grant_invalid');
+   return {body:{tokenType:'Bearer',accessToken:'rssd_at_fixture',expiresIn:3600,refreshToken:'rssd_rt_fixture',account:{email:'reader@mail.example'}}};
+  },
+  tokenRevoke:async(site,headers,body)=>{assert.equal(body.refreshToken,'rssd_rt_fixture');return {body:{signedIn:false}};},
+  me:async(site,headers)=>{if(headers.authorization!=='Bearer rssd_at_fixture')throw new ProtocolError('登录已过期',401,'account_token_invalid');return {body:{account:{email:'reader@mail.example'},client:{id:'ime'}}};},
+ }};
+ const module=await Test.createTestingModule({controllers:[RssdSiteAccountController],providers:[{provide:RssdService,useValue:service}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());
+ await app.listen(0,'127.0.0.1');t.after(()=>app.close());const base=await app.getUrl()+'/rssd/public/v1/sites/fixture/account',json={'content-type':'application/json','x-rssd-site-token':'fixture-token'};
+ const agreed=await fetch(base+'/authorize',{method:'POST',headers:{...json,cookie:'__Host-rssd-account-fixture=rssd_acct_fixture'},body:JSON.stringify({redirectUri:'xsime://sign-in',state:'s'})});
+ assert.deepEqual(await agreed.json(),{callback:'xsime://sign-in?code=rssd_code_fixture&state=s'});
+ const tokens=await fetch(base+'/token',{method:'POST',headers:json,body:JSON.stringify({grantType:'authorization_code',code:'rssd_code_fixture'})});
+ assert.equal(tokens.status,201);assert.equal(tokens.headers.get('cache-control'),'no-store');assert.equal(tokens.headers.get('set-cookie'),null);
+ assert.equal((await tokens.json()).accessToken,'rssd_at_fixture');
+ const bad=await fetch(base+'/token',{method:'POST',headers:json,body:JSON.stringify({grantType:'authorization_code',code:'other'})});
+ assert.equal(bad.status,400);assert.deepEqual(await bad.json(),{error:{code:'account_grant_invalid',message:'请重新登录'}});
+ const me=await fetch(base+'/me',{headers:{...json,authorization:'Bearer rssd_at_fixture'}});
+ assert.equal(me.status,200);assert.equal(me.headers.get('cache-control'),'no-store');assert.deepEqual(await me.json(),{account:{email:'reader@mail.example'},client:{id:'ime'}});
+ const stale=await fetch(base+'/me',{headers:json});assert.equal(stale.status,401);assert.equal((await stale.json()).error.code,'account_token_invalid');
+ assert.deepEqual(await (await fetch(base+'/token/revoke',{method:'POST',headers:json,body:JSON.stringify({refreshToken:'rssd_rt_fixture'})})).json(),{signedIn:false});
+});

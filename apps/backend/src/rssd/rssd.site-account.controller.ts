@@ -25,4 +25,10 @@ export class RssdSiteAccountController {
  @Post('/sign-out') async signOut(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.signOut(siteId,req.headers,req.cookies));}
  @Post('/password') async changePassword(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.changePassword(siteId,req.headers,req.cookies,body));}
  @Post('/password/reset') async resetPassword(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.resetPassword(siteId,req.headers,req.cookies,body));}
+ // A client signs its user in through the site's page, then calls /token itself; see rssd/SITE-SERVICES.md.
+ @Post('/authorize/check') async authorizeCheck(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.authorizeCheck(siteId,req.headers,req.cookies,body));}
+ @Post('/authorize') async authorize(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.authorize(siteId,req.headers,req.cookies,body));}
+ @Post('/token') async token(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.token(siteId,req.headers,body));}
+ @Post('/token/revoke') async tokenRevoke(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.tokenRevoke(siteId,req.headers,body));}
+ @Get('/me') async me(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.me(siteId,req.headers));}
 }
