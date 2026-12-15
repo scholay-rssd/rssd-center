@@ -33,7 +33,8 @@ test('the owner opens the account service for a site in a pool that then stays f
  // With no pool there is nobody to look up.
  expect(screen.queryByRole('form',{name:'查找账号'})).toBeNull();
  fireEvent.click(within(row).getByRole('button',{name:'账号设置'}));
- expect(screen.getByText(/现在不发邮件/)).toBeTruthy();
+ // The fixture Center has no mailer, so codes cannot be switched on.
+ expect((screen.getByLabelText('注册和找回密码用邮箱验证码') as HTMLInputElement).disabled).toBe(true);
  fireEvent.click(screen.getByLabelText('开通'));fireEvent.change(screen.getByLabelText('所属工作空间'),{target:{value:'research'}});
  fireEvent.change(screen.getByLabelText(/^用户池/),{target:{value:'readers'}});
  fireEvent.click(screen.getByRole('button',{name:'保存'}));
