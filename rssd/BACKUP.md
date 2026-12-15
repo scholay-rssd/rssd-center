@@ -38,6 +38,7 @@ Example `/etc/rssd-backup/config.json` (all values below are placeholders):
   "recipient": "age1REPLACE_WITH_OWNER_PUBLIC_RECIPIENT",
   "rcloneConfig": "/etc/rssd-backup/rclone.conf",
   "remote": "rssd-drive:RSSD-recovery",
+  "localKeep": 1,
   "databases": [
     {"label": "postiz", "container": "postiz-postgres"},
     {"label": "temporal", "container": "temporal-postgresql"}
@@ -45,15 +46,23 @@ Example `/etc/rssd-backup/config.json` (all values below are placeholders):
   "configuration": [
     {"label": "environment", "source": "/opt/postiz/.env"},
     {"label": "compose", "source": "/opt/postiz/docker-compose.yaml"},
-    {"label": "center", "source": "/opt/postiz/data/config"},
+    {"label": "center", "source": "/opt/postiz/data/config", "exclude": ["rssd/media", "rssd/labels.sqlite*"]},
     {"label": "temporal", "source": "/opt/postiz/dynamicconfig"}
   ],
-  "archives": [{"label": "uploads", "source": "/opt/postiz/data/uploads"}],
+  "sqlite": [{"label": "labels", "source": "/opt/postiz/data/config/rssd/labels.sqlite"}],
+  "archives": [
+    {"label": "uploads", "source": "/opt/postiz/data/uploads"},
+    {"label": "media", "source": "/opt/postiz/data/config/rssd/media"}
+  ],
   "articles": [{"label": "articles", "container": "postiz-postgres", "database": "postiz-db-local"}]
 }
 ```
 
 Add the separate RSSD media directory to `archives` if it is outside uploads.
+`exclude` on a `configuration` or `archives` entry lists paths relative to its
+source, or glob patterns, to leave out: a folder another entry archives by
+content (`rssd/media`) or a live SQLite file taken by an `sqlite` entry.
+Configuration is copied into every snapshot, so it must stay small.
 Do not include the backup state directory within any source directory. Article
 export requires the RSSD schema; enable it after installing the center migration.
 All Postiz databases and roles are dumped, including existing channel identities
@@ -66,13 +75,35 @@ Drive receipt before installing/enabling the supplied systemd service and timer.
 The timer runs daily at 03:30 UTC with up to 20 minutes of jitter. A host lock
 prevents overlap. Resource limits keep backup work below half one CPU and 512 MiB.
 
-Completed recovery snapshots keep the newest 3 locally, and 14 daily plus 8 weekly
+New media and article objects are encrypted into a staging folder and sent in
+batches of up to 256 MiB or 1,000 files (`batchBytes`, `batchFiles`): one rclone
+copy and one remote listing per batch, which checks the size and MD5 of every
+file before the object index records it. A first run over a few thousand
+pictures therefore takes minutes rather than hours. A restore fetches all the
+objects a snapshot needs in one call as well.
+
+A run stopped by SIGTERM (the unit's start timeout or `systemctl stop`) removes
+its work folder and records `failed`. A run killed outright leaves its work
+folder behind; the next run, holding the lock, removes it before it starts.
+
+Completed recovery snapshots keep the newest `localKeep` (default 3) locally, and 14 daily plus 8 weekly
 copies on Drive. Remote expiry uses Drive trash. Historical article/media objects
 remain archived; retention never removes objects required by surviving snapshots.
 Uploads and receipts must pass remote size and MD5 checks before retention runs.
 A missing historical object or failed upload stops cleanup and leaves the last
 successful backup available. `status.json` contains a bounded health receipt;
 never expose the configuration, token or `objects.json` through a public endpoint.
+
+The Center's health panel reads that receipt. Mount the state directory
+read-only into the Center container and name the file in
+`RSSD_BACKUP_STATUS_FILE`, for example `/var/lib/rssd-backup:/rssd-backup:ro` and
+`/rssd-backup/status.json`. Mount the directory, not the file: the backup
+replaces `status.json` by renaming a new file over it, and a single-file bind
+mount keeps showing the file it was first given. The directory holds only
+ciphertext, hashes and the receipt; the container already holds the plaintext
+it was made from. The panel
+shows `healthy` for a verified snapshot under 36 hours old, `stale` after that,
+and `running`, `failed` or `unavailable` (the file cannot be read) otherwise.
 
 ## Restore into isolation
 

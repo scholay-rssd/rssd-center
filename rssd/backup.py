@@ -4,10 +4,17 @@
 Requires Python 3.11+, age, rclone and Docker. Credentials stay in the private
 configuration files; subprocess output never includes configuration or tokens.
 """
-import argparse, contextlib, datetime as dt, hashlib, json, os, pathlib, re
-import shutil, sqlite3, subprocess, tarfile, tempfile, uuid
+import argparse, contextlib, datetime as dt, fnmatch, hashlib, json, os, pathlib, re
+import shutil, signal, sqlite3, subprocess, tarfile, tempfile, uuid
 
 STAMP = re.compile(r'^rssd-(\d{8}T\d{6}Z)-([a-f0-9]{8})\.tar\.age$')
+# New archive objects are encrypted into a staging folder and sent to the remote
+# together, one rclone call and one listing per batch instead of two per file.
+BATCH_BYTES = 256 * 1024 * 1024
+BATCH_FILES = 1000
+
+class Interrupted(Exception):
+    """Raised by SIGTERM (a systemd timeout or stop) so cleanup and status still run."""
 ARTICLE_QUERY = '''SELECT jsonb_build_object('work',to_jsonb(w),'edition',to_jsonb(e))::text
 FROM rssd_editions e JOIN rssd_works w ON w."orgId"=e."orgId" AND w.id=e."workId"
 ORDER BY e."orgId",e."workId",e.locale,e.revision'''
@@ -75,21 +82,60 @@ class Drive:
         expected = digest(source, 'md5')
         if len(rows) != 1 or rows[0].get('Size') != source.stat().st_size or remote_md5(rows[0]) != expected:
             raise RuntimeError('Remote backup checksum verification failed')
+    def upload_batch(self, directory, key):
+        """Copy every file of a flat folder into one remote folder, then check each from one listing."""
+        sources = sorted(pathlib.Path(directory).iterdir())
+        if not sources: return
+        run(self.command('copy', str(directory), self.path(key), '--transfers', '4'), stdout=subprocess.DEVNULL)
+        rows = {row['Name']: row for row in self.list(key)}
+        for source in sources:
+            row = rows.get(source.name, {})
+            if row.get('Size') != source.stat().st_size or remote_md5(row) != digest(source, 'md5'):
+                raise RuntimeError('Remote backup checksum verification failed')
     def remove(self, key): run(self.command('deletefile', self.path(key)), stdout=subprocess.DEVNULL)
     def download(self, key, destination):
         run(self.command('copyto', self.path(key), str(destination)), stdout=subprocess.DEVNULL)
+    def download_batch(self, keys, directory):
+        """Fetch objects that share one remote folder in a single rclone call."""
+        keys = sorted(set(keys))
+        if not keys: return
+        folders = {str(pathlib.PurePosixPath(key).parent) for key in keys}
+        if len(folders) != 1: raise ValueError('Batch keys must share one remote folder')
+        folder = folders.pop(); names = [pathlib.PurePosixPath(key).name for key in keys]
+        self.path(folder); [self.path(key) for key in keys]
+        directory = pathlib.Path(directory); directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        listing = directory.parent / (directory.name + '.list')
+        listing.write_text(''.join(name + '\n' for name in names), encoding='utf-8')
+        try: run(self.command('copy', self.path(folder), str(directory), '--files-from', str(listing), '--transfers', '4'), stdout=subprocess.DEVNULL)
+        finally: listing.unlink(missing_ok=True)
 
 def encrypt(config, source, output):
     run([config.get('age', 'age'), '-r', config['recipient'], '-o', str(output), str(source)], stdout=subprocess.DEVNULL)
     os.chmod(output, 0o600)
 
-def regular_files(source):
+def exclusions(item):
+    """Relative paths or glob patterns an input leaves out, such as a folder archived by another entry."""
+    patterns = item.get('exclude', [])
+    if not isinstance(patterns, list): raise ValueError('Backup exclusions must be a list')
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern.strip('/') or pattern.startswith('/') or '..' in pathlib.PurePosixPath(pattern).parts:
+            raise ValueError('Invalid backup exclusion')
+    return [pattern.strip('/') for pattern in patterns]
+
+def excluded(relative, patterns):
+    return any(fnmatch.fnmatchcase(relative, pattern) or relative.startswith(pattern + '/') for pattern in patterns)
+
+def regular_files(source, exclude=()):
     source = pathlib.Path(source)
     if source.is_symlink(): raise ValueError('Backup input cannot be a symlink')
     if source.is_file(): return [(source, source.name)]
     if not source.is_dir(): raise ValueError('Required backup input is missing')
     result = []
     for base, directories, files in os.walk(source, followlinks=False):
+        relative_base = pathlib.Path(base).relative_to(source).as_posix()
+        relative = lambda name: name if relative_base == '.' else relative_base + '/' + name
+        directories[:] = [name for name in directories if not excluded(relative(name), exclude)]
+        files = [name for name in files if not excluded(relative(name), exclude)]
         for name in directories + files:
             path = pathlib.Path(base) / name
             if path.is_symlink(): raise ValueError('Backup input contains a symlink')
@@ -99,11 +145,28 @@ def regular_files(source):
             result.append((path, path.relative_to(source).as_posix()))
     return sorted(result)
 
+def clear_leftovers(state):
+    """Remove what an earlier run left when it was killed. Callers hold the backup lock."""
+    for path in list(state.glob('partial-*')) + list(state.glob('*.tar.tmp')):
+        path = owned_child(state, path)
+        if path.is_dir(): shutil.rmtree(path)
+        else: path.unlink(missing_ok=True)
+
+def positive(config, key, default):
+    value = config.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1: raise ValueError('Backup setting ' + key + ' must be a positive integer')
+    return value
+
 def snapshot(config, remote=None):
     state = pathlib.Path(config['stateDirectory']).resolve(); state.mkdir(parents=True, exist_ok=True, mode=0o700)
     for item in config.get('configuration', []) + config.get('archives', []):
         source = pathlib.Path(item['source']).resolve()
         if state.is_relative_to(source): raise ValueError('Backup state cannot be inside a source directory')
+        exclusions(item)
+    # Local copies only speed up a restore; the host's own daily backup may already keep several.
+    local_keep = positive(config, 'localKeep', 3)
+    batch_bytes, batch_files = positive(config, 'batchBytes', BATCH_BYTES), positive(config, 'batchFiles', BATCH_FILES)
+    clear_leftovers(state)
     local = state / 'snapshots'; local.mkdir(exist_ok=True, mode=0o700)
     index_file, status_file = state / 'objects.json', state / 'status.json'
     index = json.loads(index_file.read_text()) if index_file.exists() else {}
@@ -146,7 +209,7 @@ def snapshot(config, remote=None):
             for item in config.get('configuration', []):
                 label = item['label']
                 if not re.fullmatch(r'[a-z][a-z0-9-]{0,60}', label): raise ValueError('Invalid configuration label')
-                for source, relative in regular_files(item['source']):
+                for source, relative in regular_files(item['source'], exclusions(item)):
                     destination = work / 'configuration' / label / relative
                     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                     shutil.copyfile(source, destination); os.chmod(destination, 0o600)
@@ -174,26 +237,39 @@ def snapshot(config, remote=None):
                     archives.append({'label': label, 'source': str(delta), 'articleBatch': True})
                     article_updates.append((ledger_path, ledger, added, label, delta.name))
                 else: delta.unlink()
+            staging = work / 'objects'; staging.mkdir(mode=0o700); staged = {}
+            def flush():
+                # The index records an object only after the remote listing confirmed it.
+                if not staged: return
+                remote.upload_batch(staging, 'objects')
+                for sha, entry in staged.items():
+                    index[sha] = entry
+                    remote_objects[entry['key'].split('/')[-1]] = {'Hashes': {'md5': entry['md5']}, 'Size': entry['bytes']}
+                write_json(index_file, index)
+                for path in staging.iterdir(): path.unlink()
+                staged.clear()
             for item in archives:
                 label = item['label']
                 if not re.fullmatch(r'[a-z][a-z0-9-]{0,60}', label): raise ValueError('Invalid archive label')
-                for source, relative in regular_files(item['source']):
+                for source, relative in regular_files(item['source'], exclusions(item)):
                     sha = digest(source)
-                    # Copy and hash the actual encrypted input; reject concurrent mutation.
-                    cached = index.get(sha, {})
-                    stored = remote_objects.get(cached.get('key', '').split('/')[-1], {})
-                    if not cached.get('md5') or remote_md5(stored) != cached['md5'] or stored.get('Size') != cached.get('bytes'):
+                    entry = staged.get(sha) or index.get(sha, {})
+                    stored = remote_objects.get(entry.get('key', '').split('/')[-1], {})
+                    if sha not in staged and (not entry.get('md5') or remote_md5(stored) != entry['md5'] or stored.get('Size') != entry.get('bytes')):
+                        # Copy and hash the actual encrypted input; reject concurrent mutation.
                         stable = work / 'object-source'; shutil.copyfile(source, stable); os.chmod(stable, 0o600)
                         if digest(stable) != sha: raise RuntimeError('Archive changed during backup; retry after the write completes')
                         encrypted = work / 'object.age'; encrypt(config, stable, encrypted)
                         encrypted_hash = digest(encrypted)
-                        key = 'objects/' + sha + '-' + encrypted_hash + '.age'; remote.upload(encrypted, key)
-                        index[sha] = {'key': key, 'sha256': encrypted_hash, 'md5': digest(encrypted, 'md5'), 'bytes': encrypted.stat().st_size}
-                        remote_objects[key.split('/')[-1]] = {'Hashes': {'md5': index[sha]['md5']}, 'Size': index[sha]['bytes']}
-                        write_json(index_file, index); stable.unlink(); encrypted.unlink()
+                        key = 'objects/' + sha + '-' + encrypted_hash + '.age'
+                        entry = {'key': key, 'sha256': encrypted_hash, 'md5': digest(encrypted, 'md5'), 'bytes': encrypted.stat().st_size}
+                        os.replace(encrypted, staging / key.split('/')[-1]); stable.unlink()
+                        staged[sha] = entry
+                        if len(staged) >= batch_files or sum(value['bytes'] for value in staged.values()) >= batch_bytes: flush()
                     archive_path = (stamp + '-' + name.split('-')[-1].removesuffix('.tar.age') + '.jsonl') if item.get('articleBatch') else relative
-                    manifest['objects'].append({'label': label, 'path': archive_path, 'plaintextSha256': sha, **index[sha]})
+                    manifest['objects'].append({'label': label, 'path': archive_path, 'plaintextSha256': sha, **entry})
                 if item.get('articleBatch'): pathlib.Path(item['source']).unlink()
+            flush(); staging.rmdir()
             for ledger_path, ledger, added, label, _ in article_updates:
                 batch = [entry for entry in manifest['objects'] if entry['label'] == label and entry not in ledger['batches']]
                 write_json(ledger_path, {'rows': ledger['rows'] + added, 'batches': ledger['batches'] + batch})
@@ -222,7 +298,7 @@ def snapshot(config, remote=None):
             if expired == name: continue
             remote.remove('snapshots/' + expired); remote.remove('receipts/' + expired + '.json')
         completed = sorted((p for p in local.glob('rssd-*.tar.age') if STAMP.fullmatch(p.name) and p.with_name(p.name + '.json').exists()), key=lambda p: json.loads(p.with_name(p.name + '.json').read_text())['verifiedAt'], reverse=True)
-        for expired in completed[3:]:
+        for expired in completed[local_keep:]:
             owned_child(local, expired).unlink(); owned_child(local, expired.with_name(expired.name + '.json')).unlink()
         write_json(status_file, {'state': 'healthy', 'lastSuccess': receipt, 'finishedAt': receipt['verifiedAt']})
         return receipt
@@ -242,6 +318,10 @@ def main():
     with open(state / 'backup.lock', 'w') as lock:
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError: return
+        # Python's default SIGTERM exit skips cleanup: the uncompressed dumps would stay
+        # on disk and the status would read "running". Raising lets both run.
+        def stop(signum, frame): raise Interrupted('Backup stopped')
+        signal.signal(signal.SIGTERM, stop)
         print(json.dumps(snapshot(config)))
 
 if __name__ == '__main__': main()

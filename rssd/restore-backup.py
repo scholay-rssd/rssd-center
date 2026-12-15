@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unpack into a NEW private directory. Never connects a restored publisher."""
-import argparse, json, os, pathlib, subprocess, tarfile
+import argparse, json, os, pathlib, shutil, subprocess, tarfile
 from backup import Drive, digest, owned_child, run, write_json
 
 def safe_extract(source, output):
@@ -28,16 +28,21 @@ def restore(config, snapshot, identity, output, expected_hash, remote=None):
     for entry in manifest['databases'] + manifest['files']:
         path = owned_child(output, output / entry['path'])
         if not path.is_file() or digest(path) != entry['sha256']: raise ValueError('Recovery file checksum mismatch')
+    # Every object is fetched in one call; thousands of single downloads take hours.
+    fetched = output / '.objects'
+    for entry in manifest['objects']:
+        if pathlib.PurePosixPath(entry['key']).parent != pathlib.PurePosixPath('objects'): raise ValueError('Unexpected archived object key')
+    remote.download_batch([entry['key'] for entry in manifest['objects']], fetched)
     for entry in manifest['objects']:
         path = owned_child(output, output / 'archives' / entry['label'] / entry['path'])
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if path.exists(): raise ValueError('Duplicate recovery file')
-        encrypted = output / '.object.age'
-        remote.download(entry['key'], encrypted)
-        if digest(encrypted) != entry['sha256']: raise ValueError('Archived object checksum mismatch')
+        encrypted = owned_child(fetched, fetched / pathlib.PurePosixPath(entry['key']).name)
+        if not encrypted.is_file() or digest(encrypted) != entry['sha256']: raise ValueError('Archived object checksum mismatch')
         run([config.get('age', 'age'), '-d', '-i', str(identity), '-o', str(path), str(encrypted)], stdout=subprocess.DEVNULL)
-        os.chmod(path, 0o600); encrypted.unlink()
+        os.chmod(path, 0o600)
         if digest(path) != entry['plaintextSha256']: raise ValueError('Restored object checksum mismatch')
+    if fetched.exists(): shutil.rmtree(fetched)
     write_json(output / 'RESTORE-VERIFIED.json', {'version': 1, 'snapshotSha256': expected_hash, 'databases': len(manifest['databases']), 'files': len(manifest['files']), 'objects': len(manifest['objects']), 'dispatchEnabled': False})
     return manifest
 
