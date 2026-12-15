@@ -19,6 +19,7 @@ const { SiteAi } = require('../../../../rssd/site-ai.cjs');
 const { SiteAccounts } = require('../../../../rssd/site-accounts.cjs');
 const { createMailer } = require('../../../../rssd/mail.cjs');
 const { RssdLabels } = require('../../../../rssd/labels.cjs');
+const { RssdMinicod } = require('../../../../rssd/minicod.cjs');
 const { RssdCommunity } = require('../../../../rssd/community.cjs');
 const { RssdEditorial } = require('../../../../rssd/editorial.cjs');
 const { RssdEditorialActions } = require('../../../../rssd/editorial-actions.cjs');
@@ -46,6 +47,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly siteAi: any;
   readonly siteAccounts: any;
   readonly labels = new RssdLabels();
+  readonly minicod = new RssdMinicod();
   readonly community: any;
   readonly editorial: any;
   readonly migration: any;
@@ -65,7 +67,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.coordination = new RssdCoordination(this.store);
     this.existingSitePublish = new RssdExistingSitePublish(this.store);
     this.ops = new RssdOpsMessages(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
-    this.mcp = new RssdMcp(this.store, this.coordination, this.existingSitePublish, this.ops);
+    this.mcp = new RssdMcp(this.store, this.coordination, this.existingSitePublish, this.ops, {minicod: this.minicod});
     this.authorization = new DeviceAuthorization(this.store, {verifyOwner: async (orgId: string, userId: string) =>
       (await prisma.$queryRawUnsafe('SELECT id FROM "UserOrganization" WHERE "organizationId"=$1 AND "userId"=$2 AND disabled=false AND role IN (\'ADMIN\',\'SUPERADMIN\')',orgId,userId) as any[]).length>0});
     this.community = new RssdCommunity(this.store);
