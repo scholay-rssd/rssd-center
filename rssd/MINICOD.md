@@ -14,7 +14,7 @@ server. Code: `minicod.cjs`.
 
 | Group | Operations |
 | --- | --- |
-| Journals | `jnl/journals/search`, `batch`, `get`, `autocomplete`, `comments`, `timeline`, `compare`, `submission/guideline` |
+| Journals | `jnl/journals/search`, `batch`, `get`, `autocomplete`, `comments`, `timeline`, `compare` |
 | OpenAlex works | `olx/works/search`, `get`, `doi` |
 | Semantic Scholar | `stc/papers/search`, `search/match`, `get`, `doi` |
 | PubMed | `pmd/papers/search`, `get`, `doi`, `fulltext` |
@@ -45,7 +45,8 @@ of the 60. Minicod bills every call.
 | Code | Status | Meaning |
 | --- | --- | --- |
 | `minicod_unavailable` | 503 | No key for this organization, an unreadable configuration, or a key Minicod rejects |
-| `minicod_quota` | 503 | Minicod says the key's quota is used up |
+| `minicod_quota` | 503 | Minicod says the key's quota is used up or its subscription has lapsed |
+| `minicod_plan` | 403 | Minicod keeps this query for a higher membership tier than the key's |
 | `minicod_busy` | 429 | A limit above, or Minicod's own |
 | `minicod_operation` | 400 | Not one of the operations listed |
 | `minicod_invalid` | 400 | Minicod refused the parameters; its message is passed on |

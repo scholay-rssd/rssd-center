@@ -56,7 +56,7 @@ test('a listed read is forwarded with the key and its data returned unchanged',a
 
 test('anything outside the listed reads is refused before Minicod is asked',async t=>{
  const configFile=await setup(t),{fetchImpl,calls}=fake([{status:200,body:{success:true,data:{}}}]),minicod=new RssdMinicod({configFile,fetchImpl});
- for(const operation of ['chat/completions','jnl/journals/export','../v2/admin','',undefined,42])
+ for(const operation of ['chat/completions','jnl/journals/export','jnl/journals/submission/guideline','jnl/journals/submission/latex','../v2/admin','',undefined,42])
   await assert.rejects(minicod.call(device,{operation}),{status:400,code:'minicod_operation'});
  await assert.rejects(minicod.call(device,{operation:'jnl/journals/get',params:[3078]}),{status:400});
  await assert.rejects(minicod.call(device,{operation:'jnl/journals/search',params:{keyword:'x'.repeat(9000)}}),{status:400});
@@ -69,6 +69,8 @@ test('Minicod errors are reported without the key or upstream details',async t=>
  const cases=[
   [{status:401,body:{success:false,error:{code:401,message:'Invalid key '+KEY}}},503,'minicod_unavailable'],
   [{status:403,body:{success:false,error:{message:'Quota exceeded'}}},503,'minicod_quota'],
+  [{status:403,body:{success:false,error:{code:403,message:'No active subscription',details:{plan:'basic'}}}},503,'minicod_quota'],
+  [{status:403,body:{success:false,error:{code:403,message:'Membership required',details:{upstream_error:'top_tier_required'}}}},403,'minicod_plan'],
   [{status:429,body:{success:false,error:{message:'Too many'}}},429,'minicod_busy'],
   [{status:400,body:{success:false,error:{message:'status must be one of …'}}},400,'minicod_invalid'],
   [{status:404,body:{success:false,error:{message:'journal_not_found'}}},404,'minicod_not_found'],
@@ -84,6 +86,8 @@ test('Minicod errors are reported without the key or upstream details',async t=>
  }
  const {fetchImpl}=fake([{status:404,body:{success:false,error:{message:'journal_not_found'}}}]);
  await assert.rejects(new RssdMinicod({configFile,fetchImpl}).call(device,{operation:'jnl/journals/get',params:{id:1}}),{message:'Minicod 没有找到：journal_not_found'});
+ const quota=fake([{status:403,body:{success:false,error:{message:'No active subscription'}}}]);
+ await assert.rejects(new RssdMinicod({configFile,fetchImpl:quota.fetchImpl}).call(device,{operation:'jnl/journals/get',params:{id:1}}),{message:'中心的 Minicod 订阅已失效，请联系管理员'});
 });
 
 test('callers share Minicod limits: a burst waits, a full minute is refused',async t=>{

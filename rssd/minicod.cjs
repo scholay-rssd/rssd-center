@@ -9,7 +9,7 @@ const fs=require('node:fs/promises'),path=require('node:path'),p=require('./prot
 
 const OPERATIONS=Object.freeze([
  'jnl/journals/search','jnl/journals/batch','jnl/journals/get','jnl/journals/autocomplete','jnl/journals/comments',
- 'jnl/journals/timeline','jnl/journals/compare','jnl/journals/submission/guideline',
+ 'jnl/journals/timeline','jnl/journals/compare',
  'olx/works/search','olx/works/get','olx/works/doi',
  'stc/papers/search','stc/papers/search/match','stc/papers/get','stc/papers/doi',
  'pmd/papers/search','pmd/papers/get','pmd/papers/doi','pmd/papers/fulltext',
@@ -93,7 +93,9 @@ class RssdMinicod{
   if(!response.ok){
    const status=response.status,message=short(value?.error?.message,300);
    if(status===401)p.fail('中心的 Minicod 密钥无效，请联系管理员',503,'minicod_unavailable');
-   if(status===403)p.fail('中心的 Minicod 额度已用完，请联系管理员',503,'minicod_quota');
+   // 403 is either the key's quota or subscription, or a download kept for Minicod's top membership tier.
+   if(status===403&&(message==='Membership required'||value?.error?.details?.upstream_error==='top_tier_required'))p.fail('这项查询需要 Minicod 的最高档会员，中心的密钥没有这个权限',403,'minicod_plan');
+   if(status===403)p.fail('中心的 Minicod '+(message==='No active subscription'||message==='Subscription plan not found'?'订阅已失效':'额度已用完')+'，请联系管理员',503,'minicod_quota');
    if(status===429)p.fail('Minicod 查询过于频繁，请稍后再试',429,'minicod_busy');
    if(status===400||status===422)p.fail('Minicod 拒绝了这次查询'+(message?'：'+message:''),400,'minicod_invalid');
    if(status===404)p.fail('Minicod 没有找到'+(message?'：'+message:''),404,'minicod_not_found');
