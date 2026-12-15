@@ -24,6 +24,7 @@ export class RssdSiteAccountController {
  @Post('/sign-in') async signIn(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.signIn(siteId,req.headers,req.cookies,body));}
  @Post('/sign-out') async signOut(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.signOut(siteId,req.headers,req.cookies));}
  @Post('/password') async changePassword(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.changePassword(siteId,req.headers,req.cookies,body));}
+ @Post('/email-code') async emailCode(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.emailCode(siteId,req.headers,req.cookies,body));}
  @Post('/password/reset') async resetPassword(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.resetPassword(siteId,req.headers,req.cookies,body));}
  // A client signs its user in through the site's page, then calls /token itself; see rssd/SITE-SERVICES.md.
  @Post('/authorize/check') async authorizeCheck(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.authorizeCheck(siteId,req.headers,req.cookies,body));}

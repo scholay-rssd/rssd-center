@@ -26,8 +26,8 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
 | GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, signed-in or not, own key or not |
-| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`). Omitted fields keep their stored values. A site keeps the pool it started with |
-| GET /site-accounts | Pools with their account counts and sites, the 20 latest registrations, and each registered site's account service |
+| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`, `emailCodes`, `mailName`). Omitted fields keep their stored values. A site keeps the pool it started with |
+| GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, and each registered site's account service |
 | GET /site-accounts/search | `email`. The organization's accounts with that address, one per pool, each with its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
 | POST /site-accounts/:id/revoke | Ends the account's sessions |
@@ -133,21 +133,23 @@ accounts, each with its own sign-in; pools know nothing of each other. These
 accounts are not Center users: they are not in the Postiz user table and open
 nothing under `/rssd`.
 
-This version sends no mail. An address is not confirmed, so it identifies an
-account and proves nothing about who registered it. A forgotten password is
-reset with a code the owner creates and hands over. Confirmation and recovery
-by mail are not built.
+With the site's `emailCodes` setting on, and the Center able to send mail, a
+visitor registers and resets a forgotten password with a six-digit code mailed
+to the address (see Codes by mail). With it off, or without mail, an address
+is not confirmed, so it identifies an account and proves nothing about who
+registered it. Either way the owner can create a reset code and hand it over.
 
 The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`:
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email}` or null), `registration` |
-| POST /api/account/register | register | `email`, `password`. Creates the account and signs it in |
+| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email}` or null), `registration`, `emailCodes` |
+| POST /api/account/email-code | email-code | `email`, `purpose` (`register` or `reset`). Mails a code; see Codes by mail |
+| POST /api/account/register | register | `email`, `password`, and `code` when `emailCodes` is on. Creates the account and signs it in |
 | POST /api/account/sign-in | sign-in | `email`, `password` |
 | POST /api/account/sign-out | sign-out | Ends this browser's session |
 | POST /api/account/password | password | `current`, `password`. Ends every session of the account and starts a new one here |
-| POST /api/account/password/reset | password/reset | `code`, `password`. Ends every session; the visitor signs in afterwards |
+| POST /api/account/password/reset | password/reset | `code`, `password` with the owner's reset code; or `email`, `code`, `password` with a mailed code. Ends every session; the visitor signs in afterwards |
 
 The visitor cookie and its `csrf` value are the ones the AI relay uses. Every
 POST must carry that cookie, the site's own `Origin` and `X-RSSD-CSRF`. The
@@ -175,6 +177,8 @@ Limits, counted in `rssd_service_guard`:
 | Failed sign-ins for one email from anywhere | 100 an hour |
 | Password changes for one account, right or wrong | 10 in 15 minutes |
 | Reset attempts from one network address | 10 an hour |
+| Mailed codes from one network address | 10 an hour and 30 a day |
+| Mailed codes to one address | 1 a minute and 6 an hour, per purpose for the minute |
 
 Beyond a limit even the right password waits. The limits on an email or an
 account are counted for the pool, so a second site of the pool is not a second
@@ -187,7 +191,8 @@ account has its own `dailySignedIn` allowance at the AI relay. The registration
 limit is what bounds that: one network address can reach five accounts' worth a
 day. The site's upstream budget remains the ceiling on cost.
 
-`rssd_audit` records registration, sign-in, password change and reset, a
+`rssd_audit` records a mailed code, registration (and whether the address was
+confirmed), sign-in, password change and reset, a
 visitor's agreeing to a client's sign-in, a client's sign-in and a replayed
 client token, and the owner's disabling, enabling, ending of sessions and
 creation of a reset code.
@@ -203,10 +208,42 @@ creation of a reset code.
 | `account_sign_in_required` | 401 | Changing a password without a session |
 | `account_wrong_password` | 403 | The current password did not match |
 | `account_reset_code_invalid` | 403 | Unknown, used, replaced, expired, or from another pool |
+| `account_email_code_invalid` | 403 | A mailed code that is wrong, spent, replaced, dead after five tries, or expired |
+| `account_email_codes_off` | 403 | The site does not mail codes |
+| `account_mail_failed` | 502 | The mail did not go out; nothing was used up, try again |
 | `account_rate_limited` | 429 | |
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
-`rssd_account_codes`.
+`rssd_account_codes`, `rssd_account_email_codes`.
+
+### Codes by mail
+
+The Center sends with the SMTP settings it has for its own mail
+(`EMAIL_PROVIDER=nodemailer`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_SECURE`,
+`EMAIL_USER`, `EMAIL_PASS`, `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME`). Without
+them `emailCodes` stays off whatever a site's setting says, and `session`
+answers `emailCodes: false`. A site's `mailName` (at most 40 characters) is the
+sender name and the site's name in the mail; the sender address is always the
+Center's. Without it the mail names the site's host.
+
+1. The page asks for a code: POST `email-code` with `email` and `purpose`.
+   The answer is `{sent: true, expiresIn: 900}`.
+2. The visitor types the six digits from the mail into `register` (with
+   `code`) or `password/reset` (with `email` and `code`).
+
+- A code lasts 15 minutes and is used once. A new code for the same address
+  and purpose replaces the old one. Five wrong tries kill it. A wrong code at
+  `register` does not count against the registration limits.
+- `register` refuses an address that is taken, as registering does. `reset`
+  answers the same whether or not the address has an account, and mails only
+  when it has an active one.
+- The Center keeps the code's hash, never the code. A mail that does not go
+  out (`account_mail_failed`) leaves no code and uses up none of the address's
+  allowance.
+- Registering with a code, or resetting with one, records the address as
+  confirmed (`emailVerifiedAt`).
+- The mail is plain text and HTML: the code, how long it lasts, the site's name
+  and address, and nothing else to click.
 
 ### Clients
 

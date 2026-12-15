@@ -22,11 +22,11 @@ const newSite=()=>'s'+randomUUID().replace(/-/g,'').slice(0,20);
 const address=()=>'reader-'+randomUUID().slice(0,8)+'@mail.example';
 
 // One organization with one site whose account service is on, and browsers that have opened a session.
-async function setup({registration=true}={}){
+async function setup({registration=true,mailer=null}={}){
  const owner={orgId:randomUUID(),userId:'owner',admin:true,workspaceIds:null};
  let now=NOW;
  await store.saveWorkspace(owner,{id:'research',name:'Research',sections:[{id:'methods',name:'Methods',policy:{version:1,targets:[]}}]});
- const services=new SiteServices(store,{secret:SECRET,now:()=>now}),accounts=new SiteAccounts(store,services);
+ const services=new SiteServices(store,{secret:SECRET,now:()=>now}),accounts=new SiteAccounts(store,services,{mailer});
  const site=async(pool='readers',settings={})=>{
   const siteId=newSite(),access=await services.saveAccess(owner,siteId,{home:HOME,timezone:'Asia/Shanghai'});
   await accounts.save(owner,siteId,{workspaceId:'research',enabled:true,settings:{pool,registration,...settings}});
@@ -43,6 +43,7 @@ async function setup({registration=true}={}){
     signOut:async()=>keep(await accounts.signOut(siteId,headers(),cookies)),
     changePassword:async body=>keep(await accounts.changePassword(siteId,headers(),cookies,body)),
     resetPassword:async body=>keep(await accounts.resetPassword(siteId,headers(),cookies,body)),
+    emailCode:body=>accounts.emailCode(siteId,headers(),cookies,body),
     authorizeCheck:body=>accounts.authorizeCheck(siteId,headers(),cookies,body),
     authorize:(body,extra)=>accounts.authorize(siteId,headers(extra),cookies,body)};
   };
@@ -64,7 +65,7 @@ test('a password is stored as a salted hash and checked against it',async()=>{
 
 test('a visitor registers, is signed in at once, and signs out and in again',async()=>{
  const f=await setup(),site=await f.site(),browser=await site.browser(),mail=address();
- assert.deepEqual((await browser.session()).body,{csrf:browser.csrf,signedIn:false,account:null,registration:true});
+ assert.deepEqual((await browser.session()).body,{csrf:browser.csrf,signedIn:false,account:null,registration:true,emailCodes:false});
  const made=await browser.register({email:' '+mail.toUpperCase()+' ',password:PASSWORD});
  assert.deepEqual(made.body,{signedIn:true,account:{email:mail}});
  assert.equal(made.sessionCookie.name,cookieName(site.siteId));assert.match(made.sessionCookie.value,/^rssd_acct_[-_A-Za-z0-9]{43}$/);assert.equal(made.sessionCookie.maxAge,60*86400000);
@@ -229,11 +230,11 @@ test('sites in one pool share accounts but not sessions, and pools are apart',as
  assert.deepEqual(overview.pools.map(pool=>[pool.id,pool.accounts,pool.sites.sort()]),[['others',1,[apart.siteId]],['readers',1,[one.siteId,two.siteId].sort()]]);
  assert.deepEqual(overview.recent.map(row=>row.email),[mail,mail]);
  assert(!JSON.stringify(overview).includes('scrypt'));
- assert.deepEqual(overview.sites.find(site=>site.siteId===one.siteId).account,{workspaceId:'research',enabled:true,settings:{clients:[],pool:'readers',registration:true}});
+ assert.deepEqual(overview.sites.find(site=>site.siteId===one.siteId).account,{workspaceId:'research',enabled:true,settings:{clients:[],pool:'readers',registration:true,emailCodes:false,mailName:null}});
  await refused(f.accounts.save(f.owner,one.siteId,{settings:{pool:'others'}}),'account_pool_fixed',409);
  await refused(f.accounts.save(f.owner,one.siteId,{settings:{anything:1}}),'invalid_request',400);
  // Changing one setting keeps the other.
- assert.deepEqual((await f.accounts.save(f.owner,one.siteId,{settings:{registration:false}})).settings,{pool:'readers',registration:false,clients:[]});
+ assert.deepEqual((await f.accounts.save(f.owner,one.siteId,{settings:{registration:false}})).settings,{pool:'readers',registration:false,clients:[],emailCodes:false,mailName:null});
  await refused(f.accounts.find(f.owner,{email:'not an address'}),'invalid_request',400);
  // Another organization sees and reaches none of it.
  const stranger={orgId:randomUUID(),userId:'other',admin:true,workspaceIds:null},id=await accountId(f,mail);
@@ -317,7 +318,7 @@ test('a client is sent back only to its own scheme or to the device itself',()=>
 test('the owner lists a site\'s clients, and the list is checked',async()=>{
  const f=await setup(),site=await f.site();
  const saved=await f.accounts.save(f.owner,site.siteId,{settings:{clients:[CLIENT]}});
- assert.deepEqual(saved.settings,{pool:'readers',registration:true,clients:[CLIENT]});
+ assert.deepEqual(saved.settings,{pool:'readers',registration:true,clients:[CLIENT],emailCodes:false,mailName:null});
  // Other settings keep the list.
  assert.deepEqual((await f.accounts.save(f.owner,site.siteId,{settings:{registration:false}})).settings.clients,[CLIENT]);
  for(const bad of [[{...CLIENT,redirectUris:['https://evil.example/cb']}],[{...CLIENT,redirectUris:[]}],[{...CLIENT,id:'Bad Id'}],[CLIENT,CLIENT],[{...CLIENT,secret:'x'}],[{...CLIENT,name:'a | b'}],'ime'])
@@ -483,4 +484,108 @@ test('token calls from one address are limited',async()=>{
  const {token}=await clientSetup();
  for(let i=0;i<60;i++)await refused(token({grantType:'refresh_token',refreshToken:'rssd_rt_'+'x'.repeat(43),clientId:'ime'},'198.51.100.200'),'account_grant_invalid',400);
  await refused(token({grantType:'refresh_token',refreshToken:'rssd_rt_'+'x'.repeat(43),clientId:'ime'},'198.51.100.200'),'account_rate_limited',429);
+});
+
+// --- codes by mail ---
+
+// A mailer that keeps what it is asked to send; `broken` makes it fail as a mail server that cannot be reached.
+function outbox(){
+ const sent=[];
+ return {sent,broken:false,from:{address:'noreply@mail.example',name:'Center'},
+  async send(mail){if(this.broken)throw Error('connection refused');sent.push(mail);return {accepted:1};},
+  codeFor(to){const mail=[...sent].reverse().find(item=>item.to===to);return mail&&/(\d{6})/.exec(mail.subject)[1];}};
+}
+const mailing=async(settings={emailCodes:true,mailName:'书院'})=>{const mailer=outbox(),f=await setup({mailer});return {f,mailer,site:await f.site('readers',settings)};};
+
+test('with codes on, an address is registered only with the code mailed to it',async()=>{
+ const {f,mailer,site}=await mailing(),browser=await site.browser(),mail=address();
+ assert.equal((await browser.session()).body.emailCodes,true);
+ await refused(browser.register({email:mail,password:PASSWORD}),'account_email_code_invalid',403);
+ assert.deepEqual((await browser.emailCode({email:mail.toUpperCase(),purpose:'register'})).body,{sent:true,expiresIn:900});
+ assert.equal(mailer.sent.length,1);const letter=mailer.sent[0],code=mailer.codeFor(mail);
+ assert.equal(letter.to,mail);assert.equal(letter.name,'书院');assert.match(letter.subject,/^【书院】注册账号验证码 \d{6}$/);
+ assert(letter.text.includes(code)&&letter.html.includes(code)&&letter.text.includes(HOME));
+ // The code itself is never stored.
+ assert(!JSON.stringify(await db.$queryRawUnsafe('SELECT * FROM rssd_account_email_codes WHERE email=$1',mail)).includes(code));
+ await refused(browser.register({email:mail,password:PASSWORD,code:code==='000000'?'111111':'000000'}),'account_email_code_invalid',403);
+ assert.deepEqual((await browser.register({email:mail,password:PASSWORD,code})).body,{signedIn:true,account:{email:mail}});
+ const [row]=await db.$queryRawUnsafe('SELECT "emailVerifiedAt" FROM rssd_accounts WHERE email=$1',mail);assert(row.emailVerifiedAt);
+ // A code is spent once, and a registered address gets no new one.
+ const other=await site.browser('203.0.113.8');
+ await refused(other.register({email:mail,password:PASSWORD,code}),'account_email_code_invalid',403);
+ f.advance(61000);
+ await refused(other.emailCode({email:mail,purpose:'register'}),'account_email_taken',409);
+ assert.equal(mailer.sent.length,1);
+ await refused(browser.emailCode({email:mail,purpose:'other'}),'account_invalid_request',400);
+});
+
+test('a mailed code dies after five wrong tries, at its expiry, and when a new one replaces it',async()=>{
+ const {f,mailer,site}=await mailing(),browser=await site.browser(),mail=address();
+ await browser.emailCode({email:mail,purpose:'register'});const first=mailer.codeFor(mail);
+ // One code a minute for an address.
+ await refused(browser.emailCode({email:mail,purpose:'register'}),'account_rate_limited',429);
+ f.advance(61000);await browser.emailCode({email:mail,purpose:'register'});const second=mailer.codeFor(mail);
+ if(first!==second)await refused(browser.register({email:mail,password:PASSWORD,code:first}),'account_email_code_invalid',403);
+ const wrong=second==='999999'?'888888':'999999';
+ for(let i=0;i<5;i++)await refused(browser.register({email:mail,password:PASSWORD,code:wrong}),'account_email_code_invalid',403);
+ f.advance(61000);const other=await site.browser('203.0.113.9');
+ await refused(other.register({email:mail,password:PASSWORD,code:second}),'account_email_code_invalid',403);
+ await other.emailCode({email:mail,purpose:'register'});const third=mailer.codeFor(mail);
+ f.advance(15*60000+1);
+ await refused(other.register({email:mail,password:PASSWORD,code:third}),'account_email_code_invalid',403);
+});
+
+test('a forgotten password is reset with a mailed code, and an unknown address learns nothing',async()=>{
+ const {f,mailer,site}=await mailing(),browser=await site.browser(),mail=address();
+ await browser.emailCode({email:mail,purpose:'register'});
+ await browser.register({email:mail,password:PASSWORD,code:mailer.codeFor(mail)});
+ const before=mailer.sent.length,stranger=address();
+ assert.deepEqual((await browser.emailCode({email:stranger,purpose:'reset'})).body,{sent:true,expiresIn:900});
+ assert.equal(mailer.sent.length,before);
+ await refused(browser.resetPassword({email:stranger,code:'123456',password:'a new password'}),'account_email_code_invalid',403);
+ const elsewhere=await site.browser('203.0.113.10');
+ await elsewhere.emailCode({email:mail,purpose:'reset'});
+ const letter=mailer.sent.at(-1);assert.match(letter.subject,/^【书院】重设密码验证码 \d{6}$/);
+ assert.deepEqual((await elsewhere.resetPassword({email:mail,code:mailer.codeFor(mail),password:'a new password'})).body,{signedIn:false,account:null});
+ // Every session ended, the new password works and the old one does not.
+ assert.equal((await browser.session()).body.signedIn,false);
+ await refused(browser.signIn({email:mail,password:PASSWORD}),'account_sign_in_failed',401);
+ assert.equal((await browser.signIn({email:mail,password:'a new password'})).body.signedIn,true);
+ // The owner's reset code still works beside it.
+ const id=await accountId(f,mail),{code}=await f.accounts.resetCode(f.owner,id);
+ assert.deepEqual((await elsewhere.resetPassword({code,password:'third password'})).body,{signedIn:false,account:null});
+ const actions=(await db.$queryRawUnsafe('SELECT action FROM rssd_audit WHERE "orgId"=$1 AND action LIKE $2',f.owner.orgId,'account.%')).map(row=>row.action);
+ assert(actions.includes('account.email-code')&&actions.includes('account.password-reset-mail')&&actions.includes('account.password-reset'));
+});
+
+test('without a mailer, or with the setting off, nothing is mailed and registration works as before',async()=>{
+ const f=await setup(),site=await f.site('readers',{emailCodes:true}),browser=await site.browser(),mail=address();
+ assert.equal((await browser.session()).body.emailCodes,false);
+ await refused(browser.emailCode({email:mail,purpose:'register'}),'account_email_codes_off',403);
+ await refused(browser.resetPassword({email:mail,code:'123456',password:PASSWORD}),'account_email_code_invalid',403);
+ assert.equal((await browser.register({email:mail,password:PASSWORD})).body.signedIn,true);
+ const off=await mailing({emailCodes:false}),plain=await off.site.browser();
+ assert.equal((await plain.session()).body.emailCodes,false);
+ await refused(plain.emailCode({email:address(),purpose:'register'}),'account_email_codes_off',403);
+ // With codes off a code field is not part of registration.
+ await refused(plain.register({email:address(),password:PASSWORD,code:'123456'}),'account_invalid_request',400);
+});
+
+test('a mail that does not go out leaves no code and costs the address nothing',async()=>{
+ const {mailer,site}=await mailing(),browser=await site.browser(),mail=address();
+ mailer.broken=true;
+ await refused(browser.emailCode({email:mail,purpose:'register'}),'account_mail_failed',502);
+ assert.equal((await db.$queryRawUnsafe('SELECT 1 FROM rssd_account_email_codes WHERE email=$1',mail)).length,0);
+ mailer.broken=false;
+ assert.equal((await browser.emailCode({email:mail,purpose:'register'})).body.sent,true);
+});
+
+test('the sender name is checked, kept and cleared',async()=>{
+ const {f,site}=await mailing();
+ for(const mailName of ['a<b>','x'.repeat(41),'名字\nBcc: x','a@b'])await refused(f.accounts.save(f.owner,site.siteId,{settings:{mailName}}),'invalid_request',400);
+ await refused(f.accounts.save(f.owner,site.siteId,{settings:{emailCodes:'yes'}}),'invalid_request',400);
+ assert.equal((await f.accounts.save(f.owner,site.siteId,{settings:{registration:false}})).settings.mailName,'书院');
+ assert.equal((await f.accounts.save(f.owner,site.siteId,{settings:{mailName:''}})).settings.mailName,null);
+ const overview=await f.accounts.overview(f.owner);assert.equal(overview.mail,true);
+ assert.equal(overview.sites.find(row=>row.siteId===site.siteId).account.settings.emailCodes,true);
 });

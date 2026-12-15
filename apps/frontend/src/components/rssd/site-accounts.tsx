@@ -17,19 +17,19 @@ type Row = Record<string, any>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const when = (value?: string | null) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—');
 
-function AccountDrawer({ api, site, registry, pools, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; pools: Row[]; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
+function AccountDrawer({ api, site, registry, pools, mail, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; pools: Row[]; mail: boolean; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
   const account: Row | null = site.account, pool: string | undefined = account?.settings.pool;
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const submit = (values: FormData) => {
     setBusy(true); setError('');
-    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings: { pool: pool || values.get('pool'), registration: values.get('registration') === 'on', clients: clientList(String(values.get('clients') || '')) } })
+    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings: { pool: pool || values.get('pool'), registration: values.get('registration') === 'on', emailCodes: values.get('emailCodes') === 'on', mailName: String(values.get('mailName') || '').trim() || null, clients: clientList(String(values.get('clients') || '')) } })
       .then(async result => { await onSaved(`${site.siteId} 的账号服务已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
       .catch(e => setError(message(e))).finally(() => setBusy(false));
   };
   return <Drawer title="账号服务" onClose={onClose}>
     <div className="cp-detail-body">
       <h2>{site.siteId} 的账号服务</h2>
-      <p className="cp-muted">访客用邮箱和密码在站点上注册、登录。现在不发邮件：邮箱不做验证，忘记密码时由你在这里生成一次性的重置码交给对方。</p>
+      <p className="cp-muted">访客用邮箱和密码在站点上注册、登录。打开"邮箱验证码"后，注册和找回密码都要先收一封带六位验证码的邮件；不打开时邮箱不做验证。无论开不开，你都可以在这里生成一次性的重置码交给忘记密码的人。</p>
       {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
       <form className="cp-detail-form ca-form" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
         <label className="ca-check"><input type="checkbox" name="enabled" defaultChecked={Boolean(account?.enabled)} />开通</label>
@@ -37,6 +37,10 @@ function AccountDrawer({ api, site, registry, pools, onClose, onSaved }: { api: 
         {pool ? <p>用户池：<strong>{pool}</strong><small>　站点开通后不能换用户池。</small></p>
           : <label>用户池<input name="pool" required pattern="[a-z][a-z0-9-]{1,48}" list="rssd-account-pools" placeholder="例如：scholay" /><datalist id="rssd-account-pools">{pools.map(pool => <option key={pool.id} value={pool.id} />)}</datalist><small>填同一个用户池的站点共用账号；不同用户池互不相通。保存后不能更改。</small></label>}
         <label className="ca-check"><input type="checkbox" name="registration" defaultChecked={account ? Boolean(account.settings.registration) : true} />允许访客自行注册</label>
+        <label className="ca-check"><input type="checkbox" name="emailCodes" disabled={!mail} defaultChecked={Boolean(account?.settings.emailCodes)} />注册和找回密码用邮箱验证码</label>
+        {!mail && <p className="cp-muted">Center 还没有配置发信（服务器上的 EMAIL_* 设置），这一项暂时不能打开。</p>}
+        <label>邮件里的站点名称<input name="mailName" maxLength={40} defaultValue={account?.settings.mailName || ''} placeholder="例如：犀术国学" />
+          <small>验证码邮件的发件人名称和正文里的站点名。不填就用站点域名。</small></label>
         <label>客户端应用<textarea name="clients" rows={3} spellCheck={false} defaultValue={clientLines(account?.settings.clients)} placeholder="ime | 输入法 | xsime://sign-in" />
           <small>不是网页的应用（输入法、手机应用）让用户在本站登录时用。每行一个：标识 | 名称 | 回调地址，多个回调地址用空格分开。回调地址只能是应用自己的协议，或本机地址（http://127.0.0.1）。从这里删掉一个应用，它已有的登录在下次续期时失效。</small></label>
         <footer><button className="cp-primary" disabled={busy}>保存</button></footer>
@@ -74,7 +78,7 @@ function Found({ api, account, onChanged }: { api: RssdApi; account: Row; onChan
 }
 
 export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] }) {
-  const [data, setData] = useState<{ pools: Row[]; recent: Row[]; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [data, setData] = useState<{ mail?: boolean; pools: Row[]; recent: Row[]; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [open, setOpen] = useState<string | null>(null), [query, setQuery] = useState(''), [found, setFound] = useState<Row[] | null>(null);
   const load = useCallback(() => api('/site-accounts').then(setData), [api]);
   useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
@@ -88,12 +92,13 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>站点</th><th>账号服务</th><th>用户池</th><th>注册</th><th>操作</th></tr></thead>
+        <thead><tr><th>站点</th><th>账号服务</th><th>用户池</th><th>注册</th><th>邮箱验证码</th><th>操作</th></tr></thead>
         <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
           <td><strong>{row.siteId}</strong></td>
           <td><span className="cp-state">{!row.account ? '未设置' : row.account.enabled ? '已开通' : '未开通'}</span>{row.account && <small>{spaceName(row.account.workspaceId)}</small>}</td>
           <td>{row.account ? <>{row.account.settings.pool}<small>{data!.pools.find(pool => pool.id === row.account.settings.pool)?.accounts ?? 0} 个账号</small></> : '—'}</td>
           <td>{row.account ? (row.account.settings.registration ? '开放' : '关闭') : '—'}</td>
+          <td>{row.account ? (row.account.settings.emailCodes ? (data!.mail ? '开' : '开（Center 未配置发信）') : '关') : '—'}</td>
           <td><button className="cp-text-button" onClick={() => { setNotice(''); setOpen(row.siteId); }}>账号设置</button></td>
         </tr>)}</tbody>
       </table>
@@ -113,6 +118,6 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
     </form>}
     {found && !found.length && <p className="cp-muted" role="status">没有这个邮箱的账号。</p>}
     {found?.map(account => <Found key={account.id} api={api} account={account} onChanged={saved} />)}
-    {site && data && <AccountDrawer api={api} site={site} registry={registry} pools={data.pools} onClose={() => setOpen(null)} onSaved={saved} />}
+    {site && data && <AccountDrawer api={api} site={site} registry={registry} pools={data.pools} mail={Boolean(data.mail)} onClose={() => setOpen(null)} onSaved={saved} />}
   </section>;
 }

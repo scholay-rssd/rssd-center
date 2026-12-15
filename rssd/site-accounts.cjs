@@ -3,22 +3,25 @@
 // a pool to an organization; sites that name the same pool share its accounts.
 // These are not Center users: they never enter the Postiz user table and open
 // nothing under /rssd.
-// The first version signs in with an email address and a password and sends no
-// mail: an address is not verified, and a forgotten password is reset with a
-// one-time code the owner hands over. The Center stores a password's scrypt
-// hash and only hashes of session tokens and codes.
+// A visitor signs in with an email address and a password. Where the site's
+// `emailCodes` setting is on and the Center has a mailer, a visitor registers and
+// resets a forgotten password with a six-digit code sent to the address, which
+// confirms it. Without mail an address is not confirmed, and a forgotten password
+// is reset with a one-time code the owner hands over (that way stays open either way).
+// The Center stores a password's scrypt hash and only hashes of session tokens and codes.
 //
 // A client that is not a page of the site (an input method, a phone
 // application) signs its user in through the site's own pages: the
 // authorization-code flow with PKCE, approved by the signed-in visitor. It
 // then holds a short-lived access token and a refresh token that is replaced
 // each time it is used. The owner lists a site's clients in its settings.
-const {randomBytes,randomUUID,scrypt,timingSafeEqual,createHash}=require('node:crypto');
+const {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash}=require('node:crypto');
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20;
 const CLIENT_CODE_MS=5*MINUTE,ACCESS_MS=HOUR,REFRESH_MS=90*DAY;
+const EMAIL_CODE_MS=15*MINUTE,EMAIL_CODE_TRIES=5,PURPOSES=['register','reset'];
 const SCRYPT={N:16384,r:8,p:1,length:32};
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
@@ -78,11 +81,17 @@ function clients(input){
 }
 function settings(input,previous={}){
  p.object(input,'account settings');
- if(Object.keys(input).some(key=>!['pool','registration','clients'].includes(key)))fail('Unknown account setting',400,'invalid_request');
- const value={pool:poolId(input.pool??previous.pool),registration:input.registration??previous.registration??true,clients:clients(input.clients??previous.clients??[])};
+ if(Object.keys(input).some(key=>!['pool','registration','clients','emailCodes','mailName'].includes(key)))fail('Unknown account setting',400,'invalid_request');
+ const value={pool:poolId(input.pool??previous.pool),registration:input.registration??previous.registration??true,clients:clients(input.clients??previous.clients??[]),
+  emailCodes:input.emailCodes??previous.emailCodes??false,mailName:input.mailName===undefined?previous.mailName??null:input.mailName};
  if(typeof value.registration!=='boolean')fail('registration must be true or false',400,'invalid_request');
+ if(typeof value.emailCodes!=='boolean')fail('emailCodes must be true or false',400,'invalid_request');
+ // The sender name of the site's mail, such as the site's own name; the address is the Center's.
+ if(value.mailName===''||value.mailName===null)value.mailName=null;
+ else{value.mailName=p.text(value.mailName,'mail sender name',40).trim();if(/[<>"\r\n@]/.test(value.mailName))fail('A mail sender name has no < > " @ and no line break',400,'invalid_request');}
  return value;
 }
+const sixDigits=()=>String(randomInt(0,1000000)).padStart(6,'0');
 const challengeOf=verifier=>createHash('sha256').update(verifier).digest('base64url');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const opaque=prefix=>prefix+randomBytes(32).toString('base64url');
@@ -93,9 +102,26 @@ function fields(body,names){
 }
 const shown=account=>({email:account.email});
 const cookieName=siteId=>'__Host-rssd-account-'+siteId;
+const escapeHtml=value=>String(value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+// The mail that carries a code: plain text and HTML, the site's name and address, nothing else to click.
+function codeMail(c,purpose,code){
+ const site=c.config.mailName||new URL(c.home).hostname,home=c.home,minutes=EMAIL_CODE_MS/MINUTE;
+ const what=purpose==='register'?'注册账号':'重设密码';
+ const subject=`【${site}】${what}验证码 ${code}`;
+ const text=[`你正在 ${site} ${what}，验证码是：`,'',code,'',`${minutes} 分钟内有效，只能用一次。`,'如果这不是你本人的操作，请忽略这封邮件，你的账号不会有任何变化。','',`${site}　${home}`,'这封邮件由系统自动发出，请不要回复。'].join('\n');
+ const html=`<div style="font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#222;line-height:1.7">
+<p style="margin:0 0 12px">你正在 <strong>${escapeHtml(site)}</strong> ${what}，验证码是：</p>
+<p style="font-size:30px;letter-spacing:8px;font-weight:600;margin:8px 0 16px">${code}</p>
+<p style="margin:0 0 4px">${minutes} 分钟内有效，只能用一次。</p>
+<p style="margin:0 0 20px;color:#666">如果这不是你本人的操作，请忽略这封邮件，你的账号不会有任何变化。</p>
+<p style="margin:0;color:#999;font-size:13px">${escapeHtml(site)}　<a href="${escapeHtml(home)}" style="color:#999">${escapeHtml(home)}</a><br>这封邮件由系统自动发出，请不要回复。</p>
+</div>`;
+ return {subject,text,html};
+}
 
 class SiteAccounts{
- constructor(store,services){this.store=store;this.db=store.db;this.services=services;}
+ // `mailer` (rssd/mail.cjs) sends the codes; without one, `emailCodes` stays off whatever the setting says.
+ constructor(store,services,{mailer=null}={}){this.store=store;this.db=store.db;this.services=services;this.mailer=mailer;}
  audit(orgId,actor,action,payload){return x(this.db,'INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,$4,$5::jsonb)',orgId,randomUUID(),actor,action,JSON.stringify(payload));}
 
  // Owner settings: which pool a site's accounts live in, and whether visitors may register.
@@ -114,8 +140,8 @@ class SiteAccounts{
   const pools=await q(this.db,`SELECT o.id,count(a.id)::integer AS accounts,count(a.id) FILTER (WHERE a.status='disabled')::integer AS disabled
    FROM rssd_account_pools o LEFT JOIN rssd_accounts a ON a."orgId"=o."orgId" AND a."poolId"=o.id WHERE o."orgId"=$1 GROUP BY o.id ORDER BY o.id`,ctx.orgId);
   const recent=await q(this.db,'SELECT id,"poolId",email,status,"createdSiteId","createdAt" FROM rssd_accounts WHERE "orgId"=$1 ORDER BY "createdAt" DESC,id LIMIT 20',ctx.orgId);
-  return {pools:pools.map(pool=>({...pool,sites:services.filter(row=>row.service==='account'&&row.config.pool===pool.id).map(row=>row.siteId)})),recent,
-   sites:sites.map(site=>{const row=services.find(item=>item.siteId===site.siteId&&item.service==='account');return {siteId:site.siteId,account:row?{workspaceId:row.workspaceId,enabled:row.enabled,settings:{clients:[],...row.config}}:null};})};
+  return {mail:Boolean(this.mailer),pools:pools.map(pool=>({...pool,sites:services.filter(row=>row.service==='account'&&row.config.pool===pool.id).map(row=>row.siteId)})),recent,
+   sites:sites.map(site=>{const row=services.find(item=>item.siteId===site.siteId&&item.service==='account');return {siteId:site.siteId,account:row?{workspaceId:row.workspaceId,enabled:row.enabled,settings:{clients:[],emailCodes:false,mailName:null,...row.config}}:null};})};
  }
  async find(ctx,query){
   admin(ctx);let address;try{address=email(query?.email);}catch{fail('Invalid email',400,'invalid_request');}
@@ -212,19 +238,74 @@ class SiteAccounts{
    const issued=this.services.issueVisitor(c);cookie=issued.cookie;visitor=issued.visitor;
   }
   const account=await this.signedIn(c,c.config.pool,cookies);
-  return {cookie,body:{csrf:this.services.csrf(c,visitor),signedIn:Boolean(account),account:account?shown(account):null,registration:c.config.registration}};
+  return {cookie,body:{csrf:this.services.csrf(c,visitor),signedIn:Boolean(account),account:account?shown(account):null,registration:c.config.registration,emailCodes:this.codesOn(c)}};
+ }
+
+ // --- codes by mail ---------------------------------------------------
+
+ codesOn(c){return Boolean(this.mailer&&c.config.emailCodes);}
+ // Sends a six-digit code to an address, for registering it or for setting a new password.
+ // A new code replaces the one before. For `reset` the answer is the same whether or not the
+ // address has an account, and a mail goes out only when it has.
+ async emailCode(siteId,headers,cookies,body){
+  const c=await this.context(siteId,headers);this.page(c,headers,cookies);
+  if(!this.codesOn(c))fail('本站暂不发送邮件验证码',403,'account_email_codes_off');
+  const input=fields(body,['email','purpose']),address=email(input.email),purpose=input.purpose;
+  if(!PURPOSES.includes(purpose))fail('请求格式不正确',400,'account_invalid_request');
+  if(purpose==='register'&&!c.config.registration)fail('本站暂未开放注册',403,'account_registration_closed');
+  // Counted before anything is looked up, so the answer does not show whether an address has an account.
+  const pool=this.pool(c);
+  await this.limit(c,'account:mail:'+c.clientIp,10,HOUR);await this.limit(c,'account:mail-day:'+c.day+':'+c.clientIp,30,2*DAY);
+  await this.services.take(pool,'account:mail:wait:'+purpose+':'+address,1,MINUTE,{message:'验证码刚刚发出，请一分钟后再试',code:'account_rate_limited'});
+  await this.limit(pool,'account:mail:email:'+address,6,HOUR);
+  const account=await one(this.db,'SELECT id,status FROM rssd_accounts WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3',c.orgId,c.config.pool,address);
+  if(purpose==='register'&&account)fail('这个邮箱已经注册，请直接登录',409,'account_email_taken');
+  const sent={body:{sent:true,expiresIn:EMAIL_CODE_MS/1000}};
+  if(purpose==='reset'&&(!account||account.status!=='active'))return sent;
+  const code=sixDigits(),now=this.services.now();
+  // Expired codes are not kept.
+  await x(this.db,'DELETE FROM rssd_account_email_codes WHERE expires<=$1',now);
+  await x(this.db,`INSERT INTO rssd_account_email_codes ("orgId","poolId",email,purpose,"codeHash",expires,attempts,"createdAt") VALUES ($1,$2,$3,$4,$5,$6,0,CURRENT_TIMESTAMP)
+   ON CONFLICT ("orgId","poolId",email,purpose) DO UPDATE SET "codeHash"=EXCLUDED."codeHash",expires=EXCLUDED.expires,attempts=0,"createdAt"=CURRENT_TIMESTAMP`,
+   c.orgId,c.config.pool,address,purpose,this.codeHash(c,address,purpose,code),now+EMAIL_CODE_MS);
+  try{await this.mailer.send({to:address,name:c.config.mailName||undefined,...codeMail(c,purpose,code)});}
+  catch{
+   // Nothing went out: the code is no use to anyone, and the address keeps its attempt.
+   await x(this.db,'DELETE FROM rssd_account_email_codes WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3 AND purpose=$4',c.orgId,c.config.pool,address,purpose);
+   await this.services.giveBack(pool,'account:mail:wait:'+purpose+':'+address);await this.services.giveBack(pool,'account:mail:email:'+address);
+   fail('邮件没有发出，请稍后再试',502,'account_mail_failed');
+  }
+  await this.audit(c.orgId,account?'account:'+account.id:'visitor','account.email-code',{poolId:c.config.pool,siteId,purpose,...(account?{accountId:account.id}:{})});
+  return sent;
+ }
+ codeHash(c,address,purpose,code){return p.hash('account-email-code:'+c.orgId+':'+c.config.pool+':'+address+':'+purpose+':'+code);}
+ // Spends the address's code if `code` is it. A wrong guess uses up one of its tries; after the fifth the code is dead.
+ async spendCode(c,address,purpose,code){
+  if(typeof code!=='string'||!/^\d{6}$/.test(code))return false;
+  const key=[c.orgId,c.config.pool,address,purpose],now=this.services.now();
+  const spent=await one(this.db,`DELETE FROM rssd_account_email_codes WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3 AND purpose=$4 AND "codeHash"=$5 AND expires>$6 AND attempts<$7 RETURNING 1 AS ok`,
+   ...key,this.codeHash(c,address,purpose,code),now,EMAIL_CODE_TRIES);
+  if(spent)return true;
+  await x(this.db,'UPDATE rssd_account_email_codes SET attempts=attempts+1 WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3 AND purpose=$4',...key);
+  return false;
  }
  async register(siteId,headers,cookies,body){
   const c=await this.context(siteId,headers);this.page(c,headers,cookies);
   if(!c.config.registration)fail('本站暂未开放注册',403,'account_registration_closed');
-  const input=fields(body,['email','password']),address=email(input.email),secret=password(input.password);
-  // An address is not confirmed, so an account is cheap to make and each one has its own AI allowance:
-  // one network address makes few of them.
-  await this.limit(c,'account:register:'+c.clientIp,3,HOUR);await this.limit(c,'account:register-day:'+c.day+':'+c.clientIp,5,2*DAY);
-  const id=randomUUID(),hash=await hashPassword(secret),made=await x(this.db,`INSERT INTO rssd_accounts (id,"orgId","poolId",email,"passwordHash","createdSiteId") VALUES ($1,$2,$3,$4,$5,$6)
-   ON CONFLICT ("orgId","poolId",email) DO NOTHING`,id,c.orgId,c.config.pool,address,hash,siteId);
+  const codes=this.codesOn(c),input=fields(body,codes?['email','password','code']:['email','password']),address=email(input.email),secret=password(input.password);
+  // Each account has its own AI allowance, so one network address makes few of them, confirmed or not.
+  const keys=['account:register:'+c.clientIp,'account:register-day:'+c.day+':'+c.clientIp];
+  await this.limit(c,keys[0],3,HOUR);await this.limit(c,keys[1],5,2*DAY);
+  // With codes on, the address is proved by the code sent to it; the code is spent before the account is made.
+  // A wrong code makes no account, so it gives the attempt back; the code's own five tries bound the guessing.
+  if(codes&&!await this.spendCode(c,address,'register',input.code)){
+   await Promise.all(keys.map(key=>this.services.giveBack(c,key)));
+   fail('验证码不正确或已过期',403,'account_email_code_invalid');
+  }
+  const id=randomUUID(),hash=await hashPassword(secret),made=await x(this.db,`INSERT INTO rssd_accounts (id,"orgId","poolId",email,"passwordHash","createdSiteId","emailVerifiedAt") VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz)
+   ON CONFLICT ("orgId","poolId",email) DO NOTHING`,id,c.orgId,c.config.pool,address,hash,siteId,codes?new Date(this.services.now()).toISOString():null);
   if(!made)fail('这个邮箱已经注册，请直接登录',409,'account_email_taken');
-  await this.audit(c.orgId,'account:'+id,'account.register',{accountId:id,poolId:c.config.pool,siteId});
+  await this.audit(c.orgId,'account:'+id,'account.register',{accountId:id,poolId:c.config.pool,siteId,confirmed:codes});
   return {sessionCookie:await this.open(c,{id},hash),body:{signedIn:true,account:{email:address}}};
  }
  async signIn(siteId,headers,cookies,body){
@@ -274,9 +355,21 @@ class SiteAccounts{
  }
  async resetPassword(siteId,headers,cookies,body){
   const c=await this.context(siteId,headers);this.page(c,headers,cookies);
-  const input=fields(body,['code','password']),secret=password(input.password);
+  // Two kinds of code: the owner's (`rssd_reset_…`) alone, or a mailed six-digit code with its address.
+  const byMail=body&&typeof body==='object'&&'email' in body;
+  const input=fields(body,byMail?['email','code','password']:['code','password']),secret=password(input.password);
   await this.limit(c,'account:reset:'+c.clientIp,10,HOUR);
   const refuse=()=>fail('重置码无效或已过期',403,'account_reset_code_invalid');
+  if(byMail){
+   const address=email(input.email);
+   if(!this.codesOn(c)||!await this.spendCode(c,address,'reset',input.code))fail('验证码不正确或已过期',403,'account_email_code_invalid');
+   const account=await one(this.db,'SELECT id FROM rssd_accounts WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3 AND status=$4',c.orgId,c.config.pool,address,'active');
+   if(!account)fail('验证码不正确或已过期',403,'account_email_code_invalid');
+   // The code reached the address, so the address is confirmed too.
+   await x(this.db,'UPDATE rssd_accounts SET "emailVerifiedAt"=COALESCE("emailVerifiedAt",CURRENT_TIMESTAMP) WHERE id=$1',account.id);
+   await this.setPassword(c,account.id,secret,'account.password-reset-mail',siteId);
+   return {clearCookie:cookieName(siteId),body:{signedIn:false,account:null}};
+  }
   if(typeof input.code!=='string'||!/^rssd_reset_[-_A-Za-z0-9]{32}$/.test(input.code))refuse();
   // Used at most once, even by two requests at the same moment.
   const code=await one(this.db,`UPDATE rssd_account_codes k SET "usedAt"=CURRENT_TIMESTAMP FROM rssd_accounts a
@@ -420,4 +513,4 @@ class SiteAccounts{
   return account?{id:account.id,client:false}:null;
  }
 }
-module.exports={SiteAccounts,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName};
+module.exports={SiteAccounts,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName,codeMail};
