@@ -47,4 +47,4 @@ jobs:
       - run: python3 -m unittest discover -s rssd -p test_backup.py -v
       - run: python3 -m unittest discover -s rssd -p test_drive_authorization.py -v
       - name: Verify packaged domain runtime
-        run: node -e "for(const name of ['body-parsers','store','publisher','media','migration','editorial','editorial-actions','existing-site-publish','obsidian-plugin-releases','annotations','external-posts','mounts','sources','source-activity','site-metrics','hot','health','ops-messages','labels','labels-schedule','site-services','site-ai','site-accounts'])require('./apps/backend/dist/rssd/'+name+'.cjs')"
+        run: node -e "for(const name of ['body-parsers','store','publisher','media','migration','editorial','editorial-actions','existing-site-publish','obsidian-plugin-releases','annotations','external-posts','mounts','sources','source-activity','site-metrics','hot','health','ops-messages','labels','labels-schedule','site-services','site-ai','site-accounts','mail'])require('./apps/backend/dist/rssd/'+name+'.cjs')"
