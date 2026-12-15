@@ -10,7 +10,7 @@ def protect_directory(path):
         subprocess.run(['icacls', str(path), '/inheritance:r', '/grant:r', f'*{sid}:(OI)(CI)F', '/grant:r', '*S-1-5-18:(OI)(CI)F'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else: path.chmod(0o700)
 
-def prepare(client, config, rclone):
+def prepare(client, config):
     value = json.loads(pathlib.Path(client).read_text(encoding='utf-8-sig')).get('installed', {})
     identity, secret = value.get('client_id', ''), value.get('client_secret', '')
     if not identity.endswith('.apps.googleusercontent.com') or not secret or any(c in identity + secret for c in '\r\n\x00'):
@@ -18,12 +18,11 @@ def prepare(client, config, rclone):
     config = pathlib.Path(config).resolve()
     if config.exists(): raise ValueError('Configuration already exists; keep it and use rclone config reconnect to renew authorization')
     protect_directory(config.parent)
-    # rclone's obfuscation is reversible. File permissions protect this secret.
-    encoded = subprocess.run([str(rclone), 'obscure', '-'], input=secret + '\n', capture_output=True, text=True, check=True).stdout.strip()
+    # rclone reads a drive client_secret as plain text: an obscured value is sent
+    # to Google as is and rejected as invalid_client. File permissions protect it.
     parser = configparser.ConfigParser(interpolation=None)
-    parser['rssd-drive'] = {'type': 'drive', 'client_id': identity, 'client_secret': encoded, 'scope': 'drive.file'}
-    with config.open('x', encoding='utf-8') as stream: parser.write(stream)
-    if os.name != 'nt': config.chmod(0o600)
+    parser['rssd-drive'] = {'type': 'drive', 'client_id': identity, 'client_secret': secret, 'scope': 'drive.file'}
+    with os.fdopen(os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as stream: parser.write(stream)
     return config
 
 def main():
@@ -33,7 +32,7 @@ def main():
     parser.add_argument('--config', default=str(pathlib.Path.home()/'.rssd-recovery/drive/rclone.conf'))
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
-    config = prepare(args.client_json, args.config, args.rclone)
+    config = prepare(args.client_json, args.config)
     if args.prepare_only:
         print('Private drive.file configuration prepared. Browser authorization is still required.'); return
     print('Complete Google authorization in the browser. Do not paste credentials into chat.', flush=True)

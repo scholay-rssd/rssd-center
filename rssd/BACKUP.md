@@ -22,8 +22,11 @@ Use a current official rclone build on the PC and backup host, then run:
 python3 rssd/authorize-drive.py --client-json /private/google-desktop-client.json --rclone /path/to/rclone
 ```
 
-The helper protects its configuration directory, passes the client secret through
-stdin, requests `drive.file`, and lets the owner complete Google's browser flow.
+The helper protects its configuration directory, keeps the client secret out of
+command arguments and output, requests `drive.file`, and lets the owner complete
+Google's browser flow. The secret is stored as written in the 0600 configuration:
+rclone sends a drive `client_secret` to Google unchanged, so an obscured value is
+rejected as `invalid_client`.
 It writes `~/.rssd-recovery/drive/rclone.conf`; do not paste that file or the OAuth
 JSON into chat or a repository. Copy the verified configuration over SSH to the
 backup host's private directory. Create `RSSD-recovery` through this new remote;
