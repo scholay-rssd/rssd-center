@@ -367,3 +367,10 @@ CREATE TABLE IF NOT EXISTS rssd_account_spent_tokens (hash TEXT PRIMARY KEY,"ses
 CREATE INDEX IF NOT EXISTS rssd_account_spent_tokens_session ON rssd_account_spent_tokens ("sessionId");
 -- What a client sign-in code was issued for: site, client, redirect address and PKCE challenge.
 ALTER TABLE rssd_account_codes ADD COLUMN IF NOT EXISTS details JSONB;
+-- A six-digit code mailed to an address, to register it or to set a new password. One per address and purpose:
+-- a new code replaces the old. Spent when used, dead after five wrong tries or when it expires.
+CREATE TABLE IF NOT EXISTS rssd_account_email_codes (
+ "orgId" TEXT NOT NULL,"poolId" TEXT NOT NULL,email TEXT NOT NULL,purpose TEXT NOT NULL CHECK (purpose IN ('register','reset')),
+ "codeHash" TEXT NOT NULL,expires BIGINT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("orgId","poolId",email,purpose)
+);
