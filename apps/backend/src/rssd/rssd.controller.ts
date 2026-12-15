@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, Res, UseFilters, UseGuards, Header, Catch, ExceptionFilter, ArgumentsHost } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, Res, UseFilters, UseGuards, Header, HttpCode, Catch, ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
 import { Throttle } from '@nestjs/throttler';
 import { RssdService } from './rssd.service';
@@ -67,6 +67,8 @@ export class RssdController {
   @Get('/sources') @Header('Cache-Control', 'private, no-store') sources(@Req() req: any) { return this.rssd.sources.board(req.rssd); }
   @Post('/sources/catalog') async saveSources(@Req() req: any, @Body() body: any, @Res() res: any) { res.status(201).json(await this.rssd.sources.save(req.rssd, body)); }
   @Get('/labels') labels(@Req() req: any) { return this.rssd.labels.feed(req.rssd); }
+  @Get('/minicod') @Header('Cache-Control', 'private, no-store') minicodStatus(@Req() req: any) { return this.rssd.minicod.status(req.rssd); }
+  @Post('/minicod') @HttpCode(200) @Header('Cache-Control', 'private, no-store') minicod(@Req() req: any, @Body() body: any) { return this.rssd.minicod.call(req.rssd, body); }
   @Get('/community') community(@Req() req: any) { return this.rssd.community.status(req.rssd); }
   @Get('/guestbooks') guestbooks(@Req() req: any) { return this.rssd.guestbook.books(req.rssd); }
   @Get('/guestbooks/:siteId/messages') guestbookMessages(@Req() req: any, @Param('siteId') siteId: string, @Query('status') status: string) { return this.rssd.guestbook.moderation(req.rssd, siteId, status); }
