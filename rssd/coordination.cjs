@@ -91,7 +91,7 @@ class RssdCoordination {
    // An edit changes what is asked, not who placed the order.
    if(old.payload.origin)payload.origin=old.payload.origin;else delete payload.origin;
    // A field the edited demand no longer states is cleared, not kept from the earlier payload.
-   for(const key of ['workType','adaptedFrom','topicKey','lead','voice'])if(!Object.prototype.hasOwnProperty.call(value,key))delete payload[key];
+   for(const key of ['workType','adaptedFrom','topicKey','lead','voice','images'])if(!Object.prototype.hasOwnProperty.call(value,key))delete payload[key];
    if(value.adaptedFrom)await this.store.adaptedSource(db,ctx,value);
    if(value.voice?.persona)await this.store.namedPersona(db,ctx,value);
    if(value.title!==old.title||(value.topicKey||null)!==(old.payload.topicKey||null)||Boolean(value.adaptedFrom)!==Boolean(old.payload.adaptedFrom)){

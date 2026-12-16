@@ -43,6 +43,28 @@ test('a new writing delivery needs its actual baseline and a captioned image in 
  edition.bodyMarkdown+='\n![Synthetic](https://example.org/fixture.png)';assert.doesNotThrow(()=>validateWritingDelivery(edition,b));
  edition.metadata.writingDefaults.baselineHash='c'.repeat(64);assert.throws(()=>validateWritingDelivery(edition,b),e=>e.status===409);
 });
+test('an order that sets its pictures is the only source of a task picture adjustment',()=>{
+ const b=rules.resolve(fixture(),'fixture','section'),base={baselineHash:b.hash,catalogHash:b.catalogHash,sourceCommit:b.source.commit};
+ const delivery=(ref,pictures=0)=>{
+  const blocks=[],body=['Synthetic text'];
+  for(let i=0;i<pictures;i++){const text='https://example.org/fixture-'+i+'.png';blocks.push({id:'image-'+i,type:'image',state:'ready',text,alt:'Synthetic fixture image'},{type:'annotation',role:'caption',targetId:'image-'+i,state:'ready',text:'Synthetic image attribution'});body.push('![Synthetic]('+text+')');}
+  return {bodyMarkdown:body.join('\n'),metadata:{writingDefaults:{...base,...ref},notebook:{blocks}}};
+ };
+ const task={adjustmentOrigin:'task',imageAdjustment:{minimum:0}};
+ assert.equal(b.images.minimum,1);
+ // The order asks for no picture and the writer recorded it: no picture is due.
+ assert.doesNotThrow(()=>validateWritingDelivery(delivery(task),b,{minimum:0}));
+ // A writer cannot lower the pictures on its own, nor record another number than the order's.
+ assert.throws(()=>validateWritingDelivery(delivery(task),b),e=>e.status===409&&e.code==='writing_defaults_conflict');
+ assert.throws(()=>validateWritingDelivery(delivery(task),b,{minimum:2}),e=>e.status===409&&e.code==='writing_defaults_conflict');
+ assert.throws(()=>validateWritingDelivery(delivery({adjustmentOrigin:'local',imageAdjustment:{minimum:0}}),b),e=>e.code==='writing_defaults_conflict');
+ // A writer that predates the field records no adjustment and is held to the order's pictures.
+ assert.doesNotThrow(()=>validateWritingDelivery(delivery({}),b,{minimum:0}));
+ assert.throws(()=>validateWritingDelivery(delivery({},1),b,{minimum:2}),e=>e.code==='writing_delivery_incomplete'&&/2 张/.test(e.message));
+ assert.doesNotThrow(()=>validateWritingDelivery(delivery({},2),b,{minimum:2}));
+ // Without an order's pictures the section's minimum stands.
+ assert.throws(()=>validateWritingDelivery(delivery({}),b),e=>e.code==='writing_delivery_incomplete');
+});
 module.exports={fixture};
 test('new baseline checks alt bounds and explicit body budgets while notes cannot substitute for body',()=>{
  const c=fixture('fixture.3'),s=c.workspaces[0].sections[0];s.delivery={version:1,format:'notebook-v2-flat',altLength:true};s.images.altMin=20;s.images.altMax=60;delete c.hash;c.hash=rules.hash(c);
