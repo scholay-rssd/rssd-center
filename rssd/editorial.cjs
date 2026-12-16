@@ -19,6 +19,8 @@ const lock=(db,key)=>x(db,'SELECT pg_advisory_xact_lock(hashtextextended($1,0))'
 const page=(value,fallback,max)=>{if(value===undefined)return fallback;if(typeof value==='string'&&/^(0|[1-9][0-9]*)$/.test(value))value=Number(value);return p.integer(value,'page',0,max);};
 const articleId=row=>row.articleId||'center-'+p.hash([row.workId,row.locale]).slice(0,48);
 const documentId=row=>{const h=p.hash([row.workId,row.locale]).slice(0,32);return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');};
+// SQL for an edition's metadata without its writing notebook (a JSON expression; anything but an object is kept).
+const withoutNotebook=column=>`CASE WHEN jsonb_typeof(${column})='object' THEN (${column})-'notebook' ELSE ${column} END`;
 function editorRecordFields(kind,fields,id,sectionId,createdAt){
   const trim=value=>typeof value==='string'?value.trim():value;
   const url=value=>value?new URL(value).href:'';
@@ -193,16 +195,19 @@ class RssdEditorial {
     // space of thousands of works, and catalog pages and batch reads each need it. The rows are kept per space and
     // reused only while the fingerprint above is unchanged, so a reader never sees older data than before. Each
     // caller gets its own copy. (Instances made inside a write transaction start empty and read afresh.)
+    // The rows leave out the writing notebook: it is most of an edition's metadata (68 of 72 MB on the live
+    // Center on 2026-12-16) and no reader of these rows uses it, but with it every cached space and every copy
+    // handed out held all of it, and the backend ran out of heap. Readers that need it load the edition.
     const stamp=await this.entriesStamp(ctx,workspaceId,workspace.siteId),key=ctx.orgId+'\0'+workspaceId;
     const cached=this.entriesCache?.get(key);
     if(cached?.stamp===stamp)return structuredClone(cached.rows);
     const rows=await q(this.store.db,`SELECT w.id AS "workId",w."sectionId",e.locale,e.revision,
-      e.payload->>'title' AS title,e.payload->>'summary' AS summary,e.payload->'metadata' AS metadata,e.payload->'sources' AS sources,
+      e.payload->>'title' AS title,e.payload->>'summary' AS summary,${withoutNotebook("e.payload->'metadata'")} AS metadata,e.payload->'sources' AS sources,
       e."createdAt",l."documentId",l."deletedAt",l.source->'document'->>'kind' AS "legacyKind",
       l.source->'document'->>'source_key' AS "legacyKey",l.source->'document'->>'permalink' AS "legacyRoute",
       (l.source->'revisions'->-1->>'payload')::jsonb->>'id' AS "legacyArticleId",
       pub.revision AS "publishedVersion",pub.receipt AS "publishedReceipt",
-      pe.payload->>'title' AS "publishedTitle",pe.payload->>'summary' AS "publishedSummary",pe.payload->'metadata' AS "publishedMetadata",pe.payload->'sources' AS "publishedSources",pe."createdAt" AS "publishedAt",
+      pe.payload->>'title' AS "publishedTitle",pe.payload->>'summary' AS "publishedSummary",${withoutNotebook("pe.payload->'metadata'")} AS "publishedMetadata",pe.payload->'sources' AS "publishedSources",pe."createdAt" AS "publishedAt",
       visibility.visibility AS visibility,visibility."updatedAt" AS "visibilityUpdatedAt",visibility.generation AS "visibilityGeneration"
       FROM rssd_works w JOIN LATERAL
         (SELECT DISTINCT ON (locale) * FROM rssd_editions WHERE "orgId"=w."orgId" AND "workId"=w.id ORDER BY locale,revision DESC) e ON true
