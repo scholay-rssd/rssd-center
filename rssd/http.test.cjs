@@ -236,6 +236,7 @@ test('site account routes set the session cookie under the site\'s own domain an
    return {sessionCookie:{name:'__Host-rssd-account-fixture',value:'rssd_acct_fixture',maxAge:60*86400000},body:{signedIn:true,account:{email:body.email}}};
   },
   signOut:async(site,headers,cookies)=>{assert.equal(cookies['__Host-rssd-account-fixture'],'rssd_acct_fixture');return {clearCookie:'__Host-rssd-account-fixture',body:{signedIn:false,account:null}};},
+  deleteAccount:async(site,headers,cookies,body)=>{assert.equal(body.password,'right');return {clearCookie:'__Host-rssd-account-fixture',body:{deleted:true,signedIn:false,account:null}};},
  }};
  const module=await Test.createTestingModule({controllers:[RssdSiteAccountController],providers:[{provide:RssdService,useValue:service}]}).compile();
  const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());
@@ -254,6 +255,9 @@ test('site account routes set the session cookie under the site\'s own domain an
  const out=await fetch(base+'/sign-out',{method:'POST',headers:{...headers,cookie:headers.cookie+'; __Host-rssd-account-fixture=rssd_acct_fixture'}});
  const cleared=out.headers.get('set-cookie');assert.match(cleared,/^__Host-rssd-account-fixture=;/);assert(cleared.includes('Expires=Thu, 01 Jan 1970'));assert(cleared.includes('Secure')&&cleared.includes('Path=/'));
  assert.deepEqual(await out.json(),{signedIn:false,account:null});
+ const gone=await fetch(base+'/delete',{method:'POST',headers,body:JSON.stringify({password:'right'})});
+ assert.equal(gone.status,201);assert.match(gone.headers.get('set-cookie'),/^__Host-rssd-account-fixture=;/);
+ assert.deepEqual(await gone.json(),{deleted:true,signedIn:false,account:null});
 });
 
 test('a client\'s token routes take no cookie, pass the Authorization header on and set none',async t=>{

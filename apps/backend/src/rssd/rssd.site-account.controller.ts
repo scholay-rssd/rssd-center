@@ -26,6 +26,8 @@ export class RssdSiteAccountController {
  @Post('/password') async changePassword(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.changePassword(siteId,req.headers,req.cookies,body));}
  @Post('/email-code') async emailCode(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.emailCode(siteId,req.headers,req.cookies,body));}
  @Post('/password/reset') async resetPassword(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.resetPassword(siteId,req.headers,req.cookies,body));}
+ // The visitor deletes their own account, from the site's page or from a client; see rssd/SITE-SERVICES.md.
+ @Post('/delete') async deleteAccount(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.deleteAccount(siteId,req.headers,req.cookies,body));}
  // A client signs its user in through the site's page, then calls /token itself; see rssd/SITE-SERVICES.md.
  @Post('/authorize/check') async authorizeCheck(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.authorizeCheck(siteId,req.headers,req.cookies,body));}
  @Post('/authorize') async authorize(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.authorize(siteId,req.headers,req.cookies,body));}

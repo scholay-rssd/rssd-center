@@ -43,6 +43,7 @@ async function setup({registration=true,mailer=null}={}){
     signOut:async()=>keep(await accounts.signOut(siteId,headers(),cookies)),
     changePassword:async body=>keep(await accounts.changePassword(siteId,headers(),cookies,body)),
     resetPassword:async body=>keep(await accounts.resetPassword(siteId,headers(),cookies,body)),
+    deleteAccount:async(body,extra)=>keep(await accounts.deleteAccount(siteId,headers(extra),cookies,body)),
     emailCode:body=>accounts.emailCode(siteId,headers(),cookies,body),
     authorizeCheck:body=>accounts.authorizeCheck(siteId,headers(),cookies,body),
     authorize:(body,extra)=>accounts.authorize(siteId,headers(extra),cookies,body)};
@@ -478,6 +479,57 @@ test('the AI relay serves a client by its token, without a page, and refuses a t
  await refused(chat(tokens.accessToken),'account_token_invalid',401);
  // Without a token and without a page there is still nothing.
  await refused(ai.chat(site.siteId,site.proxy('198.51.100.77'),{},{messages:[{role:'user',content:'问'}]}),'ai_session_required',403);
+});
+
+test('a visitor deletes their account from the page, with the password, for every site of the pool',async()=>{
+ const {f,site,browser,mail,signIn,me}=await clientSetup(),id=await accountId(f,mail);
+ const tokens=await signIn();
+ // The same account signed in on a second site of the pool.
+ const sister=await f.site('readers'),there=await sister.browser();await there.signIn({email:mail,password:PASSWORD});
+ // Only from the site's page, signed in, and with the right password.
+ const stranger=await site.browser('203.0.113.50');
+ await refused(stranger.deleteAccount({password:PASSWORD}),'account_sign_in_required',401);
+ await refused(f.accounts.deleteAccount(site.siteId,site.proxy(),browser.cookies,{password:PASSWORD}),'account_session_required',403);
+ await refused(browser.deleteAccount({password:'not the password'}),'account_wrong_password',403);
+ await refused(browser.deleteAccount({password:PASSWORD,really:true}),'account_invalid_request',400);
+ const done=await browser.deleteAccount({password:PASSWORD});
+ assert.deepEqual(done.body,{deleted:true,signedIn:false,account:null});assert.equal(done.clearCookie,cookieName(site.siteId));
+ // Nothing of it is left, and nobody is signed in with it anywhere.
+ for(const table of ['rssd_accounts','rssd_account_sessions','rssd_account_codes'])
+  assert.equal((await db.$queryRawUnsafe(`SELECT count(*)::integer AS n FROM ${table} WHERE ${table==='rssd_accounts'?'id':'"accountId"'}=$1`,id))[0].n,0,table);
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_email_codes WHERE email=$1',mail))[0].n,0);
+ assert.equal((await there.session()).body.signedIn,false);
+ await refused(me(tokens.accessToken),'account_token_invalid',401);
+ await refused(there.signIn({email:mail,password:PASSWORD}),'account_sign_in_failed',401);
+ assert.deepEqual((await f.accounts.find(f.owner,{email:mail})).accounts,[]);
+ const [audit]=await db.$queryRawUnsafe('SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.delete');
+ assert.equal(audit.actor,'account:'+id);assert.deepEqual(audit.payload,{accountId:id,poolId:'readers',siteId:site.siteId});
+ // The address is free to register again, as a new account.
+ const again=await site.browser('203.0.113.51');await again.register({email:mail,password:PASSWORD});
+ assert.notEqual(await accountId(f,mail),id);
+});
+
+test('a client deletes its user\'s account with its access token and the password',async()=>{
+ const {f,site,browser,mail,signIn,me}=await clientSetup(),id=await accountId(f,mail);
+ const tokens=await signIn(),other=await signIn();
+ const remove=(access,body)=>f.accounts.deleteAccount(site.siteId,{...site.proxy('198.51.100.77'),authorization:'Bearer '+access},{},body);
+ await refused(remove('rssd_at_'+'x'.repeat(43),{password:PASSWORD}),'account_token_invalid',401);
+ await refused(remove(tokens.accessToken,{password:'not the password'}),'account_wrong_password',403);
+ // No page, no cookie, no CSRF value: the token is what names the account.
+ const done=await remove(tokens.accessToken,{password:PASSWORD});
+ assert.deepEqual(done.body,{deleted:true,signedIn:false,account:null});assert.equal(done.clearCookie,undefined);
+ await refused(me(other.accessToken),'account_token_invalid',401);
+ assert.equal((await browser.session()).body.signedIn,false);
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_spent_tokens t JOIN rssd_account_sessions s ON s.id=t."sessionId" WHERE s."accountId"=$1',id))[0].n,0);
+ const [audit]=await db.$queryRawUnsafe('SELECT payload FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.delete');
+ assert.equal(audit.payload.clientId,'ime');
+});
+
+test('guessing the password to delete an account is limited with password changes',async()=>{
+ const {browser}=await clientSetup();
+ for(let i=0;i<10;i++)await refused(browser.deleteAccount({password:'wrong '+i+' password'}),'account_wrong_password',403);
+ await refused(browser.deleteAccount({password:PASSWORD}),'account_rate_limited',429);
+ await refused(browser.changePassword({current:PASSWORD,password:'a new password'}),'account_rate_limited',429);
 });
 
 test('token calls from one address are limited',async()=>{
