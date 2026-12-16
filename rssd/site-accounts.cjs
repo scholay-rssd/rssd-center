@@ -380,6 +380,32 @@ class SiteAccounts{
   return {clearCookie:cookieName(siteId),body:{signedIn:false,account:null}};
  }
 
+ // The visitor deletes their own account, from the site's page (signed in, with the page's token) or from a
+ // client (its access token). Either way the password is asked again. The account is gone for every site of
+ // its pool: its row, its sessions and client sign-ins, its codes and the codes mailed to its address. What
+ // the AI relay counted stays, under the account's id, which now names nobody; so does the audit trail.
+ async deleteAccount(siteId,headers,cookies,body){
+  const c=await this.context(siteId,headers),fromClient=typeof headers?.authorization==='string'&&/^Bearer /i.test(headers.authorization);
+  let account;
+  if(fromClient){account=await this.bearer(c,c.config.pool,headers);if(!account)fail('登录已过期',401,'account_token_invalid');}
+  else{this.page(c,headers,cookies);account=await this.signedIn(c,c.config.pool,cookies);if(!account)fail('请先登录',401,'account_sign_in_required');}
+  const input=fields(body,['password']);
+  // Counted with password changes: both check the password of a signed-in account.
+  await this.limit(this.pool(c),'account:password:'+account.id,10,15*MINUTE);
+  const stored=await one(this.db,'SELECT "passwordHash",email FROM rssd_accounts WHERE id=$1',account.id);
+  if(typeof input.password!=='string'||input.password.length>200||!stored||!await verifyPassword(input.password,stored.passwordHash))fail('密码不正确',403,'account_wrong_password');
+  // Under the account's lock, as revokeAll: no code or sign-in being made at the same moment outlives it.
+  await this.locked(account.id,async db=>{
+   await x(db,'DELETE FROM rssd_account_spent_tokens WHERE "sessionId" IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1)',account.id);
+   await x(db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1',account.id);
+   await x(db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1',account.id);
+   await x(db,'DELETE FROM rssd_account_email_codes WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3',c.orgId,c.config.pool,stored.email);
+   await x(db,'DELETE FROM rssd_accounts WHERE id=$1',account.id);
+  });
+  await this.audit(c.orgId,'account:'+account.id,'account.delete',{accountId:account.id,poolId:c.config.pool,siteId,...(fromClient?{clientId:account.clientId}:{})});
+  return {...(fromClient?{}:{clearCookie:cookieName(siteId)}),body:{deleted:true,signedIn:false,account:null}};
+ }
+
  // --- clients ---------------------------------------------------------
 
  // What a client asks for when it sends its user to the site: checked against the site's list of clients.

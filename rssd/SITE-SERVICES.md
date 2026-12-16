@@ -175,7 +175,7 @@ Limits, counted in `rssd_service_guard`:
 | Sign-in attempts from one network address, right or wrong | 30 in 15 minutes |
 | Failed sign-ins for one email from one network address | 10 in 15 minutes |
 | Failed sign-ins for one email from anywhere | 100 an hour |
-| Password changes for one account, right or wrong | 10 in 15 minutes |
+| Password changes and deletions for one account, right or wrong | 10 in 15 minutes |
 | Reset attempts from one network address | 10 an hour |
 | Mailed codes from one network address | 10 an hour and 30 a day |
 | Mailed codes to one address | 1 a minute and 6 an hour, per purpose for the minute |
@@ -192,7 +192,7 @@ limit is what bounds that: one network address can reach five accounts' worth a
 day. The site's upstream budget remains the ceiling on cost.
 
 `rssd_audit` records a mailed code, registration (and whether the address was
-confirmed), sign-in, password change and reset, a
+confirmed), sign-in, password change and reset, deletion of an account, a
 visitor's agreeing to a client's sign-in, a client's sign-in and a replayed
 client token, and the owner's disabling, enabling, ending of sessions and
 creation of a reset code.
@@ -205,8 +205,8 @@ creation of a reset code.
 | `account_registration_closed` | 403 | |
 | `account_email_taken` | 409 | |
 | `account_sign_in_failed` | 401 | |
-| `account_sign_in_required` | 401 | Changing a password without a session |
-| `account_wrong_password` | 403 | The current password did not match |
+| `account_sign_in_required` | 401 | Changing a password or deleting the account without a session |
+| `account_wrong_password` | 403 | The current password did not match, at a change or a deletion |
 | `account_reset_code_invalid` | 403 | Unknown, used, replaced, expired, or from another pool |
 | `account_email_code_invalid` | 403 | A mailed code that is wrong, spent, replaced, dead after five tries, or expired |
 | `account_email_codes_off` | 403 | The site does not mail codes |
@@ -215,6 +215,29 @@ creation of a reset code.
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
 `rssd_account_codes`, `rssd_account_email_codes`.
+
+### Deleting an account
+
+POST `delete` with `password` deletes the account. It comes from the site's
+page (signed in, with the visitor cookie, `Origin` and `X-RSSD-CSRF` as for the
+other page calls) or from a client (`Authorization: Bearer ACCESS`, no cookie).
+Either way the password is asked again. The answer is
+`{deleted: true, signedIn: false, account: null}`. The page's answer also
+clears the session cookie; a client drops its tokens.
+
+- The account belongs to its pool, so it is gone for every site of the pool,
+  not only the one where it was deleted. A page says so before the visitor
+  agrees.
+- What goes: the account's row (address and password hash), every web session
+  and client sign-in with their used-up tokens, its reset and sign-in codes,
+  and any code mailed to its address. The address can then register again, as
+  a new account.
+- What stays: `rssd_audit` records `account.delete` with the account's id, as it
+  records everything else, and `rssd_ai_usage` keeps its counts under
+  `account:ID`. Neither holds the address; the id names nobody once the row is
+  gone.
+- A wrong password is `account_wrong_password`. Attempts count with password
+  changes, 10 in 15 minutes for one account.
 
 ### Codes by mail
 
