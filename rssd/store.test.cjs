@@ -1979,6 +1979,23 @@ test('a space read is reused while nothing it depends on changed, and read afres
  }finally{db.$queryRawUnsafe=original;}
 });
 
+test('a space read leaves out the writing notebook, which the edition keeps',async()=>{
+ const f=await editorialFixture();
+ await f.service.submit(f.ctx,'research',f.packet,{intent:'draft'});
+ const db=f.service.store.db,notebook={version:2,blocks:[{id:'p1',type:'paragraph',text:'A long private draft.'}],internalNotes:{writing:'A private note.'}};
+ await db.$executeRawUnsafe(`UPDATE rssd_editions SET payload=jsonb_set(payload,'{metadata,notebook}',$2::jsonb) WHERE "orgId"=$1`,f.ctx.orgId,JSON.stringify(notebook));
+ await db.$executeRawUnsafe(`INSERT INTO rssd_publications ("orgId",id,"workId","workspaceId",locale,revision,"destinationId",state,payload,receipt) SELECT "orgId",$2,"workId",'research',locale,1,'site-research-site','published','{}'::jsonb,'{}'::jsonb FROM rssd_editions WHERE "orgId"=$1 AND revision=1 LIMIT 1`,f.ctx.orgId,randomUUID());
+ const [stored]=await db.$queryRawUnsafe(`SELECT payload->'metadata' AS metadata FROM rssd_editions WHERE "orgId"=$1 AND revision=1 LIMIT 1`,f.ctx.orgId);
+ assert.deepEqual(stored.metadata.notebook,notebook,'the edition keeps its notebook');
+ const {notebook:_,...rest}=stored.metadata;assert.ok(Object.keys(rest).length,'the edition has other metadata to keep');
+ const row=(await f.service.entries(f.ctx,'research')).find(r=>r.articleId==='synthetic-manuscript');
+ assert.equal(row.publishedVersion,1);
+ assert.deepEqual(row.metadata,rest,'everything but the notebook');
+ assert.deepEqual(row.publishedMetadata,rest);
+ // The cached copy handed to the next reader has none either.
+ assert.equal('notebook' in (await f.service.entries(f.ctx,'research')).find(r=>r.articleId==='synthetic-manuscript').metadata,false);
+});
+
 test('owner store-only ownership transfer persists request receipts, preserves editions, and fails closed',async()=>{
  const f=await storeOnlyEnglishFixture();
  const successor=await store.createWorker(f.owner,{name:'Mac Cursor',workspaceIds:['research']});
