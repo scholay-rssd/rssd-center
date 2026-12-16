@@ -777,7 +777,7 @@ class RssdStore {
       const result={requestId:value.requestId,workId:value.workId,workspaceId:value.workspaceId,status:(writePublications||storeOnlyDemand)?'accepted':'draft_saved',editions:[],publicationIds:[],...(storeOnlyDemand?{storeOnly:true,storeOnlyWorkerId:ctx.workerId}:{})};
       for(const edition of value.editions){
         if(writePublications){
-          if(demand?.payload?.writingDefaults)validateWritingDelivery(edition,demand.payload.writingDefaults);
+          if(demand?.payload?.writingDefaults)validateWritingDelivery(edition,demand.payload.writingDefaults,demand.payload.images);
           else await this.checkPublicDelivery(db,ctx,value,edition);
         }
         // A pending card update changes only the live revision's card set, so a draft may be saved beside it.

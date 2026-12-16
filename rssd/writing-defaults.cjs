@@ -39,11 +39,17 @@ class WritingDefaults {
   return this.sectionRules(demand.workspaceId,demand.sectionId);
  }
 }
-function validateWritingDelivery(edition,baseline){
+// `ordered` is the demand's own picture adjustment (its `images`), if it sets one. Only the order may make a
+// task adjustment to pictures: a delivery that records one must record exactly the order's. A delivery that
+// records none, from a writer that predates the field, is still held to the order's pictures.
+function validateWritingDelivery(edition,baseline,ordered){
  if(!baseline)return;
  const n=edition.metadata?.notebook,ref=edition.metadata?.writingDefaults;
  if(ref?.baselineHash!==baseline.hash||ref?.catalogHash!==baseline.catalogHash||ref?.sourceCommit!==baseline.source.commit)throw new ProtocolError('Writing baseline does not match the original claim',409,'writing_defaults_conflict');
- let effective;try{effective=rules.compose(baseline,{origin:ref.adjustmentOrigin||'local',...(ref.imageAdjustment?{images:ref.imageAdjustment}:{}),...(ref.bodyLengthAdjustment?{bodyLength:ref.bodyLengthAdjustment}:{})});}catch{throw new ProtocolError('Writing adjustment is invalid',400,'writing_defaults_conflict');}
+ const task=ref.adjustmentOrigin==='task';
+ if(task&&rules.canonical(ref.imageAdjustment??null)!==rules.canonical(ordered??null))throw new ProtocolError('A task picture adjustment must be the one the order set',409,'writing_defaults_conflict');
+ const images=ordered&&!task?{...ref.imageAdjustment,...ordered}:ref.imageAdjustment;
+ let effective;try{effective=rules.compose(baseline,{origin:ordered?'task':ref.adjustmentOrigin||'local',...(images?{images}:{}),...(ref.bodyLengthAdjustment?{bodyLength:ref.bodyLengthAdjustment}:{})});}catch{throw new ProtocolError('Writing adjustment is invalid',400,'writing_defaults_conflict');}
  const issues=rules.deliveryIssues(n,effective);
  for(const b of n?.blocks||[])if(b.type==='image'&&b.state==='ready'&&!edition.bodyMarkdown.includes(b.text))issues.push('Notebook image is absent from public body');
  if(issues.length)throw new ProtocolError(issues.join('; '),400,'writing_delivery_incomplete');

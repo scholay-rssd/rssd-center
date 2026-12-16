@@ -152,6 +152,15 @@ function demand(input) {
     result.lead = {provider: id(lead.provider, 'lead.provider'), ...(lead.platformId != null ? {platformId: id(lead.platformId, 'lead.platformId')} : {}),
       term: text(lead.term, 'lead.term', 200), observedAt: new Date(seen).toISOString(), ...(lead.url != null ? {url: publicUrl(lead.url, 'lead.url')} : {})};
   }
+  // An order may set how many pictures its work needs, in place of the section's minimum and for this work
+  // only: 0 for a topic with no picture that may be used. The writer records it as the task's own picture
+  // adjustment, and Center holds the delivery to it. Absent when the order says nothing.
+  if (value.images != null) {
+    if (kind !== 'write') fail('Only a write demand sets its pictures');
+    const images = object(value.images, 'images');
+    if (Object.keys(images).some(key => key !== 'minimum')) fail('Invalid images');
+    result.images = {minimum: integer(images.minimum, 'images.minimum', 0, 20)};
+  }
   if (value.origin != null) result.origin = demandOrigin(value.origin);
   return result;
 }

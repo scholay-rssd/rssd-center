@@ -36,7 +36,11 @@ result. `protocol-source.test.cjs` fails when a copy no longer matches its recor
 
 An edition that goes out for publication is held to delivery rules in one of two ways.
 A claim that froze rules is checked against them from the edition's notebook
-(`validateWritingDelivery`). Every other publishing edition (an edit made outside a
+(`validateWritingDelivery`). A demand may set its own picture minimum (`images`), for
+example 0 for a topic with no picture that may be used; that is the only task adjustment
+to pictures Center accepts. An edition that records a task picture adjustment must record
+the demand's, or it is refused with `writing_defaults_conflict` (409); one that records
+none is still held to the demand's minimum. Every other publishing edition (an edit made outside a
 claim, through `/submissions` or the editorial bridge; a translation; an update; a saved
 draft published by a visibility action; a stored English revision sent to the site) is
 checked against its section's current rules from its public Markdown

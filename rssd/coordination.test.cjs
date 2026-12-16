@@ -35,6 +35,15 @@ test('an edit that turns a queued demand into a repeat is refused, and a cleared
  const kept=await edit(second.id,0,{title:'缅甸猫：性格与照护',priority:5});assert.equal(kept.generation,1);assert.equal(kept.payload.workType,'note');assert.equal(kept.payload.topicKey,'burmese');
  const cleared=await edit(second.id,1,{workType:null,topicKey:null});assert.equal('workType' in cleared.payload,false);assert.equal('topicKey' in cleared.payload,false);
  await assert.rejects(edit(second.id,2,{workType:'video'}),/Invalid work type/);
+ // An order can be told afterwards that its work needs no picture, and told again to follow the section.
+ const unpictured=await edit(second.id,2,{images:{minimum:0}});assert.deepEqual(unpictured.payload.images,{minimum:0});
+ assert.deepEqual((await store.claim(f.ctx,{demandId:second.id})).payload.images,{minimum:0});
+});
+test('an edit that stops setting pictures clears them',async()=>{
+ const f=await fixture(),made=await store.createDemand(f.owner,{workspaceId:'a',sectionId:'news',title:'没有可用图片的选题',images:{minimum:0}});
+ assert.deepEqual(made.payload.images,{minimum:0});
+ const cleared=await coord.editDemand(f.ctx,made.id,{baseGeneration:0,requestId:randomUUID(),changes:{images:null}});
+ assert.equal('images' in cleared.payload,false);
 });
 test('goal maintainer serializes concurrent runs and counts a bilingual work once without publishing',async()=>{
  const f=await fixture(),input={id:'weekly',baseRevision:0,requestId:randomUUID(),goal:{workspaceId:'a',sectionId:'news',period:'week',timezone:'Asia/Tokyo',target:2,title:'Goal brief',brief:'Verified sources required',requiredLocales:['zh-CN','en'],enabled:true}};
