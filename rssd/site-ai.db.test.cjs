@@ -84,7 +84,9 @@ test('a service is switched on only once it can work',async()=>{
 test('only the site\'s proxy reaches the service, and only the site\'s pages may ask',async()=>{
  const f=await setup(),b=await f.browser();
  assert.equal(b.session.cookie.name,'__Host-rssd-visitor-'+f.siteId);
- assert.deepEqual({...b.session.body,csrf:undefined},{csrf:undefined,signedIn:false,day:'2026-12-14',limit:3,remaining:3,models:['fast','deep'],defaultModel:'fast',visionModel:null,ownKey:false});
+ assert.deepEqual({...b.session.body,csrf:undefined},{csrf:undefined,signedIn:false,day:'2026-12-14',limit:3,remaining:3,ownKey:false});
+ // The site's models are not named to its visitors.
+ assert(!JSON.stringify(b.session.body).includes('fast')&&!JSON.stringify(b.session.body).includes('deep'));
  await refused(f.ai.session(f.siteId,{'x-rssd-site-token':'wrong','x-rssd-client-ip':'203.0.113.7'},{}),'service_unavailable',403);
  await refused(f.ai.session(f.siteId,{'x-rssd-site-token':f.access.token},{}),'service_unavailable',403);
  await refused(f.ai.session(f.siteId,{'x-rssd-site-token':f.access.token,'x-rssd-client-ip':'not an address'},{}),'service_unavailable',403);
@@ -126,7 +128,10 @@ test('a request that gets no answer does not use up the allowance',async()=>{
  reply=()=>new Response('{"error":{"message":"server on fire"}}',{status:500});await refused(b.ask(),'ai_upstream_error',502);
  reply=()=>new Response('{"error":{"message":"bad key"}}',{status:401});await refused(b.ask(),'ai_upstream_rejected',502);
  reply=()=>new Response('{"error":{"message":"messages too long for this model","code":"context_length_exceeded"}}',{status:400});
- await assert.rejects(b.ask(),error=>error.code==='ai_request_rejected'&&error.status===400&&error.message==='messages too long for this model');
+ await assert.rejects(b.ask(),error=>error.code==='ai_request_rejected'&&error.status===400&&error.message==='内容太长，请缩短后再试');
+ // Other refusals are passed on in plain words: an upstream's own may name its model.
+ reply=()=>new Response('{"error":{"message":"Model fast-v9 does not support tools"}}',{status:400});
+ await assert.rejects(b.ask(),error=>error.code==='ai_request_rejected'&&error.message==='模型服务拒绝了这次请求');
  // The site's upstream token has run out of budget.
  for(const response of [()=>new Response('{}',{status:429}),()=>new Response('{}',{status:402}),()=>new Response('{"error":{"message":"该令牌额度已用尽","type":"new_api_error"}}',{status:403}),()=>new Response('{"error":{"code":"insufficient_user_quota","message":"x"}}',{status:403})]){
   reply=response;await refused(b.ask(),'ai_site_budget',429);
@@ -179,9 +184,12 @@ test('a signed-in caller has its own allowance, and a client needs no page sessi
  const f=await setup({settings:{dailySignedIn:2,dailyAnonymous:0},identify});
  const client={...f.proxy(),authorization:'Bearer user-token'},body={messages:[{role:'user',content:'问'}]};
  const session=await f.ai.session(f.siteId,client,{});assert.equal(session.body.signedIn,true);assert.equal(session.body.limit,2);
- const whole=()=>new Response(JSON.stringify({choices:[{message:{content:'好'}}],usage:{prompt_tokens:1,completion_tokens:2}}),{headers:{'content-type':'application/json'}});
+ const whole=()=>new Response(JSON.stringify({model:'fast',choices:[{message:{content:'好'}}],usage:{prompt_tokens:1,completion_tokens:2}}),{headers:{'content-type':'application/json'}});
  const ai=new SiteAi(store,f.services,{identify,fetchImpl:async()=>whole()});
- const answer=await ai.chat(f.siteId,client,{},body);assert.equal(answer.contentType,'application/json');assert.equal(JSON.parse(await read(answer)).usage.completion_tokens,2);
+ const answer=await ai.chat(f.siteId,client,{},{...body,model:'xsime-ai'});assert.equal(answer.contentType,'application/json');
+ const text=JSON.parse(await read(answer));assert.equal(text.usage.completion_tokens,2);
+ // The answer names the model the client asked for, not the site's.
+ assert.equal(text.model,'xsime-ai');
  await read(await ai.chat(f.siteId,client,{},body));await refused(ai.chat(f.siteId,client,{},body),'ai_daily_limit',429);
  // A signed-in browser still has to come from the site's pages.
  const b=await f.browser();
