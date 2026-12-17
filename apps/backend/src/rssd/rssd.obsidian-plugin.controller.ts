@@ -18,6 +18,12 @@ export class RssdObsidianPluginController {
     try { return await this.releases.latest(); }
     catch (e: any) { const { status, body } = reply(e); throw new HttpException(body, status); }
   }
+  @Get('/releases')
+  @Header('Cache-Control', 'no-store')
+  async history() {
+    try { return await this.releases.history(); }
+    catch (e: any) { const { status, body } = reply(e); throw new HttpException(body, status); }
+  }
   @Get('/files/:sha256')
   async file(@Param('sha256') sha256: string, @Req() req: any, @Res() res: any) {
     try {

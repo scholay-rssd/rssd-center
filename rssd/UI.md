@@ -37,6 +37,7 @@ drawn by the view in `apps/frontend/src/components/rssd/view/`:
 | 站点数据 | Board: daily GA4 and Clarity aggregates per site, top pages linked to published works, traffic channels, archive freshness | `site-metrics.tsx` (backend `rssd/site-metrics.cjs`) |
 | 发布渠道 | Destinations and their state; add or edit one, connect social accounts | view, `channels-admin.tsx` |
 | 写作模板 | Read-only: what a writer is given per section. From the published writing-defaults catalog (`/rssd/public/v1/writing-defaults`): its version and source commit, each section's scope, required elements (long article and, where the section takes notes, the note form), picture rule, delivery format and mounted skills, each skill's full text in a drawer. From the registry: the section rules set on the 工作空间 board. The catalog changes in rssd's `contracts/` and is published under the lock; desktop notebook templates stay on each computer | `writing-templates.tsx` |
+| 插件与设备 | Read-only: the published Obsidian plugin releases (`/rssd/public/v1/obsidian-plugin/releases`), with their plugin and rssd commits and how many devices run each; and every connected device with the program and version it last reported (`client` on `/workers`), and whether its plugin is current. Connecting devices and their permissions stay under 设置 | `plugins-devices.tsx` |
 | 设置 | Devices, health, guestbook review, site services (registered sites, the AI upstream, each site's AI settings and usage), account | `settings.tsx`, `health.tsx`, `guestbook.tsx`, `site-services.tsx` (see `SITE-SERVICES.md`) |
 
 The first four are the 生产 group, the six boards the 看板 group, and the last
@@ -76,7 +77,7 @@ class on `<body>` (`mode.ts`), toggled from the top bar.
 
 ## Links
 
-`?view=overview|demands|works|calendar|channels|workspaces|personas|sources|labels|hot|metrics|templates|settings`
+`?view=overview|demands|works|calendar|channels|workspaces|personas|sources|labels|hot|metrics|templates|plugins|settings`
 selects a tab.
 `?calendar=agenda|week|month|list` opens the calendar in that mode; with
 `view=calendar&calendar=agenda` the page opens on today's agenda.

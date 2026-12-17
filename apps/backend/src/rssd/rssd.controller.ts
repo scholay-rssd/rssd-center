@@ -113,6 +113,7 @@ export class RssdController {
   @Post('/ops/messages/:id/cancel') cancelOpsMessage(@Req() req: any, @Param('id') id: string) { return this.rssd.ops.cancel(req.rssd, id); }
   @Post('/ops/messages/:id/result') reportOpsMessage(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.ops.result(req.rssd, id, body); }
   @Post('/heartbeat') heartbeat(@Req() req: any, @Body() body: any) { return this.rssd.store.heartbeat(req.rssd, body); }
+  @Post('/client') reportClient(@Req() req: any, @Body() body: any) { return this.rssd.store.reportClient(req.rssd, body); }
   @Get('/demands') demands(@Req() req: any, @Query() query: any) { return this.rssd.store.demands(req.rssd, query); }
   @Post('/demands') createDemand(@Req() req: any, @Body() body: any) { return this.rssd.store.createDemand(req.rssd, body); }
   @Patch('/demands/:id') changeDemand(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.store.changeDemand(req.rssd, id, body); }

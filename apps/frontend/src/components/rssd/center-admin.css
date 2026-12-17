@@ -180,3 +180,10 @@
 .rssd-desktop .ca-template-skills button small{font-size:10.5px}
 .rssd-desktop .ca-skill-text,.center-preview-drawer .ca-skill-text{margin:0;white-space:pre-wrap;font:12.5px/1.7 var(--mono);overflow-wrap:anywhere}
 .rssd-desktop .ca-board-facts dd.ca-fact-text{font-size:15px;letter-spacing:0;line-height:1.4;overflow-wrap:anywhere}
+/* 插件与设备 (plugins-devices.tsx). */
+.rssd-desktop .ca-subheading{margin:22px 0 10px;font-size:13px;font-weight:600}
+.rssd-desktop .ca-plugin-releases,.rssd-desktop .ca-plugin-devices{min-width:640px}
+.rssd-desktop .ca-plugin-releases th:first-child,.rssd-desktop .ca-plugin-devices th:first-child{width:auto}
+.rssd-desktop .ca-plugin-releases td .cp-state,.rssd-desktop .ca-plugin-devices td .cp-state{margin-left:8px}
+.rssd-desktop .ca-plugin-devices td .ca-state-attention{color:var(--cp-accent)}
+.rssd-desktop .ca-plugin-releases code,.rssd-desktop .ca-plugin-devices code{font:12px var(--mono)}

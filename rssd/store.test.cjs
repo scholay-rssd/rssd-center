@@ -40,6 +40,25 @@ async function fixture() {
   return {owner,worker,ctx,packet};
 }
 
+test('a device says what it runs; the list shows it, permission edits are not fenced by it, and nothing else may say it', async () => {
+ const f=await fixture(),listed=async()=>(await store.workers(f.owner)).find(w=>w.id===f.ctx.workerId);
+ assert.equal((await listed()).client,null);
+ const before=(await listed()).updatedAt;
+ assert.deepEqual(await store.reportClient(f.ctx,{kind:'obsidian',version:'0.9.4',app:'1.11.4',platform:'desktop'}),{ok:true});
+ const row=await listed();
+ assert.deepEqual({...row.client,reportedAt:undefined},{kind:'obsidian',version:'0.9.4',app:'1.11.4',platform:'desktop',reportedAt:undefined});
+ assert.ok(Number.isFinite(Date.parse(row.client.reportedAt)));
+ assert.equal(new Date(row.updatedAt).getTime(),new Date(before).getTime());
+ await store.reportClient(f.ctx,{kind:'headless',version:'2026.12.17'});
+ assert.deepEqual(Object.keys((await listed()).client),['kind','version','reportedAt']);
+ for(const bad of [{kind:'browser',version:'1.0.0'},{kind:'obsidian'},{kind:'obsidian',version:'1.0 beta'},{kind:'obsidian',version:'x'.repeat(41)},
+  {kind:'obsidian',version:'1.0.0',platform:'tablet'},{kind:'obsidian',version:'1.0.0',app:'<b>'},null])
+  await assert.rejects(store.reportClient(f.ctx,bad),{status:400});
+ await assert.rejects(store.reportClient(f.owner,{kind:'obsidian',version:'1.0.0'}),{status:403});
+ await store.revokeWorker(f.owner,f.ctx.workerId);
+ await assert.rejects(store.reportClient(f.ctx,{kind:'obsidian',version:'1.0.0'}),{status:401});
+});
+
 test('renditions use the editorial route with immutable source linkage and workspace-scoped media', async () => {
  const f=await fixture();
  await store.submit(f.ctx,f.packet,{publish:false});

@@ -53,6 +53,22 @@ class PluginReleases {
   try{if(bytes.length>MAX_DESCRIPTOR)throw Error('size');return descriptor(JSON.parse(bytes));}
   catch{fail('The plugin release is unavailable',503,'plugin_release_unavailable');}
  }
+ /** Published releases, newest first, without their files or signatures: what 插件与设备 lists. A damaged
+  * record is left out rather than failing the list. */
+ async history(limit=20){
+  let latest=null;
+  try{latest=(await this.latest()).version;}catch(e){if(e.status!==404)throw e;}
+  const releases=[];
+  for(const version of (await archivedVersions(this.directory)).reverse().slice(0,limit)){
+   try{
+    const bytes=await readFile(join(this.directory,'releases',version+'.json'));
+    if(bytes.length>MAX_DESCRIPTOR)continue;
+    const {format,id,files,signature,...shown}=descriptor(JSON.parse(bytes));
+    if(shown.version===version)releases.push(shown);
+   }catch{}
+  }
+  return {latest,releases};
+ }
  // A file is named by its hash, so its bytes never change and a reader may keep them.
  async raw(hash,ifNoneMatch){
   if(!HEX.test(hash||''))fail('Release file not found',404,'plugin_release_file');

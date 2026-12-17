@@ -78,7 +78,7 @@ test('the page sits under 配置 and ?view=templates opens it',async()=>{
  });
  render(<RssdCenter initialView="templates"/>);
  const config=screen.getByRole('group',{name:'配置'});
- expect(within(config).getAllByRole('button').map(b=>b.textContent)).toEqual(['发布渠道','写作模板','设置']);
+ expect(within(config).getAllByRole('button').map(b=>b.textContent)).toEqual(['发布渠道','写作模板','插件与设备','设置']);
  expect(within(config).getByRole('button',{name:'写作模板'}).getAttribute('aria-current')).toBe('page');
  expect(await screen.findByRole('article',{name:'今日学术'})).toBeTruthy();
 });

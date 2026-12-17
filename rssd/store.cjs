@@ -16,6 +16,8 @@ function admin(ctx) { if (!ctx?.admin || !ctx.orgId) p.fail('Owner access requir
 function safeDemand(row) { if (!row) return null; const {claimToken, ...rest} = row; return rest; }
 const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
 const DEMAND_STATES = ['queued','claimed','blocked','completed','cancelled'];
+/** Programs a device can say it runs: the Obsidian plugin, the desktop app, the headless runner. */
+const CLIENT_KINDS = ['obsidian','desktop','headless'];
 // A claim fails with these when the fault lies with one demand or its section, not with the claim: the section is no
 // longer in its workspace, the published rules have none for it that resolve, or the rules the demand froze on an
 // earlier claim no longer validate. Such a demand is set aside; any other failure fails the claim.
@@ -175,7 +177,7 @@ class RssdStore {
   }
   async workers(ctx) {
     admin(ctx);
-    const list=await rows(this.db,'SELECT id,name,"workspaceIds","allWorkspaces",state,details,"heartbeatAt","revokedAt","updatedAt" FROM rssd_workers WHERE "orgId"=$1 ORDER BY "createdAt"',ctx.orgId);
+    const list=await rows(this.db,'SELECT id,name,"workspaceIds","allWorkspaces",state,details,client,"heartbeatAt","revokedAt","updatedAt" FROM rssd_workers WHERE "orgId"=$1 ORDER BY "createdAt"',ctx.orgId);
     const grants=await rows(this.db,'SELECT id,"workerId",operation,"workspaceIds","destinationIds","grantedBy","revokedAt","createdAt" FROM rssd_worker_grants WHERE "orgId"=$1 ORDER BY "createdAt",id',ctx.orgId);
     const all=(await rows(this.db,'SELECT id FROM rssd_workspaces WHERE "orgId"=$1 ORDER BY id',ctx.orgId)).map(row=>row.id);
     return list.map(worker=>({...worker,effectiveWorkspaceIds:worker.allWorkspaces?all:worker.workspaceIds,grants:grants.filter(grant=>grant.workerId===worker.id)}));
@@ -199,6 +201,21 @@ class RssdStore {
     const details={agentId:p.text(input.agentId || '', 'agentId',200,true),version:p.text(input.version || '', 'version',100,true),
       message:p.text(input.message || '', 'message',2000,true)};
     await execute(this.db,'UPDATE rssd_workers SET state=$3,details=$4::jsonb,"heartbeatAt"=CURRENT_TIMESTAMP WHERE "orgId"=$1 AND id=$2 AND "revokedAt" IS NULL',ctx.orgId,ctx.workerId,input.state,encoded(details));
+    return {ok:true};
+  }
+  // What a device runs, as it says: the program, its version, and for the Obsidian plugin the app version and
+  // whether it is the desktop or mobile app. Only shown (插件与设备); nothing decides on it. It leaves "updatedAt"
+  // alone, which fences permission edits.
+  async reportClient(ctx,input) {
+    if(!ctx.workerId)p.fail('Device authentication required',403);
+    p.object(input,'client');
+    const word=(value,name,optional)=>{const v=p.text(value,name,40,optional);if(v&&!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(v))p.fail('Invalid '+name);return v;};
+    if(!CLIENT_KINDS.includes(input.kind))p.fail('Invalid client kind');
+    if(input.platform!==undefined&&!['desktop','mobile'].includes(input.platform))p.fail('Invalid client platform');
+    const client={kind:input.kind,version:word(input.version,'client version'),...(input.app?{app:word(input.app,'app version')}:{}),
+      ...(input.platform?{platform:input.platform}:{}),reportedAt:new Date().toISOString()};
+    const updated=await rows(this.db,'UPDATE rssd_workers SET client=$3::jsonb WHERE "orgId"=$1 AND id=$2 AND "revokedAt" IS NULL RETURNING id',ctx.orgId,ctx.workerId,encoded(client));
+    if(!updated.length)p.fail('Device credential revoked or unknown',401,'unauthorized');
     return {ok:true};
   }
   async createDemand(ctx,input) {
