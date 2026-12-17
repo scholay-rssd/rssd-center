@@ -91,6 +91,7 @@ refuses for lack of budget the visitor gets `ai_site_budget`.
 | --- | --- | --- |
 | `models`, `defaultModel` | required | A paid request asking for any other model gets the default. Callers are never told these names, so a client can send a fixed name of its own and leave the choice to the site |
 | `visionModel` | none | One of `models`, or null. When set, a paid request with a picture (a message part of type `image_url`, `input_image` or `image`) always uses it, and a request without a picture never does: asking for it by name gets the default. When null, the request's own choice stands |
+| `identity` | none | Text of at most 4000 characters, or null. Put first as a system message in every paid request (joined ahead of the caller's own leading system text when that is plain text), so a model asked who it is answers as the site wants instead of naming itself. Never added to own-key requests |
 | `dailySignedIn` | 30 | Requests a day for a signed-in caller |
 | `dailyAnonymous` | 3 | Requests a day for a visitor; 0 closes anonymous use |
 | `dailyAnonymousPerAddress` | 30 | All visitors from one address, so clearing cookies does not reset the allowance |

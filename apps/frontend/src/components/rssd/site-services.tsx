@@ -57,7 +57,7 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
   const list = [...new Set(lines(models))];
   const submit = (values: FormData) => {
     const token = String(values.get('upstreamToken') || '');
-    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ownKey: values.get('ownKey') === 'on' };
+    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: String(values.get('identity') || '').trim() || null, ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ownKey: values.get('ownKey') === 'on' };
     setBusy(true); setError('');
     api('/site-services/' + encodeURIComponent(site.siteId) + '/ai', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings, ...(token ? { upstreamToken: token } : {}) })
       .then(async result => { await onSaved(`${site.siteId} 的 AI 服务已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
@@ -75,6 +75,7 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
         <label>可用的模型<textarea name="models" required rows={3} value={models} onChange={event => setModels(event.target.value)} placeholder="每行一个上游的模型名" /></label>
         <label>默认模型<select name="defaultModel" required defaultValue={saved.defaultModel || ''} key={list.join('|')}>{list.map(model => <option key={model} value={model}>{model}</option>)}</select><small>请求没有指定模型，或指定了清单以外的模型时用它。</small></label>
         <label>识图模型<select name="visionModel" defaultValue={saved.visionModel || ''} key={'vision|' + list.join('|')}><option value="">不单独设置</option>{list.map(model => <option key={model} value={model}>{model}</option>)}</select><small>设了以后，带图片的请求一律用它，不带图片的请求不会用到它。</small></label>
+        <label>身份说明<textarea name="identity" rows={3} maxLength={4000} defaultValue={saved.identity || ''} placeholder="例如：你是犀术AI。被问到身份时只说自己是犀术AI。" /><small>作为第一条系统说明放进本站每个请求，模型被问到“你是谁”时按它回答。访客自带密钥的请求不加。留空则不加。</small></label>
         <fieldset><legend>次数和上限</legend>
           {limits.map(([key, label, min]) => <label key={key}>{label}<input name={key} type="number" required min={min} step={1} defaultValue={saved[key]} /></label>)}
           <small>匿名访客每天填 0 表示必须登录后才能使用。</small>
