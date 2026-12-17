@@ -2,6 +2,11 @@
 import { useEffect, useState } from 'react';
 
 export type Mode = 'light' | 'dark';
+/** Show `next` without remembering it: an embedding window (embed.ts) sets the mode of its own theme. */
+export function applyMode(next: Mode) {
+  const body = document.body;
+  if (!body.classList.contains(next)) { body.classList.remove('dark', 'light'); body.classList.add(next); }
+}
 /** Light/dark is the `mode` cookie and a class on <body>. Without `initial` the cookie is read on mount. */
 export function useShellMode(initial?: Mode): [Mode, () => void] {
   const [mode, setMode] = useState<Mode>(initial || 'dark');
@@ -17,7 +22,7 @@ export function useShellMode(initial?: Mode): [Mode, () => void] {
   const toggle = () => {
     const next = mode === 'dark' ? 'light' : 'dark';
     document.cookie = 'mode=' + next + '; path=/; max-age=31536000; SameSite=Lax';
-    document.body.classList.remove('dark', 'light'); document.body.classList.add(next);
+    applyMode(next);
   };
   return [mode, toggle];
 }

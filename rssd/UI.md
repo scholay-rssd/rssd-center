@@ -1,6 +1,8 @@
 # RSSD center interface
 
-The Center has one interface: the work centre at `/rssd`. `/` redirects to it,
+The Center has one interface: the work centre at `/rssd`. `/` redirects a
+signed-in visitor to it (keeping `view`, `workspaceId`, `embed` and `mode`, so a
+link survives the sign-in page; a signed-out visitor sees the public home page),
 and it has its own shell (`apps/frontend/src/components/rssd/shell.tsx`,
 layout group `(rssd)`) with no application sidebar. Nothing in it links to the
 application's own pages. Those pages still exist, because the application is
@@ -84,6 +86,32 @@ workspaces board and `labels` the labels board; `workers`, `health` and
 `workspaceId` in an earlier link selects that workspace in the library or the
 shared overview, tasks, calendar and channels filter. Unknown workspaces fall
 back to the signed-in account's available workspaces; the link grants no access.
+
+## Embedded in Obsidian
+
+The RSSD Obsidian plugin opens the work centre in a tab of its own (an Electron
+`<webview>` with a persistent session, so one sign-in lasts) at
+`/rssd?view=…&embed=obsidian&mode=light|dark`. `embed=obsidian` hides the brand
+row and the light/dark switch and narrows the sidebar; `mode` sets light or dark
+for this page without changing the browser's own choice. The tab remembers
+`embed` for its session, so a reload or the return from the sign-in page stays
+embedded (`apps/frontend/src/components/rssd/embed.ts`).
+
+The plugin then posts Obsidian's theme into the page, on load and whenever
+Obsidian's theme changes:
+
+```js
+window.postMessage({ type: 'rssd-embed:theme', theme: { mode, background,
+  backgroundAlt, sidebar, text, muted, faint, border, hover, accent, accentText,
+  font } }, location.origin);
+```
+
+Every field is optional. Colours are CSS colours as computed by the host, `font`
+is a font-family list. The page accepts the message only from its own window
+(a frame it shows is another source), drops any value with semicolons, braces
+or `url(` (and colours with quotes or colons), and sets the rest as its palette variables
+(`--panel`, `--paper`, `--ink`, `--accent`, `--ui` and the like). Any other
+`embed` value is ignored.
 
 ## Interaction
 
