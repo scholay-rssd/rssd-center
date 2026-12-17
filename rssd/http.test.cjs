@@ -66,10 +66,11 @@ test('guestbook HTTP session keeps secure same-site cookies and owner fields out
 });
 test('site AI HTTP streams an answer as it arrives, stops the upstream when the visitor leaves and reports refusals as OpenAI errors',async t=>{
  const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');
- const encode=text=>new TextEncoder().encode(text);let release,aborted;
+ const encode=text=>new TextEncoder().encode(text);let release,aborted;const formats=[];
  const service={siteAi:{
   session:async(site,headers)=>{assert.equal(site,'fixture');assert.equal(headers['x-rssd-site-token'],'fixture-token');return {cookie:{name:'__Host-rssd-visitor-fixture',value:'fixture-cookie'},body:{csrf:'fixture-csrf',remaining:3}};},
-  chat:async(site,headers,cookies,body,{signal})=>{
+  chat:async(site,headers,cookies,body,{signal,format})=>{
+   formats.push(format);
    if(body.refuse)throw new ProtocolError('今天的次数已用完，请明天再来',429,'ai_daily_limit');
    assert.equal(cookies['__Host-rssd-visitor-fixture'],'fixture-cookie');assert.equal(headers['x-rssd-csrf'],'fixture-csrf');
    const held=new Promise(resolve=>{release=resolve;});aborted=new Promise(resolve=>signal.addEventListener('abort',()=>resolve(true),{once:true}));
@@ -95,6 +96,10 @@ test('site AI HTTP streams an answer as it arrives, stops the upstream when the 
  await left.body.getReader().read();leaving.abort();assert.equal(await aborted,true);
  const refused=await fetch(base+'/chat',{method:'POST',headers,body:JSON.stringify({refuse:true})});
  assert.equal(refused.status,429);assert.equal(refused.headers.get('cache-control'),'no-store');assert.deepEqual(await refused.json(),{error:{code:'ai_daily_limit',message:'今天的次数已用完，请明天再来'}});
+ // The messages route is the same relay; its refusals take that format's shape.
+ const refusedMessages=await fetch(base+'/messages',{method:'POST',headers,body:JSON.stringify({refuse:true})});
+ assert.equal(refusedMessages.status,429);assert.deepEqual(await refusedMessages.json(),{type:'error',error:{type:'rate_limit_error',code:'ai_daily_limit',message:'今天的次数已用完，请明天再来'}});
+ assert.deepEqual(formats,['chat','chat','chat','messages']);
 });
 test('HTTP schedule and grant writes return 403 from coordination, not from MCP listing',async t=>{
  const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');

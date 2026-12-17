@@ -2,9 +2,10 @@
 // The AI relay for sites. A site's pages (or a signed-in client) call the
 // site's own /api/ai routes; the site's reverse proxy forwards them here with
 // the site credential. The Center decides who is asking and how often, then
-// relays an OpenAI-compatible chat request to one upstream and streams the
-// answer back. It stores counts, never prompts, answers or keys.
-const p=require('./protocol.cjs'),{admin}=require('./store.cjs');
+// relays the request to one upstream and streams the answer back. It stores
+// counts, never prompts, answers or keys. The upstream always speaks the
+// OpenAI-compatible chat format; a caller may use any format in FORMATS below.
+const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{randomBytes}=require('node:crypto');
 
 const MINUTE=60000,DAY=86400000;
 const DEFAULTS={dailySignedIn:30,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false};
@@ -125,6 +126,134 @@ class ModelNameMask{
 // The name an answer reports: the one the caller asked for, or a neutral one.
 const reportedModel=asked=>typeof asked==='string'&&asked.trim()&&asked.length<=200&&!/[\x00-\x1f\x7f]/.test(asked)?asked:'default';
 
+// Request and answer formats a caller may use. Each turns a caller's request into the upstream's
+// chat format, turns the upstream's answer back, and words a refusal the way its callers read one.
+// Another format is added here and given its route in the controller.
+const STOP_REASONS={stop:'end_turn',length:'max_tokens',tool_calls:'tool_use',function_call:'tool_use',content_filter:'refusal'};
+const ERROR_TYPES={400:'invalid_request_error',401:'authentication_error',403:'permission_error',404:'not_found_error',413:'request_too_large',429:'rate_limit_error',503:'overloaded_error'};
+const messageId=()=>'msg_'+randomBytes(12).toString('hex');
+const encoder=new TextEncoder();
+
+// The messages format: a separate system field, and content as a string or a list of typed blocks.
+function fromMessages(body){
+ const bad=(message='请求格式不正确')=>fail(message,400,'ai_invalid_request');
+ if(!body||typeof body!=='object'||Array.isArray(body)||!Array.isArray(body.messages))bad();
+ if(body.tools!==undefined||body.tool_choice!==undefined)bad('暂不支持工具调用');
+ const text=block=>block?.type==='text'&&typeof block.text==='string'?block.text:bad();
+ const system=body.system===undefined?'':typeof body.system==='string'?body.system:Array.isArray(body.system)?body.system.map(text).join('\n\n'):bad();
+ const content=(value,role)=>{
+  if(typeof value==='string')return value;
+  if(!Array.isArray(value))bad();
+  const parts=[];
+  for(const block of value){
+   if(block?.type==='text'){parts.push({type:'text',text:text(block)});continue;}
+   // Earlier thinking is the caller's to keep; the upstream does not take it back.
+   if(role==='assistant'&&['thinking','redacted_thinking'].includes(block?.type))continue;
+   if(role==='user'&&block?.type==='image'){
+    const source=block.source;
+    if(source?.type==='base64'&&typeof source.media_type==='string'&&/^image\/[a-z0-9.+-]+$/.test(source.media_type)&&typeof source.data==='string')parts.push({type:'image_url',image_url:{url:'data:'+source.media_type+';base64,'+source.data}});
+    else if(source?.type==='url'&&typeof source.url==='string')parts.push({type:'image_url',image_url:{url:source.url}});
+    else bad();
+    continue;
+   }
+   bad('暂不支持这种内容');
+  }
+  return parts.every(part=>part.type==='text')?parts.map(part=>part.text).join(''):parts;
+ };
+ const messages=body.messages.map(message=>{
+  if(!message||typeof message!=='object'||!['user','assistant'].includes(message.role))bad();
+  return {role:message.role,content:content(message.content,message.role)};
+ });
+ const out={messages:system?[{role:'system',content:system},...messages]:messages};
+ for(const name of ['model','stream','max_tokens','temperature','top_p','api_key','base_url'])if(body[name]!==undefined)out[name]=body[name];
+ if(body.stop_sequences!==undefined){
+  if(!Array.isArray(body.stop_sequences)||body.stop_sequences.length>16||body.stop_sequences.some(item=>typeof item!=='string'))bad();
+  if(body.stop_sequences.length)out.stop=body.stop_sequences;
+ }
+ if(body.thinking!==undefined){
+  const {type,budget_tokens:budget}=body.thinking||{};
+  if(!['enabled','disabled'].includes(type)||budget!==undefined&&(!Number.isSafeInteger(budget)||budget<1))bad();
+  out.thinking={type};
+  // A thinking budget becomes the chat format's effort: a small one is low, anything more is high.
+  if(type==='enabled'&&budget!==undefined)out.reasoning_effort=budget<4096?'low':'high';
+ }
+ return out;
+}
+
+// Turns a streamed chat answer into the messages format's events, as the upstream's lines arrive.
+class MessagesStream{
+ constructor(model){this.model=model;this.decoder=new TextDecoder();this.text='';this.started=false;this.block=null;this.index=-1;this.stop=null;this.usage=null;this.done=false;}
+ event(type,data={}){return 'event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n';}
+ start(){
+  if(this.started)return '';this.started=true;
+  return this.event('message_start',{message:{id:messageId(),type:'message',role:'assistant',model:this.model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:0,output_tokens:0}}});
+ }
+ close(){if(!this.block)return '';this.block=null;return this.event('content_block_stop',{index:this.index});}
+ open(kind){
+  if(this.block===kind)return '';
+  const closed=this.close();this.block=kind;this.index++;
+  return closed+this.event('content_block_start',{index:this.index,content_block:kind==='text'?{type:'text',text:''}:{type:'thinking',thinking:'',signature:''}});
+ }
+ line(line){
+  if(this.done||!line.startsWith('data:'))return '';
+  const data=line.slice(5).trim();if(data==='[DONE]')return this.finish();
+  let value;try{value=JSON.parse(data);}catch{return '';}
+  if(!value||typeof value!=='object')return '';
+  if(value.error){this.done=true;return this.start()+this.close()+this.event('error',{error:{type:'api_error',message:'模型服务出错了，请重试'}});}
+  let out=this.start();
+  const usage=value.usage;
+  if(Number.isSafeInteger(usage?.prompt_tokens)&&Number.isSafeInteger(usage?.completion_tokens))this.usage={input_tokens:usage.prompt_tokens,output_tokens:usage.completion_tokens};
+  const choice=Array.isArray(value.choices)?value.choices[0]:null,delta=choice?.delta||{};
+  const thought=typeof delta.reasoning_content==='string'?delta.reasoning_content:typeof delta.reasoning==='string'?delta.reasoning:'';
+  if(thought)out+=this.open('thinking')+this.event('content_block_delta',{index:this.index,delta:{type:'thinking_delta',thinking:thought}});
+  if(typeof delta.content==='string'&&delta.content)out+=this.open('text')+this.event('content_block_delta',{index:this.index,delta:{type:'text_delta',text:delta.content}});
+  if(typeof choice?.finish_reason==='string')this.stop=STOP_REASONS[choice.finish_reason]||'end_turn';
+  return out;
+ }
+ // An answer that never said it was finished was cut off: the caller is told so, not handed it as whole.
+ finish(){
+  if(this.done)return '';this.done=true;
+  const out=this.start()+this.close();
+  if(!this.stop)return out+this.event('error',{error:{type:'api_error',message:'回答中断了，请重试'}});
+  return out+this.event('message_delta',{delta:{stop_reason:this.stop,stop_sequence:null},usage:{input_tokens:this.usage?.input_tokens??0,output_tokens:this.usage?.output_tokens??0}})+this.event('message_stop');
+ }
+ push(chunk){
+  this.text+=this.decoder.decode(chunk,{stream:true});
+  const lines=this.text.split('\n');this.text=lines.pop();
+  if(this.text.length>1048576)this.text='';
+  const out=lines.map(line=>this.line(line.replace(/\r$/,''))).join('');
+  return out?encoder.encode(out):null;
+ }
+ end(){const rest=(this.text+this.decoder.decode()).replace(/\r$/,'');this.text='';return encoder.encode((rest?this.line(rest):'')+this.finish());}
+}
+// Turns a whole chat answer into one messages-format answer.
+class MessagesWhole{
+ constructor(model){this.model=model;this.parts=[];this.size=0;}
+ push(chunk){this.size+=chunk.byteLength;if(this.size<=8388608)this.parts.push(chunk);return null;}
+ end(){
+  let value=null;
+  if(this.size<=8388608)try{value=JSON.parse(Buffer.concat(this.parts.map(part=>Buffer.from(part))).toString('utf8'));}catch{}
+  const choice=Array.isArray(value?.choices)?value.choices[0]:null,message=choice?.message;
+  if(!message||typeof message!=='object')return encoder.encode(JSON.stringify({type:'error',error:{type:'api_error',message:'模型服务出错了，请重试'}}));
+  const content=[],thought=typeof message.reasoning_content==='string'?message.reasoning_content:message.reasoning;
+  if(typeof thought==='string'&&thought)content.push({type:'thinking',thinking:thought,signature:''});
+  if(typeof message.content==='string')content.push({type:'text',text:message.content});
+  const usage=value.usage;
+  return encoder.encode(JSON.stringify({id:messageId(),type:'message',role:'assistant',model:this.model,content,
+   stop_reason:STOP_REASONS[choice.finish_reason]||'end_turn',stop_sequence:null,
+   usage:{input_tokens:Number.isSafeInteger(usage?.prompt_tokens)?usage.prompt_tokens:0,output_tokens:Number.isSafeInteger(usage?.completion_tokens)?usage.completion_tokens:0}}));
+ }
+}
+const FORMATS={
+ // The upstream's own format: passed on as it is, with only the model's name changed on a paid answer.
+ chat:{request:body=>body,answer:(stream,model,own)=>own?null:new ModelNameMask(stream,model),
+  contentType:null,error:(status,code,message)=>({error:{code,message}})},
+ messages:{request:fromMessages,answer:(stream,model)=>stream?new MessagesStream(model):new MessagesWhole(model),
+  contentType:stream=>stream?'text/event-stream; charset=utf-8':'application/json',
+  error:(status,code,message)=>({type:'error',error:{type:ERROR_TYPES[status]||'api_error',code,message}})},
+};
+const errorBody=(format,status,code,message)=>(FORMATS[format]||FORMATS.chat).error(status,code,message);
+
 class SiteAi{
  // identify(context,headers,cookies) names a signed-in caller as {id, client}; the account service provides it.
  constructor(store,services,{fetchImpl=fetch,identify=async()=>null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
@@ -198,14 +327,16 @@ class SiteAi{
 
  // Relays one chat request. Returns {status, contentType, stream}: the caller writes the stream out and
  // aborts `signal` when the visitor goes away.
- async chat(siteId,headers,cookies,body,{signal}={}){
+ async chat(siteId,headers,cookies,body,{signal,format='chat'}={}){
+  const shape=FORMATS[format];if(!shape)fail('Unknown format',404,'not_found');
   const c=await this.services.authorized(siteId,'ai',headers),who=await this.caller(c,headers,cookies);
   // A client presenting its own user token is not a browser page; everything else must come from the site's pages.
   if(!who.account?.client&&!this.services.sameSite(c,headers,who.visitor))fail('请刷新页面后重试',403,'ai_session_required');
   const upstream=await one(this.db,'SELECT "baseUrl","ownKeyEndpoints" FROM rssd_ai_upstreams WHERE "orgId"=$1',c.orgId);
   if(!upstream||!c.config.sealedToken)fail('Service unavailable',403,'service_unavailable');
-  const {payload,own}=prepare(body,c.config,upstream.ownKeyEndpoints);
-  const mask=own?null:new ModelNameMask(payload.stream===true,reportedModel(body?.model));
+  const {payload,own}=prepare(shape.request(body),c.config,upstream.ownKeyEndpoints);
+  // A paid answer names the model the caller asked for; an own-key answer keeps the caller's own.
+  const mask=shape.answer(payload.stream===true,own?payload.model:reportedModel(body?.model),Boolean(own));
   await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
   // What this request used of the daily allowances; given back if no answer comes.
   const taken=[],daily={message:'今天的次数已用完，请明天再来',code:'ai_daily_limit'};
@@ -228,10 +359,13 @@ class SiteAi{
   if(signal){if(signal.aborted)stop();else signal.addEventListener('abort',stop,{once:true});}
   const key=own?own.key:this.services.cipher.open(c.config.sealedToken,'site-ai:'+c.orgId+':'+siteId);
   const first=setTimeout(stop,this.firstByteMs);
+  const send=()=>this.fetch((own?own.baseUrl:upstream.baseUrl)+'/chat/completions',{method:'POST',redirect:'error',signal:controller.signal,
+   headers:{authorization:'Bearer '+key,'content-type':'application/json',accept:payload.stream?'text/event-stream':'application/json'},body:JSON.stringify(payload)});
   let response;
   try{
-   response=await this.fetch((own?own.baseUrl:upstream.baseUrl)+'/chat/completions',{method:'POST',redirect:'error',signal:controller.signal,
-    headers:{authorization:'Bearer '+key,'content-type':'application/json',accept:payload.stream?'text/event-stream':'application/json'},body:JSON.stringify(payload)});
+   response=await send();
+   // A thinking switch turned from another format is a hint: an upstream that does not know it is asked again without it.
+   if(format!=='chat'&&(payload.thinking||payload.reasoning_effort)&&[400,422].includes(response.status)){await response.body?.cancel().catch(()=>{});delete payload.thinking;delete payload.reasoning_effort;response=await send();}
   }catch{clearTimeout(first);leave();await release();fail('模型服务暂时连不上，请稍后再试',502,'ai_upstream_unreachable');}
   clearTimeout(first);
   if(!response.ok){
@@ -270,7 +404,7 @@ class SiteAi{
     const rest=mask?.end();if(rest?.byteLength)yield rest;
    }finally{stop();await body.cancel().catch(()=>{});await finish();}
   }
-  return {status:200,contentType:response.headers.get('content-type')||(payload.stream?'text/event-stream':'application/json'),stream:stream()};
+  return {status:200,contentType:shape.contentType?.(payload.stream===true)||response.headers.get('content-type')||(payload.stream?'text/event-stream':'application/json'),stream:stream()};
  }
 }
 // What an upstream said when it refused, cut short and never passed on whole.
@@ -281,4 +415,4 @@ async function refusal(response){
  const message=typeof error.message==='string'?error.message.slice(0,300):'',code=typeof error.code==='string'?error.code:typeof error.type==='string'?error.type:'';
  return {message,code};
 }
-module.exports={SiteAi,settings,prepare,UsageReader,ModelNameMask,reportedModel,DEFAULTS};
+module.exports={SiteAi,settings,prepare,UsageReader,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,FORMATS,DEFAULTS};

@@ -227,3 +227,25 @@ test('answers in progress are capped, and a departed visitor stops the upstream 
  const quiet=await setup({settings:{dailyAnonymous:50},model,options:{idleMs:30}}),q=await quiet.browser();
  assert.match(await read(await q.ask()),/半/);assert.equal(quiet.model.calls.at(-1).signal.aborted,true);assert.equal(quiet.ai.active,0);
 });
+
+test('a caller may speak the messages format: the upstream gets its chat request and the answer comes back converted',async()=>{
+ let reply=()=>new Response(sse('好',{prompt_tokens:5,completion_tokens:6}).replace('"delta":{"content":"好"}}','"delta":{"content":"好"},"finish_reason":"stop"}'),{headers:{'content-type':'text/event-stream'}});
+ const model=upstream(call=>reply(call)),f=await setup({settings:{dailyAnonymous:5,perMinute:100},model}),b=await f.browser();
+ const ask=body=>f.ai.chat(f.siteId,b.headers,b.cookies,{model:'xsime-ai',max_tokens:100,stream:true,system:'只回文字',messages:[{role:'user',content:'问'}],...body},{format:'messages'});
+ const answer=await ask({thinking:{type:'disabled'}});assert.match(answer.contentType,/^text\/event-stream/);
+ const text=await read(answer);
+ assert.deepEqual(model.calls[0].body,{model:'fast',max_tokens:100,stream:true,stream_options:{include_usage:true},thinking:{type:'disabled'},messages:[{role:'system',content:'只回文字'},{role:'user',content:'问'}]});
+ assert.match(text,/^event: message_start\n/);assert.match(text,/"model":"xsime-ai"/);assert.match(text,/"text_delta","text":"好"/);assert.match(text,/event: message_stop\n/);
+ // The usage is counted from the upstream's own answer.
+ assert.deepEqual((await f.ai.usage(f.owner,f.siteId)).usage.map(row=>[row.model,row.inputTokens,row.outputTokens]),[['fast',5,6]]);
+ // An upstream that does not know the thinking switch is asked once more without it.
+ const before=model.calls.length;let first=true;
+ reply=call=>{if(first){first=false;return new Response('{"error":{"message":"unknown field thinking"}}',{status:400});}return new Response(JSON.stringify({choices:[{message:{content:'整段'},finish_reason:'stop'}],usage:{prompt_tokens:1,completion_tokens:2}}),{headers:{'content-type':'application/json'}});};
+ const whole=await ask({stream:false,thinking:{type:'enabled',budget_tokens:1024}});assert.equal(whole.contentType,'application/json');
+ const value=JSON.parse(await read(whole));assert.deepEqual(value.content,[{type:'text',text:'整段'}]);assert.equal(value.model,'xsime-ai');
+ assert.equal(model.calls.length-before,2);assert.deepEqual(model.calls.at(-2).body.thinking,{type:'enabled'});assert.equal(model.calls.at(-2).body.reasoning_effort,'low');
+ assert.equal(model.calls.at(-1).body.thinking,undefined);assert.equal(model.calls.at(-1).body.reasoning_effort,undefined);
+ // A request the format does not allow is refused before the upstream is asked.
+ await refused(ask({tools:[{name:'x'}]}),'ai_invalid_request',400);assert.equal(model.calls.length-before,2);
+ await refused(f.ai.chat(f.siteId,b.headers,b.cookies,{messages:[{role:'user',content:'问'}]},{format:'other'}),'not_found',404);
+});
