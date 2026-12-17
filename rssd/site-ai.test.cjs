@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {settings,prepare,UsageReader,DEFAULTS}=require('./site-ai.cjs');
+const {settings,prepare,UsageReader,ModelNameMask,reportedModel,DEFAULTS}=require('./site-ai.cjs');
 
 const config=settings({models:['fast','deep'],defaultModel:'fast',maxOutputTokens:1000});
 const ask=(extra={})=>({messages:[{role:'user',content:'问'}],...extra});
@@ -81,4 +81,26 @@ test('a picture model is used for requests that carry a picture, and only for th
  // An own key is the visitor's choice of model.
  const open=settings({models:['fast','eyes'],defaultModel:'fast',visionModel:'eyes',ownKey:true});
  assert.equal(prepare({messages:picture,model:'theirs',api_key:'sk-own',base_url:'https://own.example/v1'},open,['https://own.example/v1']).payload.model,'theirs');
+});
+
+test('an answer names the caller\'s model, never the site\'s, however it is cut into chunks',()=>{
+ const encode=text=>new TextEncoder().encode(text),decode=parts=>Buffer.concat(parts.filter(Boolean).map(part=>Buffer.from(part))).toString('utf8');
+ const sse='data: {"id":"c1","model":"deepseek-real","choices":[{"delta":{"content":"好"}}]}\n\n: keep-alive\n\ndata: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}\n\ndata: [DONE]\n\n';
+ const want='data: {"id":"c1","model":"xsime-ai","choices":[{"delta":{"content":"好"}}]}\n\n: keep-alive\n\ndata: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}\n\ndata: [DONE]\n\n';
+ for(const size of [1,5,17,sse.length]){
+  const mask=new ModelNameMask(true,'xsime-ai'),bytes=encode(sse),parts=[];
+  for(let i=0;i<bytes.length;i+=size)parts.push(mask.push(bytes.slice(i,i+size)));
+  parts.push(mask.end());
+  assert.equal(decode(parts),want,'chunks of '+size);
+ }
+ // An unfinished last line still comes out, renamed.
+ const tail=new ModelNameMask(true,'xsime-ai');assert.equal(tail.push(encode('data: {"model":"deepseek-real"}')),null);assert.equal(decode([tail.end()]),'data: {"model":"xsime-ai"}');
+ // A whole answer is renamed once complete; text that is not JSON passes as it was.
+ const whole=new ModelNameMask(false,'mine');whole.push(encode('{"model":"deep'));whole.push(encode('seek-real","choices":[]}'));
+ assert.deepEqual(JSON.parse(decode([whole.end()])),{model:'mine',choices:[]});
+ const odd=new ModelNameMask(false,'mine');odd.push(encode('not json'));assert.equal(decode([odd.end()]),'not json');
+ // Lines with no model field, or the word inside content, are left byte for byte.
+ const plain='data: {"choices":[{"delta":{"content":"\\"model\\" 这个词"}}]}\n\n';
+ const kept=new ModelNameMask(true,'x');assert.equal(decode([kept.push(encode(plain)),kept.end()]),plain);
+ assert.equal(reportedModel('xsime-ai'),'xsime-ai');for(const asked of [undefined,'',' ',5,'a'.repeat(201),'bad\nname'])assert.equal(reportedModel(asked),'default');
 });

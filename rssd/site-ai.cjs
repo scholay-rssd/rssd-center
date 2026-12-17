@@ -90,6 +90,41 @@ class UsageReader{
  end(){if(this.stream){if(this.text.startsWith('data:'))this.read(this.text.slice(5));}else this.read(this.text);return this.usage;}
 }
 
+// Puts the caller's own model name where an answer names the site's model, so a site's
+// visitors and clients never learn which model the site uses. Lines without a model pass
+// through byte for byte; a streamed answer is held back only until its line is complete.
+class ModelNameMask{
+ constructor(stream,name){this.stream=stream;this.name=name;this.decoder=new TextDecoder();this.encoder=new TextEncoder();this.text='';this.whole=[];this.size=0;}
+ rename(json){
+  let value;try{value=JSON.parse(json);}catch{return null;}
+  if(!value||typeof value!=='object'||Array.isArray(value)||!Object.hasOwn(value,'model'))return null;
+  value.model=this.name;return JSON.stringify(value);
+ }
+ line(line){
+  if(!line.startsWith('data:'))return line;
+  const named=line.includes('"model"')&&this.rename(line.slice(5).trim());
+  return named?'data: '+named:line;
+ }
+ push(chunk){
+  if(!this.stream){
+   // A whole answer is renamed once it is complete; one too large to hold is not passed on.
+   this.size+=chunk.byteLength;if(this.size<=8388608)this.whole.push(chunk);return null;
+  }
+  this.text+=this.decoder.decode(chunk,{stream:true});
+  const end=this.text.lastIndexOf('\n');if(end<0)return null;
+  const ready=this.text.slice(0,end+1);this.text=this.text.slice(end+1);
+  return this.encoder.encode(ready.split('\n').map(line=>this.line(line)).join('\n'));
+ }
+ end(){
+  if(this.stream){const rest=this.text+this.decoder.decode();this.text='';return rest?this.encoder.encode(this.line(rest)):null;}
+  if(this.size>8388608)return null;
+  const text=Buffer.concat(this.whole.map(part=>Buffer.from(part))).toString('utf8');
+  return this.encoder.encode(this.rename(text)??text);
+ }
+}
+// The name an answer reports: the one the caller asked for, or a neutral one.
+const reportedModel=asked=>typeof asked==='string'&&asked.trim()&&asked.length<=200&&!/[\x00-\x1f\x7f]/.test(asked)?asked:'default';
+
 class SiteAi{
  // identify(context,headers,cookies) names a signed-in caller as {id, client}; the account service provides it.
  constructor(store,services,{fetchImpl=fetch,identify=async()=>null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
@@ -155,8 +190,10 @@ class SiteAi{
    who={...who,visitor:issued.visitor,subject:who.subject||'visitor:'+issued.visitor};
   }
   const used=await this.services.count(c,'ai:day:'+c.day+':'+who.subject);
+  // Which models the site uses is the owner's business: callers are not told, and a request
+  // that names none of them gets the site's default.
   return {cookie,body:{csrf:who.visitor?this.services.csrf(c,who.visitor):null,signedIn:Boolean(who.account),day:c.day,limit:who.limit,remaining:Math.max(0,who.limit-used),
-   models:c.config.models,defaultModel:c.config.defaultModel,visionModel:c.config.visionModel??null,ownKey:c.config.ownKey}};
+   ownKey:c.config.ownKey}};
  }
 
  // Relays one chat request. Returns {status, contentType, stream}: the caller writes the stream out and
@@ -168,6 +205,7 @@ class SiteAi{
   const upstream=await one(this.db,'SELECT "baseUrl","ownKeyEndpoints" FROM rssd_ai_upstreams WHERE "orgId"=$1',c.orgId);
   if(!upstream||!c.config.sealedToken)fail('Service unavailable',403,'service_unavailable');
   const {payload,own}=prepare(body,c.config,upstream.ownKeyEndpoints);
+  const mask=own?null:new ModelNameMask(payload.stream===true,reportedModel(body?.model));
   await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
   // What this request used of the daily allowances; given back if no answer comes.
   const taken=[],daily={message:'今天的次数已用完，请明天再来',code:'ai_daily_limit'};
@@ -202,7 +240,8 @@ class SiteAi{
    if(own)fail(detail.message||'模型服务拒绝了这次请求',[400,401,403,404,429].includes(response.status)?response.status:502,response.status===401?'ai_own_key_rejected':'ai_upstream_error');
    // The site's upstream token carries the site's budget; the upstream refuses once it is spent.
    if(response.status===402||response.status===429||quota)fail('本站的额度已用尽，请稍后再来',429,'ai_site_budget');
-   if([400,404,413,422].includes(response.status))fail(detail.message||'模型服务拒绝了这次请求',400,'ai_request_rejected');
+   // The upstream's own words may name its model; a site's caller gets the plain reason only.
+   if([400,404,413,422].includes(response.status))fail(response.status===413||/context_length|too long|maximum context/i.test(detail.code+' '+detail.message)?'内容太长，请缩短后再试':'模型服务拒绝了这次请求',400,'ai_request_rejected');
    fail('模型服务暂时不可用，请稍后再试',502,response.status===401||response.status===403?'ai_upstream_rejected':'ai_upstream_error');
   }
   const reader=new UsageReader(payload.stream===true),self=this,deadline=this.services.now()+this.totalMs;
@@ -224,8 +263,11 @@ class SiteAi{
      const idle=new Promise(resolve=>{timer=setTimeout(()=>resolve({idle:true}),self.idleMs);});
      const part=await Promise.race([body.read(),idle]).finally(()=>clearTimeout(timer));
      if(part.idle||part.done||self.services.now()>deadline)break;
-     reader.push(part.value);yield part.value;
+     reader.push(part.value);
+     if(!mask){yield part.value;continue;}
+     const out=mask.push(part.value);if(out?.byteLength)yield out;
     }
+    const rest=mask?.end();if(rest?.byteLength)yield rest;
    }finally{stop();await body.cancel().catch(()=>{});await finish();}
   }
   return {status:200,contentType:response.headers.get('content-type')||(payload.stream?'text/event-stream':'application/json'),stream:stream()};
@@ -239,4 +281,4 @@ async function refusal(response){
  const message=typeof error.message==='string'?error.message.slice(0,300):'',code=typeof error.code==='string'?error.code:typeof error.type==='string'?error.type:'';
  return {message,code};
 }
-module.exports={SiteAi,settings,prepare,UsageReader,DEFAULTS};
+module.exports={SiteAi,settings,prepare,UsageReader,ModelNameMask,reportedModel,DEFAULTS};

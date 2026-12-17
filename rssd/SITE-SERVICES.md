@@ -42,8 +42,8 @@ The site proxies exactly two routes to `CENTER/api/rssd/public/v1/sites/SITE/ai/
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `models`, `defaultModel`, `visionModel`, `ownKey` |
-| POST /api/ai/chat | chat | An OpenAI-compatible chat completions body. The answer is the upstream's, streamed as it arrives |
+| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `ownKey`. The site's models are not named |
+| POST /api/ai/chat | chat | An OpenAI-compatible chat completions body. The answer is the upstream's, streamed as it arrives, except that on a paid request its `model` field carries the name the caller asked for (or `default`) instead of the site's model |
 
 Proxy configuration for the chat route: preserve the browser's `Origin`,
 `Cookie` and `X-RSSD-CSRF` headers, verify upstream TLS, switch response
@@ -68,7 +68,7 @@ refuses for lack of budget the visitor gets `ai_site_budget`.
 
 | Setting | Default | |
 | --- | --- | --- |
-| `models`, `defaultModel` | required | A paid request asking for any other model gets the default |
+| `models`, `defaultModel` | required | A paid request asking for any other model gets the default. Callers are never told these names, so a client can send a fixed name of its own and leave the choice to the site |
 | `visionModel` | none | One of `models`, or null. When set, a paid request with a picture (a message part of type `image_url`, `input_image` or `image`) always uses it, and a request without a picture never does: asking for it by name gets the default. When null, the request's own choice stands |
 | `dailySignedIn` | 30 | Requests a day for a signed-in caller |
 | `dailyAnonymous` | 3 | Requests a day for a visitor; 0 closes anonymous use |
@@ -107,7 +107,7 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 | `service_unavailable` | 403 | Service off, wrong site credential, or no trusted client address |
 | `ai_session_required` | 403 | Not from the site's pages; fetch `session` again |
 | `ai_sign_in_required` | 403 | Anonymous use is closed |
-| `ai_invalid_request`, `ai_request_rejected` | 400 | Malformed, or refused by the model |
+| `ai_invalid_request`, `ai_request_rejected` | 400 | Malformed, or refused by the model. On a paid request the model's own words are not passed on: they may name it |
 | `ai_request_too_large` | 413 | |
 | `ai_rate_limited`, `ai_daily_limit`, `ai_site_budget` | 429 | |
 | `ai_busy` | 503 | |
