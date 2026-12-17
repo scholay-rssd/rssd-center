@@ -241,9 +241,10 @@ test('a caller may speak the messages format: the upstream gets its chat request
  // An upstream that does not know the thinking switch is asked once more without it.
  const before=model.calls.length;let first=true;
  reply=call=>{if(first){first=false;return new Response('{"error":{"message":"unknown field thinking"}}',{status:400});}return new Response(JSON.stringify({choices:[{message:{content:'整段'},finish_reason:'stop'}],usage:{prompt_tokens:1,completion_tokens:2}}),{headers:{'content-type':'application/json'}});};
- const whole=await ask({stream:false,thinking:{type:'enabled'}});assert.equal(whole.contentType,'application/json');
+ const whole=await ask({stream:false,thinking:{type:'enabled',budget_tokens:1024}});assert.equal(whole.contentType,'application/json');
  const value=JSON.parse(await read(whole));assert.deepEqual(value.content,[{type:'text',text:'整段'}]);assert.equal(value.model,'xsime-ai');
- assert.equal(model.calls.length-before,2);assert.deepEqual(model.calls.at(-2).body.thinking,{type:'enabled'});assert.equal(model.calls.at(-1).body.thinking,undefined);
+ assert.equal(model.calls.length-before,2);assert.deepEqual(model.calls.at(-2).body.thinking,{type:'enabled'});assert.equal(model.calls.at(-2).body.reasoning_effort,'low');
+ assert.equal(model.calls.at(-1).body.thinking,undefined);assert.equal(model.calls.at(-1).body.reasoning_effort,undefined);
  // A request the format does not allow is refused before the upstream is asked.
  await refused(ask({tools:[{name:'x'}]}),'ai_invalid_request',400);assert.equal(model.calls.length-before,2);
  await refused(f.ai.chat(f.siteId,b.headers,b.cookies,{messages:[{role:'user',content:'问'}]},{format:'other'}),'not_found',404);

@@ -68,8 +68,10 @@ same whichever format a caller uses. In the messages format:
   dropped. Thinking blocks a caller sends back in an earlier answer are left
   out. Tools, documents and other block types are refused with
   `ai_invalid_request`.
-- `thinking: {type: enabled | disabled}` is passed on as a hint. An upstream
-  that refuses it (400 or 422) is asked once more without it.
+- `thinking: {type: enabled | disabled}` is passed on as a hint. A
+  `budget_tokens` below 4096 becomes `reasoning_effort: low`, anything more
+  `high`. An upstream that refuses these hints (400 or 422) is asked once more
+  without them.
 - The upstream's `reasoning_content` comes back as a thinking block, its text as
   a text block. An answer the upstream cut off without saying it was finished
   ends with an `error` event, never with `message_stop`.

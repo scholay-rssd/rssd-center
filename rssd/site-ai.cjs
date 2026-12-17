@@ -171,8 +171,11 @@ function fromMessages(body){
   if(body.stop_sequences.length)out.stop=body.stop_sequences;
  }
  if(body.thinking!==undefined){
-  if(!['enabled','disabled'].includes(body.thinking?.type))bad();
-  out.thinking={type:body.thinking.type};
+  const {type,budget_tokens:budget}=body.thinking||{};
+  if(!['enabled','disabled'].includes(type)||budget!==undefined&&(!Number.isSafeInteger(budget)||budget<1))bad();
+  out.thinking={type};
+  // A thinking budget becomes the chat format's effort: a small one is low, anything more is high.
+  if(type==='enabled'&&budget!==undefined)out.reasoning_effort=budget<4096?'low':'high';
  }
  return out;
 }
@@ -362,7 +365,7 @@ class SiteAi{
   try{
    response=await send();
    // A thinking switch turned from another format is a hint: an upstream that does not know it is asked again without it.
-   if(format!=='chat'&&payload.thinking&&[400,422].includes(response.status)){await response.body?.cancel().catch(()=>{});delete payload.thinking;response=await send();}
+   if(format!=='chat'&&(payload.thinking||payload.reasoning_effort)&&[400,422].includes(response.status)){await response.body?.cancel().catch(()=>{});delete payload.thinking;delete payload.reasoning_effort;response=await send();}
   }catch{clearTimeout(first);leave();await release();fail('模型服务暂时连不上，请稍后再试',502,'ai_upstream_unreachable');}
   clearTimeout(first);
   if(!response.ok){

@@ -115,6 +115,10 @@ test('a messages-format request becomes the upstream\'s chat request',()=>{
  // The converted request still goes through the same checks, so a picture picks the picture model.
  assert.equal(prepare(asked,settings({models:['fast','eye'],defaultModel:'fast',visionModel:'eye'}),[]).payload.model,'eye');
  assert.deepEqual(fromMessages({messages:[{role:'user',content:'问'}]}),{messages:[{role:'user',content:'问'}]});
+ const effort=budget=>fromMessages({messages:[{role:'user',content:'问'}],thinking:{type:'enabled',budget_tokens:budget}});
+ assert.deepEqual([effort(1024).reasoning_effort,effort(4096).reasoning_effort,effort(16384).reasoning_effort],['low','high','high']);
+ assert.deepEqual(effort(undefined).thinking,{type:'enabled'});assert.equal(effort(undefined).reasoning_effort,undefined);
+ refused(()=>effort(0),'ai_invalid_request',400);refused(()=>effort('many'),'ai_invalid_request',400);
  const bad=body=>refused(()=>fromMessages(body),'ai_invalid_request',400);
  bad(null);bad({messages:'问'});bad({messages:[{role:'system',content:'x'}]});bad({messages:[{role:'user',content:5}]});
  bad({messages:[{role:'user',content:'问'}],tools:[]});bad({messages:[{role:'user',content:[{type:'tool_result',content:'x'}]}]});
