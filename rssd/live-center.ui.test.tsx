@@ -254,7 +254,7 @@ test('the sidebar groups its tabs, and workspaces, personas and labels are board
   const names=(group:string)=>Array.from(screen.getByRole('group',{name:group}).querySelectorAll('button')).map(button=>button.textContent!.replace(/\d+$/,''));
   expect(names('生产')).toEqual(['全局总览','需求池','作品库','发布日历']);
   expect(names('看板')).toEqual(['工作空间','人格','RSS 源','平台热词','全网热榜','站点数据']);
-  expect(names('配置')).toEqual(['发布渠道','设置']);
+  expect(names('配置')).toEqual(['发布渠道','写作模板','设置']);
   // A board chooses its own workspaces, so the shared filter is not offered on it.
   expect((document.querySelector('.cp-scope') as HTMLElement).hidden).toBe(true);
   fireEvent.click(screen.getByRole('button',{name:'人格'}));

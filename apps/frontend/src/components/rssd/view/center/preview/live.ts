@@ -44,6 +44,8 @@ export interface LiveCenterActions {
   calendarRange: (from:string,to:string)=>void;
   /** Called while the calendar's agenda is shown: the Center then reads every open task for it. */
   agenda?: ()=>void;
+  /** Screens under 配置, between the channels and settings; each receives whether it is open. */
+  configs?: Array<{ id: PreviewTab; label: string; render: (shown: boolean) => ReactNode }>;
   /** Works library and local execution, shown as a last tab; receives whether that tab is open. */
   legacy?: (shown:boolean)=>ReactNode;
   /** Name of that last tab; defaults to the desktop's works and local execution. */

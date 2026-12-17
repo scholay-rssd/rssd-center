@@ -70,6 +70,13 @@ export function NavigationIcon({ tab }: { tab: PreviewTab }) {
         <path d="M7 3v4m10-4v4M3 11h18M7 15h2m6 0h2M7 18h2" />
       </svg>
     );
+  if (tab === "templates")
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6 3h9l4 4v14H6z" />
+        <path d="M14 3v5h5M9 12h7M9 16h7" />
+      </svg>
+    );
   if (tab === "personas" || tab === "hot")
     return (
       <svg

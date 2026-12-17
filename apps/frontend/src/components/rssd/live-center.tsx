@@ -21,6 +21,7 @@ import { CenterLabels } from './labels';
 import { CenterHot } from './hot';
 import { CenterSources } from './sources';
 import { SiteMetricsPanel } from './site-metrics';
+import { WritingTemplates } from './writing-templates';
 import { GoalsDrawer, NewDemandDrawer } from './planning';
 import { AccountsDrawer, DestinationDrawer } from './channels-admin';
 
@@ -30,7 +31,7 @@ type Overlay = { kind: 'demand'; source?: DemandSource } | { kind: 'goals'; work
 const PAGE = 200;
 /** The agenda reads every open task up to this many, apart from the pool's pages (which list oldest first). */
 const OPEN_LIMIT = 1000;
-const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'workspaces', 'personas', 'sources', 'labels', 'hot', 'metrics', 'settings'];
+const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'workspaces', 'personas', 'sources', 'labels', 'hot', 'metrics', 'templates', 'settings'];
 /** Where each earlier `?tab=` link leads now that its screen is part of the one interface. */
 const movedTabs: Record<string, { view: PreviewTab; section?: SettingsSection; overlay?: 'goals' }> = {
   overview: { view: 'overview' }, goals: { view: 'overview', overlay: 'goals' }, demands: { view: 'demands' }, works: { view: 'works' },
@@ -154,6 +155,9 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
         { id: 'sources', label: 'RSS 源', render: shown => keep('sources', shown, () => <section className="ca-panel" aria-label="RSS 源看板"><CenterSources api={api} /></section>) },
         { id: 'labels', label: '平台热词', render: shown => keep('labels', shown, () => <section className="ca-panel" aria-label="平台热词看板"><CenterLabels api={api} /></section>) },
         { id: 'hot', label: '全网热榜', render: shown => keep('hot', shown, () => <section className="ca-panel" aria-label="全网热榜看板"><CenterHot api={api} /></section>) },
+      ],
+      configs: [
+        { id: 'templates', label: '写作模板', render: shown => keep('templates', shown, () => <section className="ca-panel" aria-label="写作模板看板"><WritingTemplates registry={registry} /></section>) },
       ],
       settings: shown => keep('settings', shown, () => <SettingsPanel api={api} registry={registry} initialSection={moved?.section} workspaceId={initialWorkspace} />),
       metrics: shown => keep('metrics', shown, () => <SiteMetricsPanel api={api} />),
