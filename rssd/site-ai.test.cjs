@@ -7,7 +7,7 @@ const ask=(extra={})=>({messages:[{role:'user',content:'问'}],...extra});
 const refused=(fn,code,status)=>assert.throws(fn,error=>error.code===code&&(!status||error.status===status),code);
 
 test('settings fill in the defaults and refuse what a site may not set',()=>{
- assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',visionModel:null,...DEFAULTS,maxOutputTokens:1000});
+ assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:null,...DEFAULTS,maxOutputTokens:1000});
  assert.equal(settings({dailyAnonymous:0},config).dailyAnonymous,0);
  assert.deepEqual(settings({},config),config);
  for(const input of [{models:[]},{models:['a','a'],defaultModel:'a'},{models:['a'],defaultModel:'b'},{models:['a'],defaultModel:'a',perMinute:0},
@@ -167,4 +167,26 @@ test('a refusal is worded the way the route\'s callers read one',()=>{
  assert.deepEqual(errorBody('chat',429,'ai_daily_limit','今天的次数已用完'),{error:{code:'ai_daily_limit',message:'今天的次数已用完'}});
  assert.deepEqual(errorBody('messages',429,'ai_daily_limit','今天的次数已用完'),{type:'error',error:{type:'rate_limit_error',code:'ai_daily_limit',message:'今天的次数已用完'}});
  assert.equal(errorBody('messages',502,'ai_upstream_error','x').error.type,'api_error');
+});
+
+test('a site identity leads every paid request and never an own-key one', () => {
+ const base=settings({models:['fast'],defaultModel:'fast'});
+ assert.equal(base.identity,null);
+ const who=settings({identity:'  你是犀术AI。  '},base);
+ assert.equal(who.identity,'你是犀术AI。');
+ assert.equal(settings({identity:'   '},base).identity,null);
+ assert.equal(settings({identity:null},who).identity,null);
+ assert.equal(settings({},who).identity,'你是犀术AI。');
+ for(const bad of [3,'x'.repeat(4001),'a\u0000b','a\u001bb'])assert.throws(()=>settings({identity:bad},base),JSON.stringify(bad));
+ assert.equal(settings({identity:'第一行\n\t第二行'},base).identity,'第一行\n\t第二行');
+ const plain=prepare({messages:[{role:'user',content:'你是谁'}]},who,[]).payload.messages;
+ assert.deepEqual(plain,[{role:'system',content:'你是犀术AI。'},{role:'user',content:'你是谁'}]);
+ const joined=prepare({messages:[{role:'system',content:'只用中文'},{role:'user',content:'hi'}]},who,[]).payload.messages;
+ assert.deepEqual(joined,[{role:'system',content:'你是犀术AI。\n\n只用中文'},{role:'user',content:'hi'}]);
+ const parts=[{role:'system',content:[{type:'text',text:'x'}]},{role:'user',content:'hi'}];
+ assert.deepEqual(prepare({messages:parts},who,[]).payload.messages,[{role:'system',content:'你是犀术AI。'},...parts]);
+ assert.deepEqual(prepare({messages:[{role:'user',content:'hi'}]},base,[]).payload.messages,[{role:'user',content:'hi'}]);
+ const mine=settings({ownKey:true},who);
+ const own=prepare({api_key:'sk-test',base_url:'https://api.example.com/v1',model:'m',messages:[{role:'user',content:'hi'}]},mine,['https://api.example.com/v1']).payload.messages;
+ assert.deepEqual(own,[{role:'user',content:'hi'}]);
 });

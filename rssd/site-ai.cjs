@@ -19,12 +19,20 @@ function endpoint(value,{https=false}={}){
  if(!['http:','https:'].includes(url.protocol)||https&&url.protocol!=='https:'||url.username||url.password||url.search||url.hash)fail('Invalid model endpoint',400,'invalid_request');
  return url.origin+url.pathname.replace(/\/+$/,'');
 }
+// The site's own words on who answers, put first in every paid request. Without
+// them a model asked who it is names itself and its maker.
+function identity(value){
+ if(value===null)return null;
+ if(typeof value!=='string'||value.length>4000||/[\x00-\x08\x0b-\x1f\x7f]/.test(value))fail('The identity must be text of at most 4000 characters',400,'invalid_request');
+ return value.trim()||null;
+}
 function modelName(value){if(typeof value!=='string'||!value.trim()||value.length>200||/[\x00-\x1f\x7f]/.test(value))fail('Invalid model name',400,'invalid_request');return value;}
 function settings(input,previous={}){
  p.object(input,'AI settings');
- const known=['models','defaultModel','visionModel',...Object.keys(DEFAULTS)];
+ const known=['models','defaultModel','visionModel','identity',...Object.keys(DEFAULTS)];
  if(Object.keys(input).some(key=>!known.includes(key)))fail('Unknown AI setting',400,'invalid_request');
- const value={...DEFAULTS,visionModel:null,...previous,...input};
+ const value={...DEFAULTS,visionModel:null,identity:null,...previous,...input};
+ value.identity=identity(value.identity);
  if(!Array.isArray(value.models)||!value.models.length||value.models.length>50||new Set(value.models).size!==value.models.length)fail('List the models this site may use',400,'invalid_request');
  value.models.forEach(modelName);
  if(!value.models.includes(value.defaultModel))fail('The default model must be one of the site\'s models',400,'invalid_request');
@@ -44,6 +52,14 @@ function choose(body,config){
  return pictured(body.messages)?picture:asked===picture?config.defaultModel:asked;
 }
 
+// The identity leads the caller's own system text, so the caller's instructions
+// still apply but cannot come first.
+function withIdentity(messages,text){
+ const [first,...rest]=messages;
+ if(first?.role==='system'&&typeof first.content==='string')return [{...first,content:text+'\n\n'+first.content},...rest];
+ return [{role:'system',content:text},...messages];
+}
+
 // Validate a chat request and decide what is sent upstream.
 function prepare(body,config,ownKeyEndpoints){
  if(!body||typeof body!=='object'||Array.isArray(body)||!Array.isArray(body.messages)||!body.messages.length||body.messages.length>400)fail('请求格式不正确',400,'ai_invalid_request');
@@ -61,6 +77,7 @@ function prepare(body,config,ownKeyEndpoints){
   own={key,baseUrl};
  }else{
   payload.model=choose(payload,config);
+  if(config.identity)payload.messages=withIdentity(payload.messages,config.identity);
   for(const name of ['max_tokens','max_completion_tokens'])if(payload[name]!==undefined){
    if(!Number.isSafeInteger(payload[name])||payload[name]<1)fail('请求格式不正确',400,'ai_invalid_request');
    payload[name]=Math.min(payload[name],config.maxOutputTokens);
