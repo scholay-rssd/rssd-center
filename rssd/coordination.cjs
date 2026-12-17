@@ -283,7 +283,7 @@ class RssdCoordination {
    const next=await this.store.workerScope(db,ctx,input);
    const before={name:worker.name,allWorkspaces:worker.allWorkspaces===true,workspaceIds:worker.workspaceIds};
    const updated=await one(db,`UPDATE rssd_workers SET name=$3,"allWorkspaces"=$4,"workspaceIds"=$5::jsonb,"updatedAt"=CURRENT_TIMESTAMP
-     WHERE "orgId"=$1 AND id=$2 RETURNING id,name,"workspaceIds","allWorkspaces",state,details,"heartbeatAt","revokedAt","updatedAt"`,
+     WHERE "orgId"=$1 AND id=$2 RETURNING id,name,"workspaceIds","allWorkspaces",state,details,client,"heartbeatAt","revokedAt","updatedAt"`,
      ctx.orgId,worker.id,name??worker.name,next.allWorkspaces,json(next.workspaceIds));
    const allowed=await this.store.workerWorkspaces(db,{...updated,orgId:ctx.orgId});
    const grantsRevoked=[],grantsNarrowed=[];

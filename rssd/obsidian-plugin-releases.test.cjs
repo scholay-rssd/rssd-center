@@ -66,6 +66,18 @@ test('publishing never lowers or reuses a version, repeats safely and keeps only
  // An older archived release can't come back as the latest.
  await assert.rejects(publish(later[0].dir,target),e=>e.code==='plugin_release_order');
 });
+test('the history lists every published release newest first, without files or signatures, and skips a damaged record',async t=>{
+ const {root,target,keys}=await setup(t),service=new PluginReleases({directory:target});
+ assert.deepEqual(await service.history(),{latest:null,releases:[]});
+ for(const v of ['0.2.1','0.2.2','0.10.0']){const r=await fixture(root,v,{keys,code:'code '+v});await publish(r.dir,target,{keyFile:r.keyFile});}
+ const history=await service.history();
+ assert.equal(history.latest,'0.10.0');
+ assert.deepEqual(history.releases.map(r=>r.version),['0.10.0','0.2.2','0.2.1']);
+ assert.deepEqual(Object.keys(history.releases[0]),['version','minAppVersion','commit','coreCommit','publishedAt']);
+ assert.deepEqual((await service.history(2)).releases.map(r=>r.version),['0.10.0','0.2.2']);
+ await writeFile(join(target,'releases','0.2.2.json'),'{not json');
+ assert.deepEqual((await service.history()).releases.map(r=>r.version),['0.10.0','0.2.1']);
+});
 test('a release whose files or manifest disagree with it is refused, and a busy or damaged store is handled',async t=>{
  const {root,target,keys}=await setup(t);
  const changed=await fixture(root,'0.3.0',{keys});await writeFile(join(changed.dir,'main.js'),'changed after signing');

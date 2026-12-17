@@ -97,10 +97,14 @@ replaced atomically. Files are kept by hash, and only the newest three releases 
 their files. After the release key is rotated, remove the pinned
 `release-key.pub` from that folder, so the next publish can pin the new key. Set
 `RSSD_PLUGIN_RELEASES_DIR` for another folder. No database migration
-or organization data is involved. The GET-only `/rssd/public/v1/obsidian-plugin/latest`
-and `/files/:sha256` routes serve only that public release without a device credential.
+or organization data is involved. The GET-only `/rssd/public/v1/obsidian-plugin/latest`,
+`/releases` (every published release, newest first, without files or signatures) and
+`/files/:sha256` routes serve only those public releases without a device credential.
 Vaults verify the signature themselves, against the key compiled into the plugin they
-run.
+run. Once a start, a vault reports what it runs with its own device key:
+`POST /rssd/v1/client` with `{kind, version, app?, platform?}` (`kind` is `obsidian`,
+`desktop` or `headless`). The Center keeps the last report on the device row
+(`rssd_workers.client`, added by `schema.sql`) and only shows it, on 配置 → 插件与设备.
 
 Use Node 22.19 and pnpm 10.6.1 with the committed lockfile. Run the backend build
 and frontend TypeScript check. The build packages `rssd/*.cjs` alongside the Nest

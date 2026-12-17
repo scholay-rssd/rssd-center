@@ -13,9 +13,12 @@ test('public HTTP reads serve the published release and its files without creden
  const module=await Test.createTestingModule({controllers:[RssdObsidianPluginController]}).compile();
  const app=module.createNestApplication();app.useLogger(false);await app.listen(0,'127.0.0.1');t.after(()=>app.close());const base=await app.getUrl()+'/rssd/public/v1/obsidian-plugin';
  assert.equal((await fetch(base+'/latest')).status,404);
+ assert.deepEqual(await (await fetch(base+'/releases')).json(),{latest:null,releases:[]});
  const release=await fixture(root,'0.2.1',{keys:keyPair()});await publish(release.dir,target,{keyFile:release.keyFile});
  const latest=await fetch(base+'/latest');assert.equal(latest.status,200);assert.equal(latest.headers.get('cache-control'),'no-store');
  assert.equal((await latest.json()).version,'0.2.1');
+ const releases=await fetch(base+'/releases');assert.equal(releases.status,200);assert.equal(releases.headers.get('cache-control'),'no-store');
+ const listed=await releases.json();assert.equal(listed.latest,'0.2.1');assert.deepEqual(listed.releases.map(r=>r.version),['0.2.1']);assert.equal(listed.releases[0].signature,undefined);
  const sha=createHash('sha256').update(release.main).digest('hex'),file=await fetch(base+'/files/'+sha);
  assert.equal(file.status,200);assert.equal(file.headers.get('content-type'),'application/octet-stream');assert.match(file.headers.get('cache-control'),/immutable/);
  assert.equal(file.headers.get('x-content-type-options'),'nosniff');assert.equal(file.headers.get('etag'),'"'+sha+'"');

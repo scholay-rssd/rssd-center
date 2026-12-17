@@ -22,6 +22,7 @@ import { CenterHot } from './hot';
 import { CenterSources } from './sources';
 import { SiteMetricsPanel } from './site-metrics';
 import { WritingTemplates } from './writing-templates';
+import { PluginsDevices } from './plugins-devices';
 import { GoalsDrawer, NewDemandDrawer } from './planning';
 import { AccountsDrawer, DestinationDrawer } from './channels-admin';
 
@@ -31,7 +32,7 @@ type Overlay = { kind: 'demand'; source?: DemandSource } | { kind: 'goals'; work
 const PAGE = 200;
 /** The agenda reads every open task up to this many, apart from the pool's pages (which list oldest first). */
 const OPEN_LIMIT = 1000;
-const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'workspaces', 'personas', 'sources', 'labels', 'hot', 'metrics', 'templates', 'settings'];
+const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'workspaces', 'personas', 'sources', 'labels', 'hot', 'metrics', 'templates', 'plugins', 'settings'];
 /** Where each earlier `?tab=` link leads now that its screen is part of the one interface. */
 const movedTabs: Record<string, { view: PreviewTab; section?: SettingsSection; overlay?: 'goals' }> = {
   overview: { view: 'overview' }, goals: { view: 'overview', overlay: 'goals' }, demands: { view: 'demands' }, works: { view: 'works' },
@@ -158,6 +159,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
       ],
       configs: [
         { id: 'templates', label: '写作模板', render: shown => keep('templates', shown, () => <section className="ca-panel" aria-label="写作模板看板"><WritingTemplates registry={registry} /></section>) },
+        { id: 'plugins', label: '插件与设备', render: shown => keep('plugins', shown, () => <section className="ca-panel" aria-label="插件与设备看板"><PluginsDevices api={api} /></section>) },
       ],
       settings: shown => keep('settings', shown, () => <SettingsPanel api={api} registry={registry} initialSection={moved?.section} workspaceId={initialWorkspace} />),
       metrics: shown => keep('metrics', shown, () => <SiteMetricsPanel api={api} />),

@@ -77,6 +77,12 @@ export function NavigationIcon({ tab }: { tab: PreviewTab }) {
         <path d="M14 3v5h5M9 12h7M9 16h7" />
       </svg>
     );
+  if (tab === "plugins")
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3" />
+      </svg>
+    );
   if (tab === "personas" || tab === "hot")
     return (
       <svg
