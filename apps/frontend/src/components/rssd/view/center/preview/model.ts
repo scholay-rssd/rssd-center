@@ -75,6 +75,10 @@ export interface PreviewData {
   publications: PreviewPublication[];
   destinations: PreviewDestination[];
   weekStart: string;
+  /** Every open task (waiting, in progress, set aside), read apart from the pool's pages for the agenda. */
+  openDemands?: PreviewDemand[];
+  /** Set when there were more open tasks than the agenda reads. */
+  openTruncated?: boolean;
 }
 export interface PreviewDestination {
   name: string;

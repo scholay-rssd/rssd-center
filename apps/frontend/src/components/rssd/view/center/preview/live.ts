@@ -42,6 +42,8 @@ export interface LiveCenterActions {
   /** Send a stopped publication again under its original identity. */
   retry?: (item: PreviewPublication) => Promise<void>;
   calendarRange: (from:string,to:string)=>void;
+  /** Called while the calendar's agenda is shown: the Center then reads every open task for it. */
+  agenda?: ()=>void;
   /** Works library and local execution, shown as a last tab; receives whether that tab is open. */
   legacy?: (shown:boolean)=>ReactNode;
   /** Name of that last tab; defaults to the desktop's works and local execution. */

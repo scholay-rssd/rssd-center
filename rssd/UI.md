@@ -28,7 +28,7 @@ drawn by the view in `apps/frontend/src/components/rssd/view/`:
 | 全局总览 | Goals and progress per workspace; goals are edited in a drawer | view, `planning.tsx` |
 | 需求池 | Tasks; add a task, edit a queued one, release a claim | view, `planning.tsx` |
 | 作品库 | Works, the language editor, images, per-platform text | `works.tsx`, `platform-content.tsx` |
-| 发布日历 | The only calendar; a drawer reschedules, retries or opens a publication | view |
+| 发布日历 | The only calendar; a drawer reschedules, retries or opens a publication. Its 日程 mode looks ahead from today, 7 or 14 days: each day lists its publications (own sites and external platforms) and the open tasks planned for delivery that day, with tasks past their day at the top. It reads every open task itself (`states=queued,claimed,blocked`, up to 1000), so a task missing from the pool's first pages still shows | view |
 | 工作空间 | Board: every workspace with its sections and site; section rules; create a workspace | `workspaces.tsx`, `configuration.tsx` |
 | 人格 | Board: the persona library, who signs, which sections use a persona | `persona-voice.tsx` |
 | RSS 源 | Board: the feeds each workspace subscribes to, from the catalogue the owner uploads, and how each source stands (active, quiet, dormant, failing, refused). Sources only, no entries | `sources.tsx` (backend `rssd/sources.cjs`, `rssd/source-activity.cjs`, see `SOURCES.md`) |
@@ -77,6 +77,8 @@ class on `<body>` (`mode.ts`), toggled from the top bar.
 
 `?view=overview|demands|works|calendar|channels|workspaces|personas|sources|labels|hot|metrics|settings`
 selects a tab.
+`?calendar=agenda|week|month|list` opens the calendar in that mode; with
+`view=calendar&calendar=agenda` the page opens on today's agenda.
 Earlier `?tab=` links keep working: `goals` opens the goals drawer on the
 overview; `demands`, `works` and `calendar` open their tabs; `publications`
 opens the calendar; `destinations` opens the channels; `settings` opens the
