@@ -32,10 +32,13 @@ export default function CenterPreview({
   live,
   initialTab = "overview",
   initialWorkspace,
+  initialCalendarView,
 }: {
   live?: LiveCenterActions;
   initialTab?: PreviewTab;
   initialWorkspace?: string;
+  /** The calendar's starting mode; the agenda starts today. */
+  initialCalendarView?: CalendarView;
 }) {
   const [data, setData] = useState(() => live?.data || createPreviewData()),
     [tab, setTab] = useState<PreviewTab>(initialTab);
@@ -50,8 +53,9 @@ export default function CenterPreview({
       null,
     ),
     [targetSpace, setTargetSpace] = useState<string | null>(null);
-  const [date, setDate] = useState(data.weekStart),
-    [calendarView, setCalendarView] = useState<CalendarView>("week"),
+  const [date, setDate] = useState(() => initialCalendarView === "agenda" ? dayKey(new Date()) : data.weekStart),
+    [calendarView, setCalendarView] = useState<CalendarView>(initialCalendarView || "week"),
+    [agendaLength, setAgendaLength] = useState(7),
     [destination, setDestination] = useState("all");
   const [agent, setAgent] = useState("Codex"),
     [message, setMessage] = useState("");
@@ -155,10 +159,11 @@ export default function CenterPreview({
     () =>
       calendarView === "month"
         ? monthDays(date)
-        : Array.from({ length: 7 }, (_, i) => addDays(date, i)),
-    [calendarView, date],
+        : Array.from({ length: calendarView === "agenda" ? agendaLength : 7 }, (_, i) => addDays(date, i)),
+    [calendarView, date, agendaLength],
   );
   useEffect(()=>{if(live)live.calendarRange(days[0],addDays(days[days.length-1],1));},[days]);
+  useEffect(()=>{if(tab==="calendar"&&calendarView==="agenda")live?.agenda?.();},[tab,calendarView]);
   const calendarItems = publications
     .filter(
       (p) =>
@@ -170,7 +175,7 @@ export default function CenterPreview({
           )),
     )
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-  const task = data.demands.find((d) => d.id === selectedTask),
+  const task = data.demands.find((d) => d.id === selectedTask) || data.openDemands?.find((d) => d.id === selectedTask),
     publication = data.publications.find((p) => p.id === selectedPublication);
   const total = spaces.reduce((n, s) => n + s.target, 0),
     completed = spaces.reduce((n, s) => n + s.completed, 0);
@@ -190,7 +195,7 @@ export default function CenterPreview({
       next.setDate(1);
       next.setMonth(next.getMonth() + direction);
       setDate(dayKey(next));
-    } else setDate(addDays(date, direction * 7));
+    } else setDate(addDays(date, direction * (calendarView === "agenda" ? agendaLength : 7)));
   };
   const reset = () => {
     if(live){live.refresh();return;}
@@ -372,6 +377,12 @@ export default function CenterPreview({
             setDestination={setDestination}
             moveCalendar={moveCalendar}
             setSelectedPublication={setSelectedPublication}
+            openDemands={(data.openDemands || []).filter((d) => scope.includes(d.workspaceId))}
+            openTruncated={Boolean(data.openTruncated)}
+            spaceNames={Object.fromEntries(data.spaces.map((s) => [s.id, s.name]))}
+            agendaLength={agendaLength}
+            setAgendaLength={setAgendaLength}
+            setSelectedTask={setSelectedTask}
           />
         )}
         {tab === "channels" && (

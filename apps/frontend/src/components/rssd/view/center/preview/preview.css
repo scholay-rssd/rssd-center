@@ -1921,3 +1921,49 @@
     padding: 18px 16px 40px;
   }
 }
+/* The agenda: one block per day, looking ahead from today; rows reuse the calendar list's. */
+.cp-agenda {
+  display: grid;
+  gap: 22px;
+}
+.cp-agenda-day > header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--cp-line);
+}
+.cp-agenda-day > header strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.cp-agenda-day > header > span {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+.cp-agenda-today > header strong {
+  color: var(--cp-accent);
+}
+.cp-agenda-overdue > header strong {
+  color: var(--cp-warning);
+}
+.center-preview .cp-agenda-row > .cp-entry-open,
+.center-preview .cp-agenda-row > .cp-entry-open:hover:not(:disabled) {
+  padding: 12px 0;
+  gap: 18px;
+}
+.cp-agenda-row time {
+  min-width: 44px;
+}
+.cp-agenda-task time {
+  color: var(--cp-accent);
+}
+.cp-agenda-none {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--muted-2, var(--muted));
+}
+.cp-calendar-legend .cp-agenda-legend-task {
+  color: var(--cp-accent);
+}

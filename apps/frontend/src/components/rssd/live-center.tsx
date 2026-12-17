@@ -7,6 +7,7 @@ import './view/fonts.css';
 import './view/tokens.css';
 import './live-center.css';
 import CenterPreview from './view/center/preview/CenterPreview';
+import { calendarViews, type CalendarView } from './view/center/preview/CalendarTab';
 import { emptyLiveCenter, mapLiveCenter } from './view/center/preview/mapLive';
 import { addDays, dayKey, monday, type PreviewDemand, type PreviewDestination, type PreviewPublication, type PreviewTab } from './view/center/preview/model';
 import { useRssdApi } from './api';
@@ -27,6 +28,8 @@ type Row = Record<string, any>;
 type Kind = 'overview' | 'demands' | 'calendar';
 type Overlay = { kind: 'demand'; source?: DemandSource } | { kind: 'goals'; workspaceId?: string } | { kind: 'destination'; destinationId?: string } | { kind: 'accounts'; focusId?: string } | null;
 const PAGE = 200;
+/** The agenda reads every open task up to this many, apart from the pool's pages (which list oldest first). */
+const OPEN_LIMIT = 1000;
 const views: PreviewTab[] = ['overview', 'demands', 'works', 'calendar', 'channels', 'workspaces', 'personas', 'sources', 'labels', 'hot', 'metrics', 'settings'];
 /** Where each earlier `?tab=` link leads now that its screen is part of the one interface. */
 const movedTabs: Record<string, { view: PreviewTab; section?: SettingsSection; overlay?: 'goals' }> = {
@@ -36,12 +39,12 @@ const movedTabs: Record<string, { view: PreviewTab; section?: SettingsSection; o
 };
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function RssdCenter({ initialTab, initialView, initialWorkspace, initialMode = 'dark', accountsAdded, embed: embedRequest }: { initialTab?: string; initialView?: string; initialWorkspace?: string; initialMode?: Mode; /** Set when the browser has just returned from a platform's sign-in page. */ accountsAdded?: boolean; /** ?embed=: the application this page is shown inside (embed.ts). */ embed?: string } = {}) {
+export function RssdCenter({ initialTab, initialView, initialWorkspace, initialMode = 'dark', accountsAdded, embed: embedRequest, initialCalendar }: { initialTab?: string; initialView?: string; initialWorkspace?: string; initialMode?: Mode; /** Set when the browser has just returned from a platform's sign-in page. */ accountsAdded?: boolean; /** ?embed=: the application this page is shown inside (embed.ts). */ embed?: string; /** ?calendar=: the calendar's starting mode. */ initialCalendar?: string } = {}) {
   const api = useRssdApi(), [mode, toggleMode] = useShellMode(initialMode), embed = useEmbed(embedRequest);
   const moved = movedTabs[initialTab || ''];
   const view: PreviewTab = moved?.view || (views.includes(initialView as PreviewTab) ? initialView as PreviewTab : 'overview');
   // Each kind of Center data loads on its own, so moving the calendar or searching does not re-read the rest.
-  const [base, setBase] = useState<{ overview: Row; channels: Row } | null>(null), [demands, setDemands] = useState<Row[]>([]), [calendar, setCalendar] = useState<Row>({ items: [] }), [registry, setRegistry] = useState<Row[]>([]);
+  const [base, setBase] = useState<{ overview: Row; channels: Row } | null>(null), [demands, setDemands] = useState<Row[]>([]), [open, setOpen] = useState<{ items: Row[]; truncated: boolean } | null>(null), [calendar, setCalendar] = useState<Row>({ items: [] }), [registry, setRegistry] = useState<Row[]>([]);
   const [limit, setLimit] = useState(PAGE), [search, setSearch] = useState(''), [applied, setApplied] = useState(''), [more, setMore] = useState(false);
   // Starts on the week the calendar opens with, so its first request is the one the view shows.
   const [range, setRange] = useState(() => { const from = monday(dayKey(new Date())); return { from: new Date(from + 'T00:00:00').toISOString(), to: new Date(addDays(from, 7) + 'T00:00:00').toISOString() }; });
@@ -81,23 +84,36 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
     try { const result = await api('/coordination/calendar?' + new URLSearchParams({ limit: '200', ...range })); if (id === seq.current.calendar) setCalendar(result); }
     catch (e) { if (id === seq.current.calendar) setCalendar({ items: [] }); throw e; }
   }), [api, during, range]);
+  // Open tasks for the agenda: waiting, in progress or set aside, whatever their age. Read once the agenda is
+  // first shown, then with every refresh.
+  const agendaShown = useRef(false), [agendaWanted, setAgendaWanted] = useState(false);
+  const loadOpen = useCallback(async () => {
+    if (!agendaShown.current) return;
+    const all: Row[] = []; let full = true;
+    for (let offset = 0; offset < OPEN_LIMIT && full; offset += PAGE) {
+      const page = await api('/demands?' + new URLSearchParams({ states: 'queued,claimed,blocked', limit: String(PAGE), offset: String(offset) }));
+      all.push(...page); full = page.length === PAGE;
+    }
+    setOpen({ items: all, truncated: full });
+  }, [api]);
   const latest = useRef({ loadDemands, loadCalendar }); latest.current = { loadDemands, loadCalendar };
   // Each kind is asked for at once: the calendar and the tasks do not wait for the overview to answer.
   const loadShared = useCallback(() => track(() => Promise.all([loadBase(), loadRegistry()])), [track, loadBase, loadRegistry]);
-  const refresh = useCallback(() => track(() => Promise.all([loadBase(), latest.current.loadDemands(), latest.current.loadCalendar(), loadRegistry()])), [track, loadBase, loadRegistry]);
+  const refresh = useCallback(() => track(() => Promise.all([loadBase(), latest.current.loadDemands(), latest.current.loadCalendar(), loadRegistry(), loadOpen()])), [track, loadBase, loadRegistry, loadOpen]);
   useEffect(() => { void loadShared(); const current = seq.current; return () => { current.base++; current.demands++; current.calendar++; }; }, [loadShared]);
   useEffect(() => { void track(loadDemands); }, [loadDemands, track]);
   useEffect(() => { void track(loadCalendar); }, [loadCalendar, track]);
+  useEffect(() => { if (agendaWanted) void track(loadOpen); }, [agendaWanted, loadOpen, track]);
   const reading = useMemo(() => ({ overview: !settled.overview || flight.overview > 0, demands: !settled.demands || flight.demands > 0, calendar: !settled.calendar || flight.calendar > 0 }), [flight, settled]);
   const mapped = useMemo(() => {
     if (!base) return { data: emptyLiveCenter(), error: '' };
-    try { return { data: mapLiveCenter(base.overview, demands, calendar, base.channels), error: '' }; }
+    try { return { data: mapLiveCenter(base.overview, demands, calendar, base.channels, open), error: '' }; }
     catch (e) { return { data: emptyLiveCenter(), error: message(e) }; }
-  }, [base, demands, calendar]);
+  }, [base, demands, calendar, open]);
   const updateDemand = async (task: PreviewDemand) => {
-    const old = demands.find(d => d.id === task.id); if (!old) throw Error('请重新加载需求');
+    const old = demands.find(d => d.id === task.id) || open?.items.find(d => d.id === task.id); if (!old) throw Error('请重新加载需求');
     const changes = { title: task.title, brief: task.requirements, priority: task.priority === (old.priority > 0 ? '优先' : '常规') ? old.priority : task.priority === '优先' ? 10 : 0, requiredLocales: task.languages, dueAt: task.due && old.payload.dueAt && task.due === dayKey(new Date(old.payload.dueAt)) ? old.payload.dueAt : task.due ? new Date(task.due + 'T23:59:59').toISOString() : null };
-    await api('/demands/' + encodeURIComponent(task.id) + '/definition', 'PATCH', { requestId: requestId(JSON.stringify([task.id, old.generation, changes])), baseGeneration: old.generation, changes }); pending.current = null; await track(loadDemands);
+    await api('/demands/' + encodeURIComponent(task.id) + '/definition', 'PATCH', { requestId: requestId(JSON.stringify([task.id, old.generation, changes])), baseGeneration: old.generation, changes }); pending.current = null; await track(() => Promise.all([loadDemands(), loadOpen()]));
   };
   const releaseDemand = async (task: PreviewDemand) => { await api('/demands/' + encodeURIComponent(task.id), 'PATCH', { action: 'release' }); await refresh(); };
   const cancelDemand = async (task: PreviewDemand) => { await api('/demands/' + encodeURIComponent(task.id), 'PATCH', { action: 'cancel' }); await refresh(); };
@@ -125,7 +141,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
   </>;
   // Embedded, the page takes the window's colours and leaves light/dark to it.
   return <div className="rssd-desktop" data-mode={mode} data-embed={embed.host || undefined} style={embed.variables as CSSProperties}>
-    <CenterPreview initialTab={view} initialWorkspace={initialWorkspace} live={{
+    <CenterPreview initialTab={view} initialWorkspace={initialWorkspace} initialCalendarView={calendarViews.includes(initialCalendar as CalendarView) ? initialCalendar as CalendarView : undefined} live={{
       data: mapped.data, loading: busy > 0, pending: reading, error: error || mapped.error, refresh: () => void refresh(), updateDemand, manage, schedule, retry, overlays,
       tools: embed.host ? undefined : <button onClick={toggleMode}>{mode === 'dark' ? '浅色' : '深色'}</button>,
       newDemand: base ? () => setOverlay({ kind: 'demand' }) : undefined, releaseDemand, cancelDemand,
@@ -142,6 +158,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
       settings: shown => keep('settings', shown, () => <SettingsPanel api={api} registry={registry} initialSection={moved?.section} workspaceId={initialWorkspace} />),
       metrics: shown => keep('metrics', shown, () => <SiteMetricsPanel api={api} />),
       search: setSearch, appliedSearch: applied, loadMore: more ? () => setLimit(n => n + PAGE) : undefined, calendarTruncated: Boolean(calendar.hasNext),
+      agenda: () => { agendaShown.current = true; setAgendaWanted(true); },
       calendarRange: (from, to) => setRange(old => { const next = { from: new Date(from + 'T00:00:00').toISOString(), to: new Date(to + 'T00:00:00').toISOString() }; return old.from === next.from && old.to === next.to ? old : next; }),
     }} />
   </div>;
