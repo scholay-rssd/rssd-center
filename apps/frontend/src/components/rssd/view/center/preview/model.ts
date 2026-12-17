@@ -12,6 +12,7 @@ export type PreviewTab =
   | "sources"
   | "labels"
   | "hot"
+  | "templates"
   | "settings"
   | "legacy";
 export type DemandState = "queued" | "claimed" | "completed" | "blocked";

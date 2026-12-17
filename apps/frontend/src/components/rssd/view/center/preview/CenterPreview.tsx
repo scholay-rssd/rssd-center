@@ -111,7 +111,11 @@ export default function CenterPreview({
       ],
       [
         "配置",
-        [tabs[3], ...(live?.settings ? [["settings", "设置"] as [PreviewTab, string]] : [])],
+        [
+          tabs[3],
+          ...(live?.configs || []).map((screen) => [screen.id, screen.label] as [PreviewTab, string]),
+          ...(live?.settings ? [["settings", "设置"] as [PreviewTab, string]] : []),
+        ],
       ],
     ] as Array<[string, Array<[PreviewTab, string]>]>
   ).filter(([, items]) => items.length);
@@ -321,6 +325,11 @@ export default function CenterPreview({
       {live?.boards?.map((board) => (
         <div key={board.id} hidden={tab !== board.id}>
           {board.render(tab === board.id)}
+        </div>
+      ))}
+      {live?.configs?.map((screen) => (
+        <div key={screen.id} hidden={tab !== screen.id}>
+          {screen.render(tab === screen.id)}
         </div>
       ))}
       {live?.settings && (
