@@ -7,7 +7,7 @@
     "contracts/rssd-v1.cjs": "099e0a902c8e547f7062a997180880dd3d8ab9773a76a68a1e58468d62df190e",
     "contracts/rssd-publication.cjs": "bff6e86aa6791c531dec9e23b9e428770d5d0cad7c3990961670c30918f0a848",
     "contracts/rssd-media.cjs": "52f76478366c5e5f5f65667618f2b2863e4aa75070b9fb3fbdbcfa967dfe3347",
-    "contracts/rssd-record.cjs": "3001c97b6a96a7105e3c7df9b3274192ed1061f2374bdfb421337c63603594ee",
+    "contracts/rssd-record.cjs": "764ebbbccee9a78be26c093be35a061547b175f41f79fa19d1eed209e993d6d2",
     "contracts/topic-repeat.mjs": "f0186dde58baad23620eea5d8f906da1488af503a051878eef1c9d0e6a3c20c1",
     "contracts/persona-voice.mjs": "42ac846a109a3e51a76785ee0fa046fb3a39484c257346c7c8ac340b5229aa8d",
     "contracts/annotation-forms.mjs": "17f924aaad41d96af176510bebdc6f98d7a5394a3485012d3658a54e9606344f",
