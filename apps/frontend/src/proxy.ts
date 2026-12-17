@@ -192,10 +192,15 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(target);
     }
     if (nextUrl.pathname === '/') {
-      return NextResponse.redirect(
-        // The work centre is this Center's home; the publishing tools are reached from it.
-        new URL('/rssd', nextUrl.href)
-      );
+      // The work centre is this Center's home; the publishing tools are reached from it.
+      // After sign-in the login page reloads /auth?<query>, which lands here: the screen asked for
+      // and the embedding window (?embed=, see rssd/UI.md) carry on to /rssd.
+      const target = new URL('/rssd', nextUrl.href);
+      for (const key of ['view', 'workspaceId', 'embed', 'mode']) {
+        const value = nextUrl.searchParams.get(key);
+        if (value) target.searchParams.set(key, value);
+      }
+      return NextResponse.redirect(target);
     }
 
     return topResponse;

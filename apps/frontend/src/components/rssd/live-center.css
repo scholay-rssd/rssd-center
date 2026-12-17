@@ -1,3 +1,13 @@
 /* The work centre fills the page; it is the Center's home, not a panel inside another shell. */
 .rssd-desktop{min-height:100vh}
 .rssd-desktop .center-preview{height:auto;min-height:100vh}
+/* Inside another application's window (embed.ts): that window already names the tab, so no brand row; a
+   narrower sidebar with Obsidian-sized rows; the accent tint follows whichever accent the page has. */
+.rssd-desktop[data-embed]{--accent-soft:color-mix(in srgb,var(--accent) 16%,transparent)}
+.rssd-desktop[data-embed] .center-preview.cp-shell{grid-template-columns:176px minmax(0,1fr)}
+.rssd-desktop[data-embed] .cp-side{gap:14px;padding:12px 8px}
+.rssd-desktop[data-embed] .cp-side-brand{display:none}
+.rssd-desktop[data-embed] .center-preview .cp-side-nav button{gap:8px;padding:5px 8px;border-radius:5px}
+/* The work centre's own accent (green) gives way to the window's, with white text on filled buttons as Obsidian has. */
+.rssd-desktop[data-embed] .center-preview,.rssd-desktop[data-embed] .center-preview-drawer{--cp-accent:var(--accent);--cp-soft:color-mix(in srgb,var(--accent) 6%,transparent)}
+.rssd-desktop[data-embed] .center-preview .cp-primary,.rssd-desktop[data-embed] .center-preview-drawer .cp-primary{color:#fff}
