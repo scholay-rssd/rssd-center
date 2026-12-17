@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {settings,prepare,UsageReader,ModelNameMask,reportedModel,DEFAULTS}=require('./site-ai.cjs');
+const {settings,prepare,UsageReader,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,DEFAULTS}=require('./site-ai.cjs');
 
 const config=settings({models:['fast','deep'],defaultModel:'fast',maxOutputTokens:1000});
 const ask=(extra={})=>({messages:[{role:'user',content:'问'}],...extra});
@@ -103,4 +103,64 @@ test('an answer names the caller\'s model, never the site\'s, however it is cut 
  const plain='data: {"choices":[{"delta":{"content":"\\"model\\" 这个词"}}]}\n\n';
  const kept=new ModelNameMask(true,'x');assert.equal(decode([kept.push(encode(plain)),kept.end()]),plain);
  assert.equal(reportedModel('xsime-ai'),'xsime-ai');for(const asked of [undefined,'',' ',5,'a'.repeat(201),'bad\nname'])assert.equal(reportedModel(asked),'default');
+});
+
+test('a messages-format request becomes the upstream\'s chat request',()=>{
+ const asked=fromMessages({model:'xsime-ai',max_tokens:500,stream:true,system:[{type:'text',text:'润色'},{type:'text',text:'只回文字'}],temperature:0.3,stop_sequences:['END'],thinking:{type:'disabled'},metadata:{user_id:'x'},
+  messages:[{role:'user',content:'第一句'},{role:'assistant',content:[{type:'thinking',thinking:'想过',signature:'s'},{type:'text',text:'答'}]},
+   {role:'user',content:[{type:'text',text:'看图'},{type:'image',source:{type:'base64',media_type:'image/png',data:'AAAA'}}]}]});
+ assert.deepEqual(asked,{model:'xsime-ai',max_tokens:500,stream:true,temperature:0.3,stop:['END'],thinking:{type:'disabled'},messages:[
+  {role:'system',content:'润色\n\n只回文字'},{role:'user',content:'第一句'},{role:'assistant',content:'答'},
+  {role:'user',content:[{type:'text',text:'看图'},{type:'image_url',image_url:{url:'data:image/png;base64,AAAA'}}]}]});
+ // The converted request still goes through the same checks, so a picture picks the picture model.
+ assert.equal(prepare(asked,settings({models:['fast','eye'],defaultModel:'fast',visionModel:'eye'}),[]).payload.model,'eye');
+ assert.deepEqual(fromMessages({messages:[{role:'user',content:'问'}]}),{messages:[{role:'user',content:'问'}]});
+ const bad=body=>refused(()=>fromMessages(body),'ai_invalid_request',400);
+ bad(null);bad({messages:'问'});bad({messages:[{role:'system',content:'x'}]});bad({messages:[{role:'user',content:5}]});
+ bad({messages:[{role:'user',content:'问'}],tools:[]});bad({messages:[{role:'user',content:[{type:'tool_result',content:'x'}]}]});
+ bad({messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'text/html',data:'x'}}]}]});
+ bad({messages:[{role:'user',content:'问'}],thinking:{type:'sometimes'}});bad({messages:[{role:'user',content:'问'}],system:[{type:'image'}]});
+});
+
+test('a streamed answer becomes messages-format events, however it is cut into chunks',()=>{
+ const encode=text=>new TextEncoder().encode(text);
+ const sse=['{"id":"c","model":"deepseek-real","choices":[{"delta":{"role":"assistant","reasoning_content":"想"}}]}','{"choices":[{"delta":{"reasoning_content":"一下"}}]}',
+  '{"choices":[{"delta":{"content":"好"}}]}','{"choices":[{"delta":{"content":"的"},"finish_reason":"stop"}]}','{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":9}}','[DONE]'].map(line=>'data: '+line+'\n\n').join('');
+ const events=text=>text.split('\n\n').filter(Boolean).map(block=>{const [head,data]=block.split('\n');const value=JSON.parse(data.slice(6));assert.equal(head,'event: '+value.type);return value;});
+ for(const size of [1,9,sse.length]){
+  const answer=new MessagesStream('xsime-ai'),bytes=encode(sse),parts=[];
+  for(let i=0;i<bytes.length;i+=size)parts.push(answer.push(bytes.slice(i,i+size)));
+  parts.push(answer.end());
+  const got=events(Buffer.concat(parts.filter(Boolean).map(part=>Buffer.from(part))).toString('utf8'));
+  assert.deepEqual(got.map(event=>event.type),['message_start','content_block_start','content_block_delta','content_block_delta','content_block_stop','content_block_start','content_block_delta','content_block_delta','content_block_stop','message_delta','message_stop'],'chunks of '+size);
+  assert.equal(got[0].message.model,'xsime-ai');assert.match(got[0].message.id,/^msg_[0-9a-f]{24}$/);
+  assert.deepEqual(got[1].content_block,{type:'thinking',thinking:'',signature:''});assert.deepEqual(got[3].delta,{type:'thinking_delta',thinking:'一下'});
+  assert.deepEqual(got[5],{type:'content_block_start',index:1,content_block:{type:'text',text:''}});
+  assert.equal(got.filter(event=>event.delta?.type==='text_delta').map(event=>event.delta.text).join(''),'好的');
+  assert.deepEqual(got[9],{type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{input_tokens:7,output_tokens:9}});
+  assert(!Buffer.concat(parts.filter(Boolean).map(part=>Buffer.from(part))).toString('utf8').includes('deepseek'));
+ }
+ // An answer cut off before it finished is reported as an error, not as a whole answer.
+ const cut=new MessagesStream('m');cut.push(encode('data: {"choices":[{"delta":{"content":"半"}}]}\n\n'));
+ const tail=new TextDecoder().decode(cut.end());assert.match(tail,/event: error\n/);assert(!tail.includes('message_stop'));
+ // A long answer that hit its limit says so.
+ const long=new MessagesStream('m'),said=new TextDecoder().decode(long.push(encode('data: {"choices":[{"delta":{"content":"长"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')));
+ assert.match(said,/"stop_reason":"max_tokens"/);assert.equal(long.end().byteLength,0,'nothing more after the end');
+});
+
+test('a whole answer becomes one messages-format answer',()=>{
+ const encode=text=>new TextEncoder().encode(text);
+ const whole=new MessagesWhole('xsime-ai');
+ whole.push(encode('{"id":"c","model":"deepseek-real","choices":[{"message":{"role":"assistant","reasoning_content":"想","content":"好"},"finish_reason":"stop"}],'));
+ whole.push(encode('"usage":{"prompt_tokens":3,"completion_tokens":4}}'));
+ const value=JSON.parse(new TextDecoder().decode(whole.end()));
+ assert.match(value.id,/^msg_/);
+ assert.deepEqual({...value,id:0},{id:0,type:'message',role:'assistant',model:'xsime-ai',content:[{type:'thinking',thinking:'想',signature:''},{type:'text',text:'好'}],stop_reason:'end_turn',stop_sequence:null,usage:{input_tokens:3,output_tokens:4}});
+ const broken=new MessagesWhole('m');broken.push(encode('not json'));assert.equal(JSON.parse(new TextDecoder().decode(broken.end())).type,'error');
+});
+
+test('a refusal is worded the way the route\'s callers read one',()=>{
+ assert.deepEqual(errorBody('chat',429,'ai_daily_limit','今天的次数已用完'),{error:{code:'ai_daily_limit',message:'今天的次数已用完'}});
+ assert.deepEqual(errorBody('messages',429,'ai_daily_limit','今天的次数已用完'),{type:'error',error:{type:'rate_limit_error',code:'ai_daily_limit',message:'今天的次数已用完'}});
+ assert.equal(errorBody('messages',502,'ai_upstream_error','x').error.type,'api_error');
 });

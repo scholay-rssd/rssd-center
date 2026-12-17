@@ -38,14 +38,15 @@ organization that registered it.
 
 ## The AI relay
 
-The site proxies exactly two routes to `CENTER/api/rssd/public/v1/sites/SITE/ai/`:
+The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/ai/`; a site proxies `messages` only when a client of its uses that format:
 
 | Site route | Center route | |
 | --- | --- | --- |
 | GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `ownKey`. The site's models are not named |
 | POST /api/ai/chat | chat | An OpenAI-compatible chat completions body. The answer is the upstream's, streamed as it arrives, except that on a paid request its `model` field carries the name the caller asked for (or `default`) instead of the site's model |
+| POST /api/ai/messages | messages | The same relay for callers that speak the messages format: a `system` field, and content as text or a list of `text` and `image` blocks. The Center turns it into a chat request, sends that upstream, and turns the answer back into that format's answer or events, naming the model the caller asked for. Refusals take that format's shape: `{type: "error", error: {type, code, message}}` |
 
-Proxy configuration for the chat route: preserve the browser's `Origin`,
+Proxy configuration for the chat and messages routes: preserve the browser's `Origin`,
 `Cookie` and `X-RSSD-CSRF` headers, verify upstream TLS, switch response
 buffering off, allow a long read timeout, and limit the request body to the
 site's `maxBodyBytes` (the Center refuses more than 4 MiB for any site).
@@ -54,6 +55,24 @@ The visitor cookie is `__Host-rssd-visitor-SITE`, HttpOnly, Secure,
 SameSite=Strict, path `/`, signed with a per-site secret. A browser request to
 `chat` must carry that cookie, the site's own `Origin` and the session's `csrf`
 in `X-RSSD-CSRF`.
+
+### Formats
+
+The upstream always speaks the OpenAI-compatible chat format. Every other
+format is turned into it and back inside the Center (`FORMATS` in
+`site-ai.cjs`), so allowances, model choice, usage counts and refusals are the
+same whichever format a caller uses. In the messages format:
+
+- `system`, `messages`, `model`, `max_tokens`, `temperature`, `top_p`,
+  `stop_sequences` and `stream` are carried over. `metadata` and `top_k` are
+  dropped. Thinking blocks a caller sends back in an earlier answer are left
+  out. Tools, documents and other block types are refused with
+  `ai_invalid_request`.
+- `thinking: {type: enabled | disabled}` is passed on as a hint. An upstream
+  that refuses it (400 or 422) is asked once more without it.
+- The upstream's `reasoning_content` comes back as a thinking block, its text as
+  a text block. An answer the upstream cut off without saying it was finished
+  ends with an `error` event, never with `message_stop`.
 
 ### The upstream
 
