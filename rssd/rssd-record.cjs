@@ -1,7 +1,10 @@
 'use strict';
 const p=require('./rssd-v1.cjs');
+// Record fields that reach the site. A calendar date is encoded in fields, not prose (2026-12-17):
+// dateType says what start/end are (event, window, deadline, announcement, observance), time is the
+// HH:MM the source gives for it, and timezone the IANA zone that time is in; dateBasis stays a short note.
 const keys={
- year:['id','category','tags','start','end','recurrence','dateBasis','sourceName','sourceUrl','provenance','reviewedAt','bodyTruncated'],
+ year:['id','category','tags','start','end','recurrence','dateType','time','timezone','dateBasis','sourceName','sourceUrl','provenance','reviewedAt','bodyTruncated'],
  history:['id','dateKey','year','domain','eventType','importance','sources','preciseToDay'],
  openSource:['date','category','url','relatedUrl','status']
 };
