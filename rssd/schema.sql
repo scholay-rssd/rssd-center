@@ -379,3 +379,17 @@ CREATE TABLE IF NOT EXISTS rssd_account_email_codes (
  "codeHash" TEXT NOT NULL,expires BIGINT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY ("orgId","poolId",email,purpose)
 );
+-- Sign-in with an outside platform (rssd/site-accounts.cjs): which account of a pool a platform's user is.
+-- One identity names one account of a pool, and an account has one identity per platform. `label` is the name
+-- the platform gave at the last sign-in, kept only to show it.
+CREATE TABLE IF NOT EXISTS rssd_account_identities (
+ "orgId" TEXT NOT NULL,"poolId" TEXT NOT NULL,platform TEXT NOT NULL,subject TEXT NOT NULL,"accountId" TEXT NOT NULL,label TEXT NOT NULL,
+ "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"lastSeenAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("orgId","poolId",platform,subject),UNIQUE ("accountId",platform)
+);
+-- An account made by such a sign-in has no address and no password until its owner adds them.
+-- Addresses that are absent do not collide in the pool's unique index.
+ALTER TABLE rssd_accounts ALTER COLUMN email DROP NOT NULL;
+ALTER TABLE rssd_accounts ALTER COLUMN "passwordHash" DROP NOT NULL;
+-- The platform whose sign-in started a web session. Absent for a session started with a password.
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS via TEXT;

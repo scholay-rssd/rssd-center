@@ -15,14 +15,24 @@ const clientList = (text: string) => text.split('\n').map(line => line.trim()).f
 
 type Row = Record<string, any>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+// Platforms a visitor may sign in with, by the id the Center knows them by.
+const platforms: Row = { linuxdo: 'LINUX DO' };
+const identityText = (list?: Row[]) => (list || []).map(item => `${platforms[item.platform] || item.platform}：${item.label}`).join('、');
+// An account that came in through a platform may have no address: it is named by who it is there.
+const nameOf = (account: Row) => account.email || identityText(account.identities) || account.id;
 const when = (value?: string | null) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—');
 
 function AccountDrawer({ api, site, registry, pools, mail, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; pools: Row[]; mail: boolean; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
   const account: Row | null = site.account, pool: string | undefined = account?.settings.pool;
+  const linuxdo: Row = { enabled: false, clientId: '', create: true, ...(account?.settings.identities?.linuxdo || {}) }, hasSecret = Boolean(account?.hasIdentitySecret?.linuxdo);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const submit = (values: FormData) => {
     setBusy(true); setError('');
-    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings: { pool: pool || values.get('pool'), registration: values.get('registration') === 'on', emailCodes: values.get('emailCodes') === 'on', mailName: String(values.get('mailName') || '').trim() || null, clients: clientList(String(values.get('clients') || '')) } })
+    const settings: Row = { pool: pool || values.get('pool'), registration: values.get('registration') === 'on', emailCodes: values.get('emailCodes') === 'on', mailName: String(values.get('mailName') || '').trim() || null, clients: clientList(String(values.get('clients') || '')) };
+    // Nothing about the platform is sent for a site that has no application there. The secret is sent only when typed: it is never shown again.
+    const clientId = String(values.get('linuxdoClientId') || '').trim(), secret = String(values.get('linuxdoSecret') || '').trim();
+    if (clientId || account?.settings.identities?.linuxdo) settings.identities = { linuxdo: { enabled: values.get('linuxdoEnabled') === 'on', clientId, create: values.get('linuxdoCreate') === 'on' } };
+    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings, ...(secret ? { identitySecrets: { linuxdo: secret } } : {}) })
       .then(async result => { await onSaved(`${site.siteId} 的账号服务已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
       .catch(e => setError(message(e))).finally(() => setBusy(false));
   };
@@ -43,6 +53,15 @@ function AccountDrawer({ api, site, registry, pools, mail, onClose, onSaved }: {
           <small>验证码邮件的发件人名称和正文里的站点名。不填就用站点域名。</small></label>
         <label>客户端应用<textarea name="clients" rows={3} spellCheck={false} defaultValue={clientLines(account?.settings.clients)} placeholder="ime | 输入法 | xsime://sign-in" />
           <small>不是网页的应用（输入法、手机应用）让用户在本站登录时用。每行一个：标识 | 名称 | 回调地址，多个回调地址用空格分开。回调地址只能是应用自己的协议，或本机地址（http://127.0.0.1）。从这里删掉一个应用，它已有的登录在下次续期时失效。</small></label>
+        <fieldset>
+          <legend>用 LINUX DO 登录</legend>
+          <p className="cp-muted">访客在登录页点"用 LINUX DO 登录"，到论坛上同意后回到本站。第一次这样登录的人会得到一个没有邮箱和密码的账号，之后可以在账号页补上。先在 LINUX DO Connect 申请一个应用，回调地址填：<code>{(site.home || '本站主页地址') + '/api/account/oauth/linuxdo/callback'}</code></p>
+          <label className="ca-check"><input type="checkbox" name="linuxdoEnabled" defaultChecked={Boolean(linuxdo.enabled)} />在本站提供"用 LINUX DO 登录"</label>
+          <label>应用标识（Client ID）<input name="linuxdoClientId" defaultValue={linuxdo.clientId} maxLength={200} autoComplete="off" spellCheck={false} /><small>Connect 分配的应用标识，不是微应用的应用 ID。留空表示本站不用这种登录。</small></label>
+          <label>应用密钥（Client Secret）<input name="linuxdoSecret" type="password" minLength={8} maxLength={512} autoComplete="new-password" placeholder={hasSecret ? '已保存。留空表示不更改' : '还没有保存'} /><small>加密保存在 Center，保存后不再显示，只能整个换掉。</small></label>
+          <label className="ca-check"><input type="checkbox" name="linuxdoCreate" defaultChecked={Boolean(linuxdo.create)} />没有本站账号的人第一次登录时为他建一个</label>
+          <p className="cp-muted">去掉这一项后，只有已经绑定过 LINUX DO 的账号能这样登录。"允许访客自行注册"关着时也不会建号。</p>
+        </fieldset>
         <footer><button className="cp-primary" disabled={busy}>保存</button></footer>
       </form>
     </div>
@@ -57,9 +76,11 @@ function Found({ api, account, onChanged }: { api: RssdApi; account: Row; onChan
     api('/site-accounts/' + encodeURIComponent(account.id) + path, 'POST', body).then(async result => { const text = done(result); if (text) await onChanged(text); })
       .catch(e => setError(message(e))).finally(() => setBusy(false));
   };
-  const disabled = account.status === 'disabled';
-  return <div className="ca-form ca-wide" role="group" aria-label={account.email + '（' + account.poolId + '）'}>
-    <p><strong>{account.email}</strong>　用户池 {account.poolId} · <span className="cp-state">{disabled ? '已停用' : '正常'}</span></p>
+  const disabled = account.status === 'disabled', name = nameOf(account), linked = identityText(account.identities);
+  return <div className="ca-form ca-wide" role="group" aria-label={name + '（' + account.poolId + '）'}>
+    <p><strong>{name}</strong>　用户池 {account.poolId} · <span className="cp-state">{disabled ? '已停用' : '正常'}</span></p>
+    {account.email ? linked && <p className="cp-muted">已绑定 {linked}</p>
+      : <p className="cp-muted">这个账号没有邮箱和密码，只能用 LINUX DO 登录，所以没有重置码可发。本人可以在站点的账号页补上邮箱和密码。</p>}
     <p className="cp-muted">注册于 {when(account.createdAt)}（{account.createdSiteId}）· 最近登录 {when(account.lastSignInAt)} · 有效会话 {account.sessions} 个</p>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {reset && <>
@@ -70,21 +91,22 @@ function Found({ api, account, onChanged }: { api: RssdApi; account: Row; onChan
       <div className="ca-actions"><button onClick={() => void navigator.clipboard.writeText(reset.code).then(() => setCopied('重置码已复制')).catch(() => setCopied('复制失败，请选择后复制'))}>复制重置码</button><button onClick={() => { setReset(null); setCopied(''); }}>收起</button></div>
     </>}
     <div className="ca-actions">
-      <button disabled={busy} onClick={() => act('/status', { status: disabled ? 'active' : 'disabled' }, () => `${account.email} 已${disabled ? '恢复' : '停用'}`)}>{disabled ? '恢复账号' : '停用账号'}</button>
-      <button disabled={busy || !account.sessions} onClick={() => act('/revoke', undefined, result => `${account.email} 的 ${result.revoked} 个会话已退出`)}>退出所有会话</button>
-      <button disabled={busy || disabled} onClick={() => act('/reset-code', undefined, result => { setReset(result); })}>生成重置码</button>
+      <button disabled={busy} onClick={() => act('/status', { status: disabled ? 'active' : 'disabled' }, () => `${name} 已${disabled ? '恢复' : '停用'}`)}>{disabled ? '恢复账号' : '停用账号'}</button>
+      <button disabled={busy || !account.sessions} onClick={() => act('/revoke', undefined, result => `${name} 的 ${result.revoked} 个会话已退出`)}>退出所有会话</button>
+      <button disabled={busy || disabled || !account.email} onClick={() => act('/reset-code', undefined, result => { setReset(result); })}>生成重置码</button>
     </div>
   </div>;
 }
 
 export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] }) {
   const [data, setData] = useState<{ mail?: boolean; pools: Row[]; recent: Row[]; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const [open, setOpen] = useState<string | null>(null), [query, setQuery] = useState(''), [found, setFound] = useState<Row[] | null>(null);
+  const [open, setOpen] = useState<string | null>(null), [query, setQuery] = useState(''), [by, setBy] = useState('email'), [found, setFound] = useState<Row[] | null>(null);
   const load = useCallback(() => api('/site-accounts').then(setData), [api]);
   useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
-  const search = useCallback((email: string) => api('/site-accounts/search?email=' + encodeURIComponent(email)).then(result => setFound(result.accounts)), [api]);
+  // By address, or for an account that has none, by its name or number on the platform it signs in with.
+  const search = useCallback((text: string, how: string) => api('/site-accounts/search?' + (how === 'email' ? 'email=' + encodeURIComponent(text) : 'platform=' + how + '&name=' + encodeURIComponent(text.trim()))).then(result => setFound(result.accounts)), [api]);
   const site = data?.sites.find(item => item.siteId === open);
-  const saved = async (text: string) => { setNotice(text); await load(); if (found && query) await search(query); };
+  const saved = async (text: string) => { setNotice(text); await load(); if (found && query) await search(query, by); };
   const spaceName = (id: string) => registry.find(w => w.id === id)?.name || id;
   return <section aria-label="站点账号" style={{ marginTop: 28 }}>
     <div className="cp-section-heading"><div><h3>账号</h3><p>让站点的访客注册和登录。账号属于用户池，同一个用户池的站点共用账号。这些账号进不了 Center 后台。</p></div></div>
@@ -92,13 +114,14 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>站点</th><th>账号服务</th><th>用户池</th><th>注册</th><th>邮箱验证码</th><th>操作</th></tr></thead>
+        <thead><tr><th>站点</th><th>账号服务</th><th>用户池</th><th>注册</th><th>邮箱验证码</th><th>第三方登录</th><th>操作</th></tr></thead>
         <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
           <td><strong>{row.siteId}</strong></td>
           <td><span className="cp-state">{!row.account ? '未设置' : row.account.enabled ? '已开通' : '未开通'}</span>{row.account && <small>{spaceName(row.account.workspaceId)}</small>}</td>
           <td>{row.account ? <>{row.account.settings.pool}<small>{data!.pools.find(pool => pool.id === row.account.settings.pool)?.accounts ?? 0} 个账号</small></> : '—'}</td>
           <td>{row.account ? (row.account.settings.registration ? '开放' : '关闭') : '—'}</td>
           <td>{row.account ? (row.account.settings.emailCodes ? (data!.mail ? '开' : '开（Center 未配置发信）') : '关') : '—'}</td>
+          <td>{row.account ? Object.entries<Row>(row.account.settings.identities || {}).filter(([, item]) => item.enabled).map(([id]) => platforms[id] || id).join('、') || '关' : '—'}</td>
           <td><button className="cp-text-button" onClick={() => { setNotice(''); setOpen(row.siteId); }}>账号设置</button></td>
         </tr>)}</tbody>
       </table>
@@ -108,15 +131,17 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
     {data && data.recent.length > 0 && <>
       <h4>最近注册</h4>
       <div className="cp-table-wrap"><table className="cp-demands-table">
-        <thead><tr><th>邮箱</th><th>用户池</th><th>注册站点</th><th>时间</th><th>状态</th></tr></thead>
-        <tbody>{data.recent.map(row => <tr key={row.id}><td>{row.email}</td><td>{row.poolId}</td><td>{row.createdSiteId}</td><td><time>{when(row.createdAt)}</time></td><td>{row.status === 'disabled' ? '已停用' : '正常'}</td></tr>)}</tbody>
+        <thead><tr><th>账号</th><th>用户池</th><th>注册站点</th><th>时间</th><th>状态</th></tr></thead>
+        <tbody>{data.recent.map(row => <tr key={row.id}><td>{row.email || '（没有邮箱）'}{identityText(row.identities) && <small>{identityText(row.identities)}</small>}</td><td>{row.poolId}</td><td>{row.createdSiteId}</td><td><time>{when(row.createdAt)}</time></td><td>{row.status === 'disabled' ? '已停用' : '正常'}</td></tr>)}</tbody>
       </table></div>
     </>}
-    {data && data.pools.length > 0 && <form className="ca-form ca-wide" aria-label="查找账号" onSubmit={event => { event.preventDefault(); setNotice(''); setError(''); search(query).catch(e => setError(message(e))); }}>
-      <label>按邮箱查找账号<input type="email" required value={query} onChange={event => { setQuery(event.target.value); setFound(null); }} placeholder="完整的邮箱地址" /></label>
+    {data && data.pools.length > 0 && <form className="ca-form ca-wide" aria-label="查找账号" onSubmit={event => { event.preventDefault(); setNotice(''); setError(''); search(query, by).catch(e => setError(message(e))); }}>
+      <label>查找方式<select value={by} onChange={event => { setBy(event.target.value); setQuery(''); setFound(null); }}><option value="email">邮箱</option><option value="linuxdo">LINUX DO 用户名</option></select></label>
+      {by === 'email' ? <label>按邮箱查找账号<input type="email" required value={query} onChange={event => { setQuery(event.target.value); setFound(null); }} placeholder="完整的邮箱地址" /></label>
+        : <label>按 LINUX DO 用户名查找账号<input required maxLength={100} value={query} onChange={event => { setQuery(event.target.value); setFound(null); }} placeholder="论坛上的用户名，或用户编号" /><small>用户名是对方最近一次登录时的。没有邮箱的账号只能这样找。</small></label>}
       <div className="ca-actions"><button className="cp-primary">查找</button></div>
     </form>}
-    {found && !found.length && <p className="cp-muted" role="status">没有这个邮箱的账号。</p>}
+    {found && !found.length && <p className="cp-muted" role="status">{by === 'email' ? '没有这个邮箱的账号。' : '没有绑定这个 LINUX DO 用户的账号。'}</p>}
     {found?.map(account => <Found key={account.id} api={api} account={account} onChanged={saved} />)}
     {site && data && <AccountDrawer api={api} site={site} registry={registry} pools={data.pools} mail={Boolean(data.mail)} onClose={() => setOpen(null)} onSaved={saved} />}
   </section>;

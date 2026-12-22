@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),{generateKeyPairSync,sign,randomBytes}=require('node:crypto');
-const {LinuxdoPlatform,PlatformAuthError,verifyRequest,publicKey,keyId,TOKEN_TYPE}=require('./platform-linuxdo.cjs');
+const {LinuxdoPlatform,LinuxdoConnect,PlatformAuthError,verifyRequest,publicKey,keyId,TOKEN_TYPE,CONNECT}=require('./platform-linuxdo.cjs');
 
 const HOME='https://site.example',PATH='/api/ai/platform/linuxdo/chat',APP='0195f3a0-0000-7000-8000-000000000001',NOW=1797912000;
 const b64=value=>Buffer.from(typeof value==='string'?value:JSON.stringify(value)).toString('base64url');
@@ -140,4 +140,54 @@ test('a key set that is not one is not trusted',async()=>{
   const {ask}=platform({...f,jwks});
   await failed(ask(f.token()),'platform_auth_unavailable',503);
  }
+});
+
+// --- sign-in (LINUX DO Connect) ---------------------------------------
+// A Connect that answers the two calls, and a record of what it was asked.
+function connect({token={status:200,body:{access_token:'at-fixture',token_type:'bearer'}},user={status:200,body:{id:4321,username:'neo',name:'Neo',active:true,trust_level:2,silenced:false}}}={}){
+ const calls=[];
+ const fetchImpl=async(url,init)=>{
+  calls.push({url,init});const answer=url===CONNECT.token?token:user;
+  if(answer.throws)throw answer.throws;
+  return {status:answer.status,text:async()=>typeof answer.body==='string'?answer.body:JSON.stringify(answer.body)};
+ };
+ return {calls,client:new LinuxdoConnect({fetchImpl})};
+}
+const ASK={clientId:'client-fixture',clientSecret:'secret-fixture',code:'code-fixture',redirectUri:HOME+'/api/account/oauth/linuxdo/callback'};
+const refusedWith=(promise,code,status)=>assert.rejects(promise,error=>{assert.equal(error.code,code);assert.equal(error.status,status);return true;});
+
+test('the browser is sent to Connect with the application, the site\'s callback and the state',()=>{
+ const url=new URL(new LinuxdoConnect().authorizeUrl({clientId:'client-fixture',redirectUri:ASK.redirectUri,state:'state-fixture'}));
+ assert.equal(url.origin+url.pathname,'https://connect.linux.do/oauth2/authorize');
+ assert.deepEqual(Object.fromEntries(url.searchParams),{response_type:'code',client_id:'client-fixture',redirect_uri:ASK.redirectUri,state:'state-fixture'});
+});
+test('a code is traded for who the user is, with the secret in the header and no redirect followed',async()=>{
+ const {calls,client}=connect();
+ assert.deepEqual(await client.profile(ASK),{subject:'4321',label:'neo',active:true});
+ const [trade,who]=calls;
+ assert.equal(trade.url,'https://connect.linux.do/oauth2/token');assert.equal(trade.init.method,'POST');assert.equal(trade.init.redirect,'manual');assert(trade.init.signal instanceof AbortSignal);
+ assert.equal(trade.init.headers.authorization,'Basic '+Buffer.from('client-fixture:secret-fixture').toString('base64'));
+ assert.deepEqual(Object.fromEntries(new URLSearchParams(trade.init.body)),{grant_type:'authorization_code',code:'code-fixture',redirect_uri:ASK.redirectUri});
+ // The secret goes nowhere but that header.
+ assert(!trade.init.body.includes('secret-fixture'));assert(!trade.url.includes('secret-fixture'));
+ assert.equal(who.url,'https://connect.linux.do/api/user');assert.equal(who.init.method,'GET');assert.equal(who.init.redirect,'manual');assert.equal(who.init.headers.authorization,'Bearer at-fixture');
+});
+test('the user\'s number is the identity, in either spelling, and the name is only a label',async()=>{
+ const user=body=>connect({user:{status:200,body}}).client.profile(ASK);
+ assert.deepEqual(await user({id:'77',username:'  tri\u0000nity ',active:true}),{subject:'77',label:'trinity',active:true});
+ assert.deepEqual(await user({id:5}),{subject:'5',label:'5',active:true});
+ assert.equal((await user({id:5,username:'x'.repeat(300)})).label.length,100);
+ // Only an account the platform says is not active is turned away.
+ assert.equal((await user({id:5,username:'morpheus',active:false})).active,false);
+ for(const id of [0,-1,1.5,'07','abc','',null,undefined,{},1e21])await refusedWith(user({id,username:'smith'}),'account_identity_failed',502);
+});
+test('what Connect refuses or garbles is a failed sign-in, and what it cannot answer is said to be temporary',async()=>{
+ const failed=options=>refusedWith(connect(options).client.profile(ASK),'account_identity_failed',502),away=options=>refusedWith(connect(options).client.profile(ASK),'account_identity_unavailable',503);
+ await failed({token:{status:400,body:{error:'invalid_grant'}}});await failed({token:{status:302,body:''}});await failed({token:{status:200,body:'not json'}});
+ await failed({token:{status:200,body:[]}});await failed({token:{status:200,body:{}}});await failed({token:{status:200,body:{access_token:'has space'}}});
+ await failed({user:{status:401,body:{}}});await failed({user:{status:200,body:'x'.repeat(70000)}});
+ await away({token:{status:503,body:''}});await away({token:{status:429,body:''}});await away({token:{throws:new TypeError('fetch failed')}});
+ await away({user:{status:500,body:''}});await away({user:{throws:new DOMException('timed out','TimeoutError')}});
+ // A failed trade never goes on to ask who the user is.
+ const {calls,client}=connect({token:{status:400,body:{}}});await assert.rejects(client.profile(ASK));assert.equal(calls.length,1);
 });

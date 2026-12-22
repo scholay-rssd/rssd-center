@@ -15,13 +15,24 @@
 // authorization-code flow with PKCE, approved by the signed-in visitor. It
 // then holds a short-lived access token and a refresh token that is replaced
 // each time it is used. The owner lists a site's clients in its settings.
+//
+// A visitor may also sign in with an identity an outside platform vouches for
+// ("用 LINUX DO 登录"): the site sends the browser to the platform, the platform
+// sends it back with a code, and the Center asks the platform who that is.
+// rssd_account_identities maps (platform, user id there) to one account of the
+// pool. A first sign-in makes an account with no email and no password; its
+// owner may add both later. Design: docs/app-platform-callers.md in the rssd repository.
 const {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash}=require('node:crypto');
-const p=require('./protocol.cjs'),{admin}=require('./store.cjs');
+const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{LinuxdoConnect}=require('./platform-linuxdo.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20;
 const CLIENT_CODE_MS=5*MINUTE,ACCESS_MS=HOUR,REFRESH_MS=90*DAY;
 const EMAIL_CODE_MS=15*MINUTE,EMAIL_CODE_TRIES=5,PURPOSES=['register','reset'];
+// Platforms a site may let its visitors sign in with. Each has a client in `connects` (see the constructor).
+const IDENTITY_PLATFORMS=['linuxdo'];
+// How long a sign-in at the platform may take, and how fresh one must be to delete an account that has no password.
+const OAUTH_MS=10*MINUTE,REAUTH_MS=10*MINUTE;
 const SCRYPT={N:16384,r:8,p:1,length:32};
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
@@ -79,11 +90,31 @@ function clients(input){
  if(new Set(list.map(item=>item.id)).size!==list.length)fail('Client ids must differ',400,'invalid_request');
  return list;
 }
+// Sign-in with an outside platform, per platform: {enabled, clientId, create}. The platform's client secret is
+// not a setting: it is given apart and kept sealed (see save).
+function identities(input,previous={}){
+ p.object(input,'identities');
+ if(Object.keys(input).some(key=>!IDENTITY_PLATFORMS.includes(key)))fail('Unknown identity platform',400,'invalid_request');
+ const value={};
+ for(const [platform,item] of Object.entries(input)){
+  p.object(item,'identity platform');
+  if(Object.keys(item).some(key=>!['enabled','clientId','create'].includes(key)))fail('Unknown identity setting',400,'invalid_request');
+  const old=previous?.[platform]||{},one={enabled:item.enabled??old.enabled??false,clientId:item.clientId??old.clientId??'',create:item.create??old.create??true};
+  if(typeof one.enabled!=='boolean')fail('enabled must be true or false',400,'invalid_request');
+  // Off: only someone whose platform identity is already linked to an account signs in this way.
+  if(typeof one.create!=='boolean')fail('create must be true or false',400,'invalid_request');
+  if(typeof one.clientId!=='string'||!/^[\x21-\x7e]{0,200}$/.test(one.clientId))fail('Invalid client id',400,'invalid_request');
+  if(one.enabled&&!one.clientId)fail('A platform needs its client id before it is switched on',400,'invalid_request');
+  value[platform]=one;
+ }
+ return value;
+}
 function settings(input,previous={}){
  p.object(input,'account settings');
- if(Object.keys(input).some(key=>!['pool','registration','clients','emailCodes','mailName'].includes(key)))fail('Unknown account setting',400,'invalid_request');
+ if(Object.keys(input).some(key=>!['pool','registration','clients','emailCodes','mailName','identities'].includes(key)))fail('Unknown account setting',400,'invalid_request');
  const value={pool:poolId(input.pool??previous.pool),registration:input.registration??previous.registration??true,clients:clients(input.clients??previous.clients??[]),
-  emailCodes:input.emailCodes??previous.emailCodes??false,mailName:input.mailName===undefined?previous.mailName??null:input.mailName};
+  emailCodes:input.emailCodes??previous.emailCodes??false,mailName:input.mailName===undefined?previous.mailName??null:input.mailName,
+  identities:identities(input.identities??previous.identities??{},previous.identities)};
  if(typeof value.registration!=='boolean')fail('registration must be true or false',400,'invalid_request');
  if(typeof value.emailCodes!=='boolean')fail('emailCodes must be true or false',400,'invalid_request');
  // The sender name of the site's mail, such as the site's own name; the address is the Center's.
@@ -102,6 +133,17 @@ function fields(body,names){
 }
 const shown=account=>({email:account.email});
 const cookieName=siteId=>'__Host-rssd-account-'+siteId;
+// Holds a sign-in at a platform together while the browser is away: the `state` and where to return to.
+const oauthCookieName=siteId=>'__Host-rssd-oauth-'+siteId;
+const ACCOUNT_PAGE='/account/';
+// Where a sign-in returns to: a path of this site and nothing else, so that it never leads off the site.
+function returnPath(home,value){
+ if(typeof value!=='string'||value.length>500||!/^\/(?![\/\\])[\x21-\x7e]*$/.test(value)||value.includes('\\'))return ACCOUNT_PAGE;
+ let url;try{url=new URL(value,home);}catch{return ACCOUNT_PAGE;}
+ return url.origin===home?url.pathname+url.search:ACCOUNT_PAGE;
+}
+const IDENTITIES=`COALESCE((SELECT json_agg(json_build_object('platform',i.platform,'label',i.label) ORDER BY i.platform) FROM rssd_account_identities i WHERE i."accountId"=a.id),'[]'::json) AS identities`;
+const sealContext=(orgId,siteId,platform)=>'site-account-identity:'+orgId+':'+siteId+':'+platform;
 const escapeHtml=value=>String(value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 // The mail that carries a code: plain text and HTML, the site's name and address, nothing else to click.
 function codeMail(c,purpose,code){
@@ -121,33 +163,56 @@ function codeMail(c,purpose,code){
 
 class SiteAccounts{
  // `mailer` (rssd/mail.cjs) sends the codes; without one, `emailCodes` stays off whatever the setting says.
- constructor(store,services,{mailer=null}={}){this.store=store;this.db=store.db;this.services=services;this.mailer=mailer;}
+ // `connects` are the platforms a visitor may sign in with, by platform id: each answers authorizeUrl() and profile().
+ constructor(store,services,{mailer=null,connects={linuxdo:new LinuxdoConnect()}}={}){this.store=store;this.db=store.db;this.services=services;this.mailer=mailer;this.connects=connects;}
  audit(orgId,actor,action,payload){return x(this.db,'INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,$4,$5::jsonb)',orgId,randomUUID(),actor,action,JSON.stringify(payload));}
 
  // Owner settings: which pool a site's accounts live in, and whether visitors may register.
  async save(ctx,siteId,input){
   admin(ctx);p.object(input,'account service');
-  const previous=await this.services.row(ctx,siteId,'account'),config=settings(input.settings??{},previous?.config);
+  const previous=await this.services.row(ctx,siteId,'account'),{sealedIdentitySecrets:stored={},...old}=previous?.config||{},config=settings(input.settings??{},old);
   // Moving a site to another pool would strand its accounts' sessions and usage.
   if(previous?.config?.pool&&previous.config.pool!==config.pool)fail('A site keeps the account pool it started with',409,'account_pool_fixed');
-  const saved=await this.services.save(ctx,siteId,'account',{workspaceId:input.workspaceId??previous?.workspaceId,enabled:input.enabled??previous?.enabled??false,config});
+  // A platform's client secret is written here and never read back: only whether there is one.
+  const sealed={...stored};
+  if(input.identitySecrets!==undefined){
+   p.object(input.identitySecrets,'identity secrets');
+   for(const [platform,secret] of Object.entries(input.identitySecrets)){
+    if(!IDENTITY_PLATFORMS.includes(platform)||typeof secret!=='string'||!/^[\x21-\x7e]{8,512}$/.test(secret))fail('Invalid client secret',400,'invalid_request');
+    sealed[platform]=this.services.cipher.seal(secret,sealContext(ctx.orgId,siteId,platform));
+   }
+  }
+  for(const [platform,item] of Object.entries(config.identities))if(item.enabled&&!sealed[platform])fail('Give the platform\'s client secret before switching it on',409,'account_identity_secret_required');
+  const saved=await this.services.save(ctx,siteId,'account',{workspaceId:input.workspaceId??previous?.workspaceId,enabled:input.enabled??previous?.enabled??false,
+   config:{...config,...(Object.keys(sealed).length?{sealedIdentitySecrets:sealed}:{})}});
   await x(this.db,'INSERT INTO rssd_account_pools ("orgId",id) VALUES ($1,$2) ON CONFLICT DO NOTHING',ctx.orgId,config.pool);
-  return {...saved,settings:config};
+  return {...saved,settings:config,hasIdentitySecret:Object.fromEntries(Object.keys(sealed).map(platform=>[platform,true]))};
  }
  async overview(ctx){
   admin(ctx);
   const {sites,services}=await this.services.list(ctx);
   const pools=await q(this.db,`SELECT o.id,count(a.id)::integer AS accounts,count(a.id) FILTER (WHERE a.status='disabled')::integer AS disabled
    FROM rssd_account_pools o LEFT JOIN rssd_accounts a ON a."orgId"=o."orgId" AND a."poolId"=o.id WHERE o."orgId"=$1 GROUP BY o.id ORDER BY o.id`,ctx.orgId);
-  const recent=await q(this.db,'SELECT id,"poolId",email,status,"createdSiteId","createdAt" FROM rssd_accounts WHERE "orgId"=$1 ORDER BY "createdAt" DESC,id LIMIT 20',ctx.orgId);
+  const recent=await q(this.db,`SELECT a.id,a."poolId",a.email,a.status,a."createdSiteId",a."createdAt",${IDENTITIES} FROM rssd_accounts a WHERE a."orgId"=$1 ORDER BY a."createdAt" DESC,a.id LIMIT 20`,ctx.orgId);
   return {mail:Boolean(this.mailer),pools:pools.map(pool=>({...pool,sites:services.filter(row=>row.service==='account'&&row.config.pool===pool.id).map(row=>row.siteId)})),recent,
-   sites:sites.map(site=>{const row=services.find(item=>item.siteId===site.siteId&&item.service==='account');return {siteId:site.siteId,account:row?{workspaceId:row.workspaceId,enabled:row.enabled,settings:{clients:[],emailCodes:false,mailName:null,...row.config}}:null};})};
+   sites:sites.map(site=>{const row=services.find(item=>item.siteId===site.siteId&&item.service==='account');if(!row)return {siteId:site.siteId,home:site.home,account:null};
+    const {sealedIdentitySecrets:sealed={},...config}=row.config;
+    return {siteId:site.siteId,home:site.home,account:{workspaceId:row.workspaceId,enabled:row.enabled,settings:{clients:[],emailCodes:false,mailName:null,identities:{},...config},
+     hasIdentitySecret:Object.fromEntries(Object.keys(sealed).map(platform=>[platform,true]))}};})};
  }
  async find(ctx,query){
-  admin(ctx);let address;try{address=email(query?.email);}catch{fail('Invalid email',400,'invalid_request');}
-  return {accounts:await q(this.db,`SELECT a.id,a."poolId",a.email,a.status,a."createdSiteId",a."createdAt",a."lastSignInAt",
+  admin(ctx);
+  const select=`SELECT a.id,a."poolId",a.email,a.status,a."createdSiteId",a."createdAt",a."lastSignInAt",${IDENTITIES},
    (SELECT count(*)::integer FROM rssd_account_sessions s WHERE s."accountId"=a.id AND s."revokedAt" IS NULL AND s.expires>$3) AS sessions
-   FROM rssd_accounts a WHERE a."orgId"=$1 AND a.email=$2 ORDER BY a."poolId"`,ctx.orgId,address,this.services.now())};
+   FROM rssd_accounts a WHERE a."orgId"=$1 AND `;
+  // An account that signs in with a platform may have no address: it is found by its name or its number there.
+  if(query?.platform!==undefined){
+   if(!IDENTITY_PLATFORMS.includes(query.platform)||typeof query.name!=='string'||!query.name.trim()||query.name.length>100)fail('Invalid identity',400,'invalid_request');
+   return {accounts:await q(this.db,select+`a.id IN (SELECT i."accountId" FROM rssd_account_identities i WHERE i."orgId"=$1 AND i.platform=$4 AND (i.subject=$2 OR lower(i.label)=lower($2))) ORDER BY a."poolId",a.id`,
+    ctx.orgId,query.name.trim(),this.services.now(),query.platform)};
+  }
+  let address;try{address=email(query?.email);}catch{fail('Invalid email',400,'invalid_request');}
+  return {accounts:await q(this.db,select+'a.email=$2 ORDER BY a."poolId"',ctx.orgId,address,this.services.now())};
  }
  async owned(ctx,id){
   admin(ctx);p.id(id,'account');
@@ -180,6 +245,8 @@ class SiteAccounts{
  // The owner's stand-in for a recovery mail: a code, shown once, that lets its holder set a new password.
  async resetCode(ctx,id){
   const account=await this.owned(ctx,id),code='rssd_reset_'+randomBytes(24).toString('base64url'),expires=this.services.now()+RESET_CODE_MS;
+  // A password is of use only with an address to sign in by; such an account gets back in through its platform.
+  if(!account.email)fail('This account has no email address: it signs in with its platform',409,'account_no_email');
   // A new code replaces every earlier one; used and expired codes are not kept.
   await x(this.db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1 AND kind=$2',id,'reset');
   await x(this.db,'INSERT INTO rssd_account_codes (id,"accountId",kind,"codeHash",expires) VALUES ($1,$2,$3,$4,$5)',randomUUID(),id,'reset',p.hash(code),expires);
@@ -200,18 +267,19 @@ class SiteAccounts{
  async signedIn(c,pool,cookies){
   const token=cookies?.[cookieName(c.siteId)];
   if(typeof token!=='string'||!/^rssd_acct_[-_A-Za-z0-9]{43}$/.test(token))return null;
-  const now=this.services.now(),row=await one(this.db,`SELECT s.id AS "sessionId",s."lastSeenAt",a.id,a.email FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
+  const now=this.services.now(),row=await one(this.db,`SELECT s.id AS "sessionId",s."lastSeenAt",s."createdAt" AS "sessionAt",s.via,a.id,a.email FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
    WHERE s."tokenHash"=$1 AND s."siteId"=$2 AND s.kind='web' AND s."revokedAt" IS NULL AND s.expires>$3 AND a."orgId"=$4 AND a."poolId"=$5 AND a.status='active'`,p.hash(token),c.siteId,now,c.orgId,pool);
   if(row&&now-new Date(row.lastSeenAt).getTime()>HOUR)await x(this.db,'UPDATE rssd_account_sessions SET "lastSeenAt"=$2::timestamptz WHERE id=$1',row.sessionId,new Date(now).toISOString());
   return row;
  }
  // Starts a session for the account as it was just checked: `passwordHash` is the hash the caller verified or wrote.
  // If the password was changed or the account disabled in between, no session starts, so nothing outlives revokeAll.
- async open(c,account,passwordHash){
+ // `via` names the platform whose sign-in started the session; an account without a password has a null hash.
+ async open(c,account,passwordHash,via=null){
   const token='rssd_acct_'+randomBytes(32).toString('base64url'),now=this.services.now(),at=new Date(now).toISOString();
-  const made=await x(this.db,`INSERT INTO rssd_account_sessions (id,"accountId","siteId",kind,"tokenHash",expires,"createdAt","lastSeenAt")
-   SELECT $1,a.id,$3,'web',$4,$5,$6::timestamptz,$6::timestamptz FROM rssd_accounts a WHERE a.id=$2 AND a."passwordHash"=$7 AND a.status='active'`,
-   randomUUID(),account.id,c.siteId,p.hash(token),now+SESSION_MS,at,passwordHash);
+  const made=await x(this.db,`INSERT INTO rssd_account_sessions (id,"accountId","siteId",kind,"tokenHash",expires,"createdAt","lastSeenAt",via)
+   SELECT $1,a.id,$3,'web',$4,$5,$6::timestamptz,$6::timestamptz,$8::text FROM rssd_accounts a WHERE a.id=$2 AND a."passwordHash" IS NOT DISTINCT FROM $7::text AND a.status='active'`,
+   randomUUID(),account.id,c.siteId,p.hash(token),now+SESSION_MS,at,passwordHash??null,via);
   if(!made)fail('请重新登录',401,'account_sign_in_failed');
   await this.prune(account.id,now);
   await x(this.db,'UPDATE rssd_accounts SET "lastSignInAt"=$2::timestamptz WHERE id=$1',account.id,at);
@@ -238,8 +306,12 @@ class SiteAccounts{
    const issued=this.services.issueVisitor(c);cookie=issued.cookie;visitor=issued.visitor;
   }
   const account=await this.signedIn(c,c.config.pool,cookies);
-  return {cookie,body:{csrf:this.services.csrf(c,visitor),signedIn:Boolean(account),account:account?shown(account):null,registration:c.config.registration,emailCodes:this.codesOn(c)}};
+  // `providers`: the platforms this site's visitors may sign in with. `identities`: the ones this account is linked to.
+  // An account made by a platform sign-in has no address until its owner adds one: `email` is then null.
+  return {cookie,body:{csrf:this.services.csrf(c,visitor),signedIn:Boolean(account),account:account?{...shown(account),identities:await this.identitiesOf(account.id)}:null,
+   registration:c.config.registration,emailCodes:this.codesOn(c),providers:IDENTITY_PLATFORMS.filter(platform=>this.identityOn(c,platform))}};
  }
+ identitiesOf(accountId){return q(this.db,'SELECT platform,label FROM rssd_account_identities WHERE "accountId"=$1 ORDER BY platform',accountId);}
 
  // --- codes by mail ---------------------------------------------------
 
@@ -252,7 +324,11 @@ class SiteAccounts{
   if(!this.codesOn(c))fail('本站暂不发送邮件验证码',403,'account_email_codes_off');
   const input=fields(body,['email','purpose']),address=email(input.email),purpose=input.purpose;
   if(!PURPOSES.includes(purpose))fail('请求格式不正确',400,'account_invalid_request');
-  if(purpose==='register'&&!c.config.registration)fail('本站暂未开放注册',403,'account_registration_closed');
+  // Where registration is closed, an account that has no address yet may still confirm the one it is adding (see credentials).
+  if(purpose==='register'&&!c.config.registration){
+   const adding=await this.signedIn(c,c.config.pool,cookies);
+   if(!adding||adding.email)fail('本站暂未开放注册',403,'account_registration_closed');
+  }
   // Counted before anything is looked up, so the answer does not show whether an address has an account.
   const pool=this.pool(c);
   await this.limit(c,'account:mail:'+c.clientIp,10,HOUR);await this.limit(c,'account:mail-day:'+c.day+':'+c.clientIp,30,2*DAY);
@@ -319,7 +395,7 @@ class SiteAccounts{
   const pool=this.pool(c),keys=['account:sign-in:email:'+address+':'+c.clientIp,'account:sign-in:email:'+address];
   await this.limit(pool,keys[0],10,15*MINUTE);await this.limit(pool,keys[1],100,HOUR);
   const account=await one(this.db,'SELECT id,email,"passwordHash",status FROM rssd_accounts WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3',c.orgId,c.config.pool,address);
-  const matches=await verifyPassword(input.password,account?account.passwordHash:await NOBODY);
+  const matches=await verifyPassword(input.password,account?.passwordHash||await NOBODY);
   // An unknown address, a wrong password and a disabled account are told apart nowhere.
   if(!account||!matches||account.status!=='active')fail('邮箱或密码不正确',401,'account_sign_in_failed');
   await Promise.all(keys.map(key=>this.services.giveBack(pool,key)));
@@ -349,6 +425,8 @@ class SiteAccounts{
   // Every attempt counts, right or wrong, wherever in the pool it is made.
   await this.limit(this.pool(c),'account:password:'+account.id,10,15*MINUTE);
   const stored=await one(this.db,'SELECT "passwordHash" FROM rssd_accounts WHERE id=$1',account.id);
+  // An account made by a platform sign-in has none to change: it sets one together with its address (credentials).
+  if(!stored?.passwordHash)fail('这个账号还没有设置密码',409,'account_no_password');
   if(typeof input.current!=='string'||input.current.length>200||!await verifyPassword(input.current,stored.passwordHash))fail('当前密码不正确',403,'account_wrong_password');
   const hash=await this.setPassword(c,account.id,secret,'account.password-change',siteId);
   return {sessionCookie:await this.open(c,account,hash),body:{signedIn:true,account:shown(account)}};
@@ -380,9 +458,32 @@ class SiteAccounts{
   return {clearCookie:cookieName(siteId),body:{signedIn:false,account:null}};
  }
 
+ // An account that signed in with a platform and never set an address adds one, with a password, from the
+ // site's page. From then on it signs in either way. With codes on, the address is proved as in registration.
+ async credentials(siteId,headers,cookies,body){
+  const c=await this.context(siteId,headers);this.page(c,headers,cookies);
+  const account=await this.signedIn(c,c.config.pool,cookies);
+  if(!account)fail('请先登录',401,'account_sign_in_required');
+  const codes=this.codesOn(c),input=fields(body,codes?['email','password','code']:['email','password']),address=email(input.email),secret=password(input.password);
+  if(account.email)fail('这个账号已经有邮箱和密码',409,'account_credentials_set');
+  await this.limit(this.pool(c),'account:password:'+account.id,10,15*MINUTE);
+  if(codes&&!await this.spendCode(c,address,'register',input.code))fail('验证码不正确或已过期',403,'account_email_code_invalid');
+  const hash=await hashPassword(secret),taken=()=>one(this.db,'SELECT id FROM rssd_accounts WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3',c.orgId,c.config.pool,address);
+  // Two accounts are never merged: an address another account of the pool holds is refused.
+  let made=0;
+  try{
+   made=await x(this.db,`UPDATE rssd_accounts a SET email=$2,"passwordHash"=$3,"emailVerifiedAt"=$4::timestamptz WHERE a.id=$1 AND a.email IS NULL
+    AND NOT EXISTS (SELECT 1 FROM rssd_accounts b WHERE b."orgId"=a."orgId" AND b."poolId"=a."poolId" AND b.email=$2)`,account.id,address,hash,codes?new Date(this.services.now()).toISOString():null);
+  }catch(error){if(!await taken())throw error;}
+  if(!made)fail('这个邮箱已经注册',409,'account_email_taken');
+  await this.audit(c.orgId,'account:'+account.id,'account.credentials',{accountId:account.id,poolId:c.config.pool,siteId,confirmed:codes});
+  return {body:{signedIn:true,account:{email:address,identities:await this.identitiesOf(account.id)}}};
+ }
+
  // The visitor deletes their own account, from the site's page (signed in, with the page's token) or from a
- // client (its access token). Either way the password is asked again. The account is gone for every site of
- // its pool: its row, its sessions and client sign-ins, its codes and the codes mailed to its address. What
+ // client (its access token). Either way the password is asked again; an account that has none must have signed
+ // in with its platform within the last ten minutes, on the site's page. The account is gone for every site of
+ // its pool: its row, its sessions and client sign-ins, its platform identities, its codes and the codes mailed to its address. What
  // the AI relay counted stays, under the account's id, which now names nobody; so does the audit trail.
  async deleteAccount(siteId,headers,cookies,body){
   const c=await this.context(siteId,headers),fromClient=typeof headers?.authorization==='string'&&/^Bearer /i.test(headers.authorization);
@@ -393,17 +494,127 @@ class SiteAccounts{
   // Counted with password changes: both check the password of a signed-in account.
   await this.limit(this.pool(c),'account:password:'+account.id,10,15*MINUTE);
   const stored=await one(this.db,'SELECT "passwordHash",email FROM rssd_accounts WHERE id=$1',account.id);
-  if(typeof input.password!=='string'||input.password.length>200||!stored||!await verifyPassword(input.password,stored.passwordHash))fail('密码不正确',403,'account_wrong_password');
+  if(stored&&!stored.passwordHash){
+   if(fromClient||!account.via||this.services.now()-new Date(account.sessionAt).getTime()>REAUTH_MS)fail('请先重新登录一次，再注销账号',403,'account_reauth_required');
+  }else if(typeof input.password!=='string'||input.password.length>200||!stored||!await verifyPassword(input.password,stored.passwordHash))fail('密码不正确',403,'account_wrong_password');
   // Under the account's lock, as revokeAll: no code or sign-in being made at the same moment outlives it.
   await this.locked(account.id,async db=>{
    await x(db,'DELETE FROM rssd_account_spent_tokens WHERE "sessionId" IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1)',account.id);
    await x(db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1',account.id);
+   // The same person signing in with the platform afterwards starts a new account.
+   await x(db,'DELETE FROM rssd_account_identities WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_account_email_codes WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3',c.orgId,c.config.pool,stored.email);
    await x(db,'DELETE FROM rssd_accounts WHERE id=$1',account.id);
   });
   await this.audit(c.orgId,'account:'+account.id,'account.delete',{accountId:account.id,poolId:c.config.pool,siteId,...(fromClient?{clientId:account.clientId}:{})});
   return {...(fromClient?{}:{clearCookie:cookieName(siteId)}),body:{deleted:true,signedIn:false,account:null}};
+ }
+
+ // --- sign-in with an outside platform ----------------------------------
+
+ // The platform's setting on this site, or null where it is not offered: off, or without its client id or secret.
+ identityOn(c,platform){
+  const setting=c.config.identities?.[platform];
+  return this.connects[platform]&&setting?.enabled&&setting.clientId&&c.config.sealedIdentitySecrets?.[platform]?setting:null;
+ }
+ identity(c,platform){
+  const setting=IDENTITY_PLATFORMS.includes(platform)?this.identityOn(c,platform):null;
+  if(!setting)fail('Service unavailable',403,'service_unavailable');
+  // The address registered with the platform for this site: the site's home and a fixed path, never a header.
+  return {setting,connect:this.connects[platform],redirectUri:c.home+'/api/account/oauth/'+platform+'/callback',
+   secret:()=>this.services.cipher.open(c.config.sealedIdentitySecrets[platform],sealContext(c.orgId,c.siteId,platform))};
+ }
+ // These two routes are opened by the browser's address bar, not by a page's script: what goes wrong is told by
+ // sending the browser back to the site with the error's code, not by a JSON answer nobody would read.
+ oauthFailed(c,back,error){
+  if(!(error instanceof p.ProtocolError))throw error;
+  const url=new URL(back,c.home);url.searchParams.set('account_error',error.code||'account_error');
+  return {redirect:url.toString(),clearOauth:oauthCookieName(c.siteId)};
+ }
+ // What the cookie set at the start says, if it is this site's own and still fresh.
+ oauthKept(c,platform,value){
+  const [state,back,expires,signature,...rest]=String(value||'').split('.');
+  if(rest.length||!/^[-_A-Za-z0-9]{32}$/.test(state||'')||!/^\d{13}$/.test(expires||'')||!same(signature,c.hash('oauth:'+platform+':'+state+'.'+back+'.'+expires)))return null;
+  if(Number(expires)<=this.services.now())return null;
+  return {state,back:returnPath(c.home,Buffer.from(back,'base64url').toString('utf8'))};
+ }
+ // Sends the browser to the platform. Nothing is stored: the `state` that ties the answer to this browser, and
+ // the path to return to, travel in a signed cookie that lasts ten minutes.
+ async oauthStart(siteId,platform,headers,cookies,query){
+  const c=await this.context(siteId,headers),{setting,connect,redirectUri}=this.identity(c,platform),back=returnPath(c.home,query?.return);
+  try{await this.limit(c,'account:oauth:start:'+c.clientIp,30,15*MINUTE);}catch(error){return this.oauthFailed(c,back,error);}
+  const state=randomBytes(24).toString('base64url'),body=state+'.'+Buffer.from(back).toString('base64url')+'.'+(this.services.now()+OAUTH_MS);
+  return {redirect:connect.authorizeUrl({clientId:setting.clientId,redirectUri,state}),
+   oauthCookie:{name:oauthCookieName(siteId),value:body+'.'+c.hash('oauth:'+platform+':'+body),maxAge:OAUTH_MS}};
+ }
+ // The platform sends the browser back with a code. Who that is comes only from what the platform answers to the
+ // Center's own call, never from anything in the address.
+ async oauthCallback(siteId,platform,headers,cookies,query){
+  const c=await this.context(siteId,headers),id=this.identity(c,platform),kept=this.oauthKept(c,platform,cookies?.[oauthCookieName(siteId)]),back=kept?.back||ACCOUNT_PAGE;
+  try{
+   await this.limit(c,'account:oauth:callback:'+c.clientIp,30,15*MINUTE);
+   // The answer must belong to a sign-in this browser started: otherwise someone could hand a visitor their own code.
+   if(!kept||typeof query?.state!=='string'||!same(query.state,kept.state))fail('登录请求已过期，请重新开始',403,'account_identity_state');
+   if(typeof query.code!=='string'||!/^[\x21-\x7e]{1,2000}$/.test(query.code))fail(`${id.connect.name} 登录没有完成`,403,'account_identity_denied');
+   const profile=await id.connect.profile({clientId:id.setting.clientId,clientSecret:id.secret(),code:query.code,redirectUri:id.redirectUri});
+   if(!profile.active)fail(`这个 ${id.connect.name} 账号还没有激活`,403,'account_identity_inactive');
+   const result=await this.identitySignIn(c,siteId,platform,id,profile,cookies);
+   return {redirect:c.home+back,clearOauth:oauthCookieName(siteId),...result};
+  }catch(error){return this.oauthFailed(c,back,error);}
+ }
+ // Signs the platform's user in, links them to the account already signed in on this browser, or makes their account.
+ async identitySignIn(c,siteId,platform,{setting,connect},profile,cookies){
+  const pool=c.config.pool,key=[c.orgId,pool,platform,profile.subject],at=new Date(this.services.now()).toISOString(),told={poolId:pool,siteId,platform};
+  const find=()=>one(this.db,`SELECT i."accountId",a.status,a."passwordHash" FROM rssd_account_identities i JOIN rssd_accounts a ON a.id=i."accountId"
+   WHERE i."orgId"=$1 AND i."poolId"=$2 AND i.platform=$3 AND i.subject=$4`,...key);
+  const link=(db,accountId)=>x(db,`INSERT INTO rssd_account_identities ("orgId","poolId",platform,subject,"accountId",label,"createdAt","lastSeenAt") VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz,$7::timestamptz)
+   ON CONFLICT DO NOTHING`,...key,accountId,profile.label,at);
+  // The name is the one the platform gave this time; it is only shown, never matched.
+  const seen=()=>x(this.db,'UPDATE rssd_account_identities SET label=$5,"lastSeenAt"=$6::timestamptz WHERE "orgId"=$1 AND "poolId"=$2 AND platform=$3 AND subject=$4',...key,profile.label,at);
+  const mapped=await find(),me=await this.signedIn(c,pool,cookies);
+  if(me){
+   // Two accounts are never merged.
+   if(mapped&&mapped.accountId!==me.id)fail(`这个 ${connect.name} 账号已经绑定了本站的另一个账号`,409,'account_identity_taken');
+   if(!mapped){
+    await this.limit(this.pool(c),'account:identity-link:'+me.id,10,HOUR);
+    if(!await link(this.db,me.id)){
+     // Someone else took the identity in the meantime, or this account already has another one of this platform.
+     if(await find())fail(`这个 ${connect.name} 账号已经绑定了本站的另一个账号`,409,'account_identity_taken');
+     fail(`这个账号已经绑定了另一个 ${connect.name} 账号`,409,'account_identity_exists');
+    }
+    await this.audit(c.orgId,'account:'+me.id,'account.identity-link',{accountId:me.id,...told});
+    return {};
+   }
+   // The same person, again: a new session in place of the old, which shows a sign-in with the platform just now.
+   await seen();
+   const sessionCookie=await this.open(c,{id:me.id},mapped.passwordHash,platform);
+   await x(this.db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',me.sessionId);
+   await this.audit(c.orgId,'account:'+me.id,'account.identity-sign-in',{accountId:me.id,...told});
+   return {sessionCookie};
+  }
+  if(mapped){
+   if(mapped.status!=='active')fail('这个账号无法登录',403,'account_sign_in_failed');
+   await seen();
+   const sessionCookie=await this.open(c,{id:mapped.accountId},mapped.passwordHash,platform);
+   await this.audit(c.orgId,'account:'+mapped.accountId,'account.identity-sign-in',{accountId:mapped.accountId,...told});
+   return {sessionCookie};
+  }
+  // Nobody yet: an account with no address and no password, which gets back in the same way it came.
+  if(!c.config.registration)fail('本站暂未开放注册',403,'account_registration_closed');
+  if(!setting.create)fail(`这个 ${connect.name} 账号还没有绑定本站的账号，请先用邮箱登录，再到账号页绑定`,403,'account_identity_unknown');
+  // Counted with registrations: each account has its own AI allowance.
+  const keys=['account:register:'+c.clientIp,'account:register-day:'+c.day+':'+c.clientIp];
+  await this.limit(c,keys[0],3,HOUR);await this.limit(c,keys[1],5,2*DAY);
+  const id=randomUUID(),made=await this.store.transaction(async db=>{
+   // The identity first: of two sign-ins at the same moment, one makes the account and the other makes nothing.
+   if(!await link(db,id))return false;
+   await x(db,'INSERT INTO rssd_accounts (id,"orgId","poolId",email,"passwordHash","createdSiteId") VALUES ($1,$2,$3,NULL,NULL,$4)',id,c.orgId,pool,siteId);
+   return true;
+  });
+  if(!made){await Promise.all(keys.map(item=>this.services.giveBack(c,item)));fail(`${connect.name} 登录没有完成，请再试一次`,409,'account_identity_failed');}
+  await this.audit(c.orgId,'account:'+id,'account.identity-register',{accountId:id,...told});
+  return {sessionCookie:await this.open(c,{id},null,platform)};
  }
 
  // --- clients ---------------------------------------------------------
@@ -539,4 +750,4 @@ class SiteAccounts{
   return account?{id:account.id,client:false}:null;
  }
 }
-module.exports={SiteAccounts,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName,codeMail};
+module.exports={SiteAccounts,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName,codeMail,oauthCookieName,returnPath,IDENTITY_PLATFORMS};
