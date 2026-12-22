@@ -112,7 +112,7 @@ test('an anonymous visitor gets the site\'s model, a streamed answer and three r
  assert.equal(f.model.calls.length,3);
  assert.equal((await f.ai.session(f.siteId,b.headers,b.cookies)).body.remaining,0);
  const usage=(await f.ai.usage(f.owner,f.siteId)).usage;
- assert.deepEqual(usage,[{day:'2026-12-14',model:'deep',signedIn:false,ownKey:false,requests:1,callers:1,inputTokens:10,outputTokens:20},{day:'2026-12-14',model:'fast',signedIn:false,ownKey:false,requests:2,callers:1,inputTokens:20,outputTokens:40}]);
+ assert.deepEqual(usage,[{day:'2026-12-14',model:'deep',callerKind:'visitor',signedIn:false,ownKey:false,requests:1,callers:1,inputTokens:10,outputTokens:20},{day:'2026-12-14',model:'fast',callerKind:'visitor',signedIn:false,ownKey:false,requests:2,callers:1,inputTokens:20,outputTokens:40}]);
  // Counts only: neither the question nor the answer nor the visitor is stored.
  const rows=JSON.stringify(await db.$queryRawUnsafe('SELECT * FROM rssd_ai_usage WHERE "siteId"=$1',f.siteId));assert(!rows.includes('问')&&!rows.includes('好')&&!rows.includes(b.session.cookie.value.split('.')[0]));
  // The allowance follows the site's day.
@@ -212,7 +212,7 @@ async function forumSetup({platform={},settings={},bound}={}){
   const body=b64({iss:'https://linux.do',aud:HOME,sub:'12345',trust_level:1,app_id:APP,version:'1.0.0',channel:'production',scopes:['network.request'],iat:at-5,nbf:at-5,exp:at+600,jti:randomBytes(16).toString('hex'),htm:'POST',htu:HOME+ROUTE,query_keys:[],...claims});
   return 'Bearer '+head+'.'+body+'.'+sign('sha256',Buffer.from(head+'.'+body),{key:privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
  };
- const ask=(authorization=token(),{body={},ip,extra={},options={}}={})=>f.ai.platformChat(f.siteId,'linuxdo',{...f.proxy(ip),authorization,...extra},{messages:[{role:'user',content:'问'}],stream:true,...body},{path:ROUTE,...options});
+ const ask=(authorization=token(),{body={},ip,extra={},options={}}={})=>f.ai.platformChat(f.siteId,'linuxdo',{...f.proxy(ip),...(authorization===null?{}:{authorization}),...extra},{messages:[{role:'user',content:'问'}],stream:true,...body},{path:ROUTE,...options});
  return {...f,token,ask,jwks};
 }
 
@@ -238,7 +238,7 @@ test('a platform user is known by the platform\'s signed identity alone and has 
 
 test('a platform request without a good token is refused, never served as a visitor',async()=>{
  const f=await forumSetup(),b=await f.browser();
- for(const authorization of [undefined,'Bearer rssd_at_not-a-forum-token',f.token({aud:'https://other.example'}),f.token({app_id:'0195f3a0-0000-7000-8000-000000000002'}),
+ for(const authorization of [null,'Bearer rssd_at_not-a-forum-token',f.token({aud:'https://other.example'}),f.token({app_id:'0195f3a0-0000-7000-8000-000000000002'}),
   f.token({htu:HOME+'/api/ai/chat'}),f.token({channel:'sandbox'}),f.token({exp:Math.floor(NOW/1000)-1})])await refused(f.ask(authorization),'platform_auth_failed',401);
  // A page session of the site does not stand in for the token, and a query is not part of the reviewed address.
  await refused(f.ai.platformChat(f.siteId,'linuxdo',b.headers,{messages:[{role:'user',content:'问'}]},{path:ROUTE}),'platform_auth_failed',401);
