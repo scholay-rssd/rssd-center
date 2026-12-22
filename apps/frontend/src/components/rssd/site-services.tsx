@@ -112,7 +112,7 @@ function UsageDrawer({ api, site, onClose }: { api: RssdApi; site: Row; onClose:
       {rows && rows.length > 0 && <p>共 {total.requests.toLocaleString('zh-CN')} 次请求，输入 {total.inputTokens.toLocaleString('zh-CN')}、输出 {total.outputTokens.toLocaleString('zh-CN')} token。</p>}
       <div className="cp-table-wrap">
         {rows && rows.length > 0 && <table className="cp-demands-table">
-          <thead><tr><th>日期</th><th>模型</th><th>来源</th><th>请求</th><th>人数</th><th>输入</th><th>输出</th></tr></thead>
+          <thead><tr><th>日期</th><th>模型</th><th className="cp-fit">来源</th><th className="cp-fit">请求</th><th className="cp-fit">人数</th><th className="cp-fit">输入</th><th className="cp-fit">输出</th></tr></thead>
           <tbody>{rows.map(row => <tr key={[row.day, row.model, row.callerKind, row.signedIn, row.ownKey].join('|')}>
             <td><time>{row.day}</time></td><td>{row.model}</td><td>{callerOf(row)}</td>
             <td>{row.requests.toLocaleString('zh-CN')}</td><td>{row.callers.toLocaleString('zh-CN')}</td><td>{row.inputTokens.toLocaleString('zh-CN')}</td><td>{row.outputTokens.toLocaleString('zh-CN')}</td>
@@ -132,7 +132,7 @@ function Upstream({ api, upstream, onSaved }: { api: RssdApi; upstream: Row | nu
     api('/site-services/upstream', 'POST', { baseUrl: values.get('baseUrl'), ownKeyEndpoints: lines(String(values.get('ownKeyEndpoints') || '')) })
       .then(() => onSaved('AI 上游已保存')).catch(e => setError(message(e))).finally(() => setBusy(false));
   };
-  return <form className="ca-form ca-wide" style={{ marginTop: 28 }} aria-label="AI 上游" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
+  return <form className="ca-form ca-wide" aria-label="AI 上游" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
     <h3>AI 上游</h3>
     <p>所有站点的 AI 请求都转给这一个兼容 OpenAI 接口的地址，通常是自己部署的聚合服务。各家模型的密钥放在那里，不放在 Center。</p>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
@@ -157,7 +157,7 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>站点</th><th>AI</th><th>模型</th><th>每日次数</th><th>操作</th></tr></thead>
+        <thead><tr><th>站点</th><th className="cp-fit">AI</th><th>模型</th><th className="cp-fit">每日次数</th><th className="cp-fit">操作</th></tr></thead>
         <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
           <td><strong>{row.siteId}</strong><small>{row.home} · {row.timezone}</small></td>
           <td><span className="cp-state">{!row.ai ? '未设置' : row.ai.enabled ? '已开通' : '未开通'}</span>{row.ai && <small>{spaceName(row.ai.workspaceId)}</small>}</td>

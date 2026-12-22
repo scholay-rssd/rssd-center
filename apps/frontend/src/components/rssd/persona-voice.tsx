@@ -141,7 +141,7 @@ export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
     </dl>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>人格</th><th>署名</th><th>当前版本</th><th>使用的栏目</th><th>使用情况</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>人格</th><th className="cp-fit">署名</th><th className="cp-fit">当前版本</th><th>使用的栏目</th><th>使用情况</th><th className="cp-fit">状态</th><th className="cp-fit">操作</th></tr></thead>
         <tbody>{(personas||[]).map(row=><tr key={row.id}>
           <td><strong>{row.id}</strong><small>{row.summary?.core}</small></td>
           <td>{row.founder?.name}</td>

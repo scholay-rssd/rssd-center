@@ -96,9 +96,9 @@ export default function OverviewTab({
               <thead>
                 <tr>
                   <th>{tr("工作空间")}</th>
-                  <th>{tr("本周期目标")}</th>
-                  <th>{tr("完成进度")}</th>
-                  <th>{tr("待领取")}</th>
+                  <th className="cp-fit">{tr("本周期目标")}</th>
+                  <th className="cp-fit">{tr("完成进度")}</th>
+                  <th className="cp-fit">{tr("待领取")}</th>
                   <th>
                     <span className="cp-sr-only">{tr("操作")}</span>
                   </th>

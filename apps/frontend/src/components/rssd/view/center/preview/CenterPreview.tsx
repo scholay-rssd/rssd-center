@@ -296,7 +296,7 @@ export default function CenterPreview({
           </div>
         </div>
       </aside>
-      <div className="cp-main">
+      <div className="cp-main" data-tab={tab}>
       {live?.error&&<p role="alert" className="cp-notice">{live.error}</p>}
       {live?.execution && live.execution.notes.length > 0 && tab !== "legacy" && (
         <p className="cp-notice cp-held" role="status">

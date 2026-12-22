@@ -63,12 +63,12 @@ export function SiteMetricsPanel({api}:{api:Api}){
   {siteId&&site&&<>
    <p className="ca-note"><a href={site.origin} target="_blank" rel="noreferrer">{site.origin}</a></p>
    <h3>热门页面</h3>
-   {site.pages.length?<div className="cp-table-wrap"><table className="cp-demands-table"><thead><tr><th>页面</th><th>浏览量</th><th>用户（按日累计）</th><th>人均互动</th><th>滚动深度</th></tr></thead><tbody>
+   {site.pages.length?<div className="cp-table-wrap"><table className="cp-demands-table"><thead><tr><th>页面</th><th className="cp-fit">浏览量</th><th className="cp-fit">用户（按日累计）</th><th className="cp-fit">人均互动</th><th className="cp-fit">滚动深度</th></tr></thead><tbody>
     {site.pages.map((page:Row)=><tr key={page.path}><td>{page.work?.title?<strong>{page.work.title}</strong>:null}<a href={page.url} target="_blank" rel="noreferrer">{page.path}</a></td>
      <td>{count(page.views)}</td><td>{count(page.users)}</td><td>{duration(page.engagementPerUser)}</td><td>{page.scrollDepth===null?'—':page.scrollDepth+'%'}</td></tr>)}
    </tbody></table></div>:<p className="cp-empty">这个周期还没有页面数据。</p>}
    <h3>流量来源</h3>
-   {site.channels.length?<div className="cp-table-wrap"><table className="cp-demands-table"><thead><tr><th>渠道</th><th>会话</th><th>用户（按日累计）</th><th>浏览量</th></tr></thead><tbody>
+   {site.channels.length?<div className="cp-table-wrap"><table className="cp-demands-table"><thead><tr><th>渠道</th><th className="cp-fit">会话</th><th className="cp-fit">用户（按日累计）</th><th className="cp-fit">浏览量</th></tr></thead><tbody>
     {site.channels.map((c:Row)=><tr key={c.channel}><td>{c.channel}</td><td>{count(c.sessions)}</td><td>{count(c.users)}</td><td>{count(c.views)}</td></tr>)}
    </tbody></table></div>:<p className="cp-empty">这个周期还没有渠道数据。</p>}
   </>}

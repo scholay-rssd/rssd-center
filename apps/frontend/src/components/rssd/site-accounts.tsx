@@ -108,13 +108,13 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
   const site = data?.sites.find(item => item.siteId === open);
   const saved = async (text: string) => { setNotice(text); await load(); if (found && query) await search(query, by); };
   const spaceName = (id: string) => registry.find(w => w.id === id)?.name || id;
-  return <section aria-label="站点账号" style={{ marginTop: 28 }}>
+  return <section aria-label="站点账号">
     <div className="cp-section-heading"><div><h3>账号</h3><p>让站点的访客注册和登录。账号属于用户池，同一个用户池的站点共用账号。这些账号进不了 Center 后台。</p></div></div>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>站点</th><th>账号服务</th><th>用户池</th><th>注册</th><th>邮箱验证码</th><th>第三方登录</th><th>操作</th></tr></thead>
+        <thead><tr><th>站点</th><th className="cp-fit">账号服务</th><th className="cp-fit">用户池</th><th className="cp-fit">注册</th><th className="cp-fit">邮箱验证码</th><th className="cp-fit">第三方登录</th><th className="cp-fit">操作</th></tr></thead>
         <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
           <td><strong>{row.siteId}</strong></td>
           <td><span className="cp-state">{!row.account ? '未设置' : row.account.enabled ? '已开通' : '未开通'}</span>{row.account && <small>{spaceName(row.account.workspaceId)}</small>}</td>
@@ -129,9 +129,9 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
       {!data && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
     </div>
     {data && data.recent.length > 0 && <>
-      <h4>最近注册</h4>
+      <h4 className="ca-subheading">最近注册</h4>
       <div className="cp-table-wrap"><table className="cp-demands-table">
-        <thead><tr><th>账号</th><th>用户池</th><th>注册站点</th><th>时间</th><th>状态</th></tr></thead>
+        <thead><tr><th>账号</th><th className="cp-fit">用户池</th><th className="cp-fit">注册站点</th><th className="cp-fit">时间</th><th className="cp-fit">状态</th></tr></thead>
         <tbody>{data.recent.map(row => <tr key={row.id}><td>{row.email || '（没有邮箱）'}{identityText(row.identities) && <small>{identityText(row.identities)}</small>}</td><td>{row.poolId}</td><td>{row.createdSiteId}</td><td><time>{when(row.createdAt)}</time></td><td>{row.status === 'disabled' ? '已停用' : '正常'}</td></tr>)}</tbody>
       </table></div>
     </>}

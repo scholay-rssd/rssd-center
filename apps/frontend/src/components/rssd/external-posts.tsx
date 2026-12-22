@@ -55,7 +55,7 @@ export function ExternalPosts({ api, workId, locale, revision }: { api: Api; wor
     <summary>外发标记{current.length ? `（${current.map(r => tags[r.tagId]?.text || '已删除的标记').join('、')}）` : ''}</summary>
     {current.length > 0 && <ul className="ca-tags">{current.map(r => <li key={r.tagId}><TagChip tag={tags[r.tagId]} label={tagName(tags[r.tagId])} />{revision && r.revision < revision ? '（旧版）' : ''} <span className="cp-muted">{who(r)} · {when(r.createdAt)}</span>{r.url ? <> · <a href={r.url} target="_blank" rel="noopener noreferrer">链接</a></> : ''}</li>)}</ul>}
     <p>由 Obsidian 插件记录。标记是外发人员自己挂的；“复制了排版”“导出了卡片”只说明内容被拿去用过。</p>
-    <table className="cp-demands-table"><thead><tr><th>做了什么</th><th>版本</th><th>谁</th><th>时间</th></tr></thead>
+    <table className="cp-demands-table"><thead><tr><th>做了什么</th><th className="cp-fit">版本</th><th className="cp-fit">谁</th><th className="cp-fit">时间</th></tr></thead>
       <tbody>{records.map(r => <tr key={r.id}>
         <td>{r.kind === 'tagged' ? '挂上 ' : r.kind === 'untagged' ? '去掉 ' : ''}{r.tagId ? tagName(tags[r.tagId]) : `${OUTPUTS[r.kind] || r.kind} · ${PLATFORMS[r.destination] || r.destination}`}{r.url ? <> · <a href={r.url} target="_blank" rel="noopener noreferrer">链接</a></> : ''}</td>
         <td>v{r.revision}{revision && r.kind === 'tagged' && r.revision < revision ? '（旧版）' : ''}</td>

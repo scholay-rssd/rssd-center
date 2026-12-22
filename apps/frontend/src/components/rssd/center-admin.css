@@ -5,8 +5,10 @@
 .rssd-desktop .ca-grow{flex:1;min-width:0}
 .rssd-desktop .ca-inline{display:inline-flex;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
 .rssd-desktop .ca-form{display:grid;gap:16px}
-.rssd-desktop .ca-wide{max-width:760px;padding-bottom:28px}
-.rssd-desktop .ca-form h2{font-size:18px;font-weight:600;margin:0}
+/* A form or a block of prose keeps one measure, wherever it stands on a page. */
+.rssd-desktop :is(.ca-wide,.ca-card,.ca-facts){max-width:var(--cp-form,720px)}
+.rssd-desktop .ca-wide{padding-bottom:28px}
+.rssd-desktop .ca-form h2{font-size:17px;font-weight:600;margin:0}
 .rssd-desktop .ca-form h3{font-size:14px;font-weight:600;margin:0}
 .rssd-desktop .ca-form label:not(.ca-check){display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--muted)}
 .rssd-desktop .ca-form :is(input,select,textarea){font-size:13px;color:var(--ink);border:1px solid var(--cp-line);border-radius:6px;padding:8px 10px;background:var(--cp-surface)}
@@ -20,7 +22,7 @@
 .rssd-desktop .ca-check input{width:15px;height:15px;padding:0;accent-color:var(--cp-accent)}
 .rssd-desktop .ca-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px}
 .rssd-desktop .ca-pager{margin-top:16px;font-size:12px;color:var(--muted)}
-.rssd-desktop .ca-card{border:1px solid var(--cp-line);border-radius:8px;padding:16px 18px;margin:0 0 18px;max-width:560px;font-size:13px}
+.rssd-desktop .ca-card{border:1px solid var(--cp-line);border-radius:8px;padding:16px 18px;margin:0 0 18px;font-size:13px}
 .rssd-desktop .ca-card summary{cursor:pointer;color:var(--muted)}
 .rssd-desktop .ca-note{font-size:12px;line-height:1.7;color:var(--muted)}
 .rssd-desktop .ca-error{color:var(--danger)}
@@ -34,7 +36,7 @@
 .rssd-desktop .ca-item.ca-focus{background:var(--cp-soft)}
 .rssd-desktop .ca-row-actions{display:inline-flex;gap:12px}
 .rssd-desktop .cp-demands-table td>strong{display:block;font-weight:600}
-.rssd-desktop .ca-facts{max-width:520px;margin:0 0 20px}
+.rssd-desktop .ca-facts{margin:0 0 20px}
 .rssd-desktop .ca-providers{display:flex;flex-wrap:wrap;gap:8px}
 .rssd-desktop .cp-channel-tools{display:flex;gap:8px}
 /* The language editor. */
@@ -71,7 +73,7 @@
 .rssd-desktop .ca-item strong img,.rssd-desktop .ca-providers button img{width:18px;height:18px;border-radius:4px;vertical-align:-4px;margin-right:7px;display:inline-block}
 /* 站点数据 (site-metrics.tsx). */
 .rssd-desktop .ca-link{border:0;background:none;padding:0;font:inherit;color:var(--cp-accent);cursor:pointer}
-.rssd-desktop .ca-metrics h3{font-size:14px;font-weight:600;margin:26px 0 10px}
+.rssd-desktop .ca-metrics h3{font-size:13px;font-weight:600;margin:28px 0 10px}
 .rssd-desktop .ca-metrics-fresh{display:grid;gap:4px;margin:0 0 10px}
 .rssd-desktop .ca-metrics-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;margin:16px 0}
 .rssd-desktop .ca-metrics-card{display:grid;gap:4px;text-align:left;border:1px solid var(--cp-line);border-radius:8px;padding:14px 16px;background:var(--cp-surface);color:var(--ink);cursor:pointer}
@@ -131,7 +133,8 @@
 .rssd-desktop .ca-tag-icon{width:14px;height:14px;flex:none}
 .rssd-desktop .ca-tags{display:flex;flex-direction:column;gap:6px;list-style:none;padding:0;margin:0}
 .rssd-desktop .ca-tags .ca-tag{margin-right:8px}
-.rssd-desktop .ca-tagboard{max-width:860px}
+/* The tag list stands above the works table and runs to the same edge. */
+.rssd-desktop .ca-tagboard{max-width:none}
 .rssd-desktop .ca-tagboard[open] summary{margin-bottom:12px}
 .rssd-desktop .ca-tagboard-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:14px}
 .rssd-desktop .ca-tagboard-head p{flex:1;margin:0;font-size:12.5px;line-height:1.7;color:var(--muted)}
@@ -181,7 +184,9 @@
 .rssd-desktop .ca-skill-text,.center-preview-drawer .ca-skill-text{margin:0;white-space:pre-wrap;font:12.5px/1.7 var(--mono);overflow-wrap:anywhere}
 .rssd-desktop .ca-board-facts dd.ca-fact-text{font-size:15px;letter-spacing:0;line-height:1.4;overflow-wrap:anywhere}
 /* 插件与设备 (plugins-devices.tsx). */
-.rssd-desktop .ca-subheading{margin:22px 0 10px;font-size:13px;font-weight:600}
+.rssd-desktop .ca-subheading{margin:28px 0 10px;font-size:13px;font-weight:600}
+/* A section that follows another on the same page. */
+.rssd-desktop .ca-panel section :is(section,form.ca-wide):not(:first-child){margin-top:32px}
 .rssd-desktop .ca-plugin-releases,.rssd-desktop .ca-plugin-devices{min-width:640px}
 .rssd-desktop .ca-plugin-releases th:first-child,.rssd-desktop .ca-plugin-devices th:first-child{width:auto}
 .rssd-desktop .ca-plugin-releases td .cp-state,.rssd-desktop .ca-plugin-devices td .cp-state{margin-left:8px}

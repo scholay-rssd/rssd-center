@@ -290,11 +290,11 @@ export function StoreOnlyTransferPanel({ api, registry, workers }: { api: RssdAp
             <thead>
               <tr>
                 <th>任务</th>
-                <th>状态</th>
-                <th>generation</th>
-                <th>创建设备</th>
-                <th>来源修订</th>
-                <th>动作</th>
+                <th className="cp-fit">状态</th>
+                <th className="cp-fit">generation</th>
+                <th className="cp-fit">创建设备</th>
+                <th className="cp-fit">来源修订</th>
+                <th className="cp-fit">动作</th>
               </tr>
             </thead>
             <tbody>
@@ -333,7 +333,7 @@ export function StoreOnlyTransferPanel({ api, registry, workers }: { api: RssdAp
             {history.length ? ` · 审计历史 ${history.length} 条（不计入当前汇总）` : ''}
           </p>
           <table className="cp-demands-table">
-            <thead><tr><th>任务</th><th>结果</th><th>说明</th></tr></thead>
+            <thead><tr><th>任务</th><th className="cp-fit">结果</th><th>说明</th></tr></thead>
             <tbody>
               {results.map((row) => (
                 <tr key={`${row.demandId}:${row.requestId || row.status}`}>

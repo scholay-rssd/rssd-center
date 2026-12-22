@@ -49,7 +49,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
       </dl>
       <div className="cp-table-wrap">
         <table className="cp-demands-table" aria-label="各平台采集状态">
-          <thead><tr><th>平台</th><th>榜单</th><th>状态</th><th>最近更新</th><th>下次更新</th><th>热词数</th></tr></thead>
+          <thead><tr><th>平台</th><th className="cp-fit">榜单</th><th>状态</th><th className="cp-fit">最近更新</th><th className="cp-fit">下次更新</th><th className="cp-fit">热词数</th></tr></thead>
           <tbody>{feed.platforms.map((p: Row) => <tr key={p.id}>
             <td><button className="cp-task-title" aria-pressed={platform === p.id} onClick={() => setPlatform(platform === p.id ? ALL : p.id)}>{p.name}</button></td>
             <td>{p.boardLabel}</td>
@@ -69,7 +69,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
       </div>
       <div className="cp-table-wrap">
         <table className="cp-demands-table" aria-label="热词">
-          <thead><tr><th>热词</th><th>平台</th><th>排名</th><th>指标</th><th>在榜次数</th><th>操作</th></tr></thead>
+          <thead><tr><th>热词</th><th className="cp-fit">平台</th><th className="cp-fit">排名</th><th className="cp-fit">指标</th><th className="cp-fit">在榜次数</th><th className="cp-fit">操作</th></tr></thead>
           <tbody>{rows.map((row: Row) => <tr key={row.platformId + ':' + row.id}>
             <td>{row.url ? <a href={row.url} target="_blank" rel="noreferrer"><strong>{row.term}</strong></a> : <strong>{row.term}</strong>}<small>{row.kind}</small></td>
             <td>{names.get(row.platformId) || row.platformId}</td>
