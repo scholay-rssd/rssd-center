@@ -25,7 +25,7 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/:siteId/access | `home` (the site's HTTPS origin), `timezone`. Creating a site returns `token`, its proxy credential, once. `rotate: true` replaces the credential and returns the new one; visitors' cookies stay valid |
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
-| GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, signed-in or not, own key or not |
+| GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, `callerKind` (`visitor`, `account` or `platform:ID`; `signedIn` is still given), own key or not |
 | POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`, `emailCodes`, `mailName`). Omitted fields keep their stored values. A site keeps the pool it started with |
 | GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, and each registered site's account service |
 | GET /site-accounts/search | `email`. The organization's accounts with that address, one per pool, each with its count of live sessions |
@@ -100,6 +100,7 @@ refuses for lack of budget the visitor gets `ai_site_budget`.
 | `maxBodyBytes` | 1048576 | |
 | `maxConcurrent` | 10 | Answers in progress for the site |
 | `ownKey` | false | Whether a visitor may bring a key |
+| `platforms` | none | The outside platforms whose users may call from inside the platform; see Platform users |
 
 The day is the site's, by its timezone. A request that gets no answer (the
 upstream cannot be reached or refuses, or the Center is at its limit) does not
@@ -116,8 +117,8 @@ the minute and recorded as usage.
 
 ### What is stored
 
-`rssd_ai_usage` holds counts by site, day, caller (hashed), model: requests and,
-when the upstream reports them, input and output tokens. Questions and answers
+`rssd_ai_usage` holds counts by site, day, caller (hashed), kind of caller, model:
+requests and, when the upstream reports them, input and output tokens. Questions and answers
 are not stored or logged.
 
 ### Errors
@@ -137,6 +138,8 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 | `ai_own_key_disabled`, `ai_own_key_endpoint` | 403 | |
 | `ai_invalid_own_key` | 400 | |
 | `ai_own_key_rejected` | 401 | The visitor's provider refused the key |
+| `platform_auth_failed` | 401 | A platform route was called without a good identity from that platform. One code for every reason |
+| `platform_auth_unavailable` | 503 | The platform's keys could not be fetched, so nothing can be checked |
 
 ### Signed-in callers
 
@@ -146,6 +149,85 @@ account, on whatever browser. Where the site's account service is off, every
 caller is anonymous. A browser request still needs the visitor cookie, the
 site's `Origin` and the CSRF value. A client that presents its user's access
 token (see Clients, under Accounts) is not a browser page and needs neither.
+
+### Platform users
+
+A third kind of caller is a user of an outside platform, calling from inside
+that platform: an application embedded there whose every request carries the
+platform's own signed identity. The design, and what is not built yet (binding
+such an identity to a site account), is `docs/app-platform-callers.md` in the
+rssd repository. A platform is one file that says whose request this is
+(`platform-linuxdo.cjs` is the first, and the only one); the relay sees a
+platform id and a user id. Each platform has a route of its own:
+
+| Site route | Center route | |
+| --- | --- | --- |
+| POST /api/ai/platform/linuxdo/chat | platform/linuxdo/chat | The same relay as `chat`, same body and answer, for a user of a linux.do mini app |
+
+A site lets a platform in with `settings.platforms`:
+
+```json
+{"linuxdo": {"enabled": true, "appId": "APPLICATION-ID", "sandbox": false, "daily": 100}}
+```
+
+| Setting | Default | |
+| --- | --- | --- |
+| `enabled` | false | Off, or a platform the site does not list: `service_unavailable` |
+| `appId` | required | The application ID the platform assigned, as given |
+| `sandbox` | false | Whether tokens of the platform's sandbox channel are let in. For testing and review only |
+| `daily` | 100 | Paid requests a day for one platform user. 0 leaves only requests with the caller's own key |
+
+Such a request is judged by the platform's identity alone. It has no visitor
+cookie, no CSRF value and not the site's `Origin`, and none is looked at; an
+account token is not accepted here, and a platform's token is not accepted on
+any other route. A request that fails the check is refused, never served as an
+anonymous visitor. The caller is counted as `platform:ID:USER` against the
+platform's `daily` and the site's `perMinute`; the cap on anonymous visitors by
+address is not applied. Model choice, output limit, the site's identity text,
+own keys, concurrency, the upstream budget and what a failed request gives back
+are the same as for every other caller. An address that sends 30 requests a
+minute that fail the check waits.
+
+**linux.do mini apps.** The forum's pages call the route from the visitor's
+browser, cross-origin, with `Authorization: Bearer JWT` signed by the forum.
+The check is a port of `verifyPlatformRequest` in the forum's SDK (0.4.0) and
+refuses, with one error for all:
+
+- a header that is not `ES256` / `mini-app-access+jwt`, or that carries `jku`,
+  `jwk`, `x5u` or `crit`; a key id that is not the SHA-256 of a trusted key; a
+  signature that does not verify;
+- `iss` other than `https://linux.do`, `aud` other than the site's registered
+  `home`, `app_id` other than the site's `appId`, a `channel` the site does not
+  let in, `scopes` other than exactly `network.request`;
+- `htm` other than `POST`, or an `htu` that is not `home` plus the site route
+  above. The Center builds that address itself, from the site's `home` and the
+  route's fixed path; `Host` and forwarding headers are not read. The route
+  declares no query, so a request with any query is refused;
+- a token that has expired, lives longer than 15 minutes or is not yet valid
+  (5 seconds of clock difference are allowed); a `sub` that is not a positive
+  decimal number; a malformed `jti`, `version` or `trust_level`.
+
+A token may be used again until it expires, as the forum intends: one question
+is several requests. The Center does not record `jti`. The trust level is
+checked for shape and neither stored nor used.
+
+The forum's keys come from `https://linux.do/mini-app-api/jwks`, a fixed
+address; nothing in a token chooses where keys come from. They are kept in
+memory, fetched again every six hours, and once more when a token names a key
+not yet seen, at most once a minute. A key the forum stops listing is kept for
+an hour. If the forum cannot be reached the keys already held go on being used;
+with none held the answer is `platform_auth_unavailable`.
+
+Proxy configuration for a platform route, beyond that of `chat`:
+
+- pass `Authorization` through unchanged; set the site credential and the
+  visitor's address as always; drop `Cookie`;
+- answer the `OPTIONS` preflight itself with 204, and add to every answer,
+  errors included, `Access-Control-Allow-Origin: https://linux.do` (the fixed
+  value, not an echo), `Access-Control-Allow-Methods: POST, OPTIONS`,
+  `Access-Control-Allow-Headers: Authorization, Content-Type` and
+  `Vary: Origin`. No `Access-Control-Allow-Credentials`. The Center sends no
+  CORS headers.
 
 ## Accounts
 

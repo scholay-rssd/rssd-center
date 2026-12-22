@@ -14,6 +14,9 @@ const limits: [string, string, number][] = [
   ['dailySignedIn', '登录用户每天', 0], ['dailyAnonymous', '匿名访客每天', 0], ['dailyAnonymousPerAddress', '同一地址的匿名访客每天合计', 0],
   ['perMinute', '每人每分钟', 1], ['maxOutputTokens', '单次回答最多 token', 1], ['maxConcurrent', '本站同时进行的回答', 1],
 ];
+// Who a count of requests belongs to. A row from before callers had a kind says only whether an account asked.
+const callers: Row = { visitor: '匿名访客', account: '登录用户', 'platform:linuxdo': 'LINUX DO 微应用用户' };
+const callerOf = (row: Row) => (row.ownKey ? '自带密钥 · ' : '') + (callers[row.callerKind || (row.signedIn ? 'account' : 'visitor')] || row.callerKind);
 const defaults: Row = { dailySignedIn: 30, dailyAnonymous: 3, dailyAnonymousPerAddress: 30, perMinute: 10, maxOutputTokens: 8192, maxConcurrent: 10, ownKey: false };
 
 /** A credential the Center shows once: the owner copies it to where it is used. */
@@ -52,12 +55,15 @@ function AccessDrawer({ api, site, onClose, onSaved }: { api: RssdApi; site?: Ro
 }
 
 function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; upstream: Row | null; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
-  const ai: Row | null = site.ai, saved: Row = { ...defaults, ...(ai?.settings || {}) };
+  const ai: Row | null = site.ai, saved: Row = { ...defaults, ...(ai?.settings || {}) }, linuxdo: Row = { enabled: false, appId: '', sandbox: false, daily: 100, ...(saved.platforms?.linuxdo || {}) };
   const [models, setModels] = useState<string>((saved.models || []).join('\n')), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const list = [...new Set(lines(models))];
   const submit = (values: FormData) => {
     const token = String(values.get('upstreamToken') || '');
-    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: String(values.get('identity') || '').trim() || null, ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ownKey: values.get('ownKey') === 'on' };
+    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: String(values.get('identity') || '').trim() || null, ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ownKey: values.get('ownKey') === 'on' } as Row;
+    // The platform is sent once the owner has given its application ID; until then the site has none.
+    const appId = String(values.get('linuxdoAppId') || '').trim().toLowerCase();
+    if (appId) settings.platforms = { linuxdo: { enabled: values.get('linuxdoEnabled') === 'on', appId, sandbox: values.get('linuxdoSandbox') === 'on', daily: Number(values.get('linuxdoDaily')) } };
     setBusy(true); setError('');
     api('/site-services/' + encodeURIComponent(site.siteId) + '/ai', 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings, ...(token ? { upstreamToken: token } : {}) })
       .then(async result => { await onSaved(`${site.siteId} 的 AI 服务已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
@@ -79,6 +85,13 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
         <fieldset><legend>次数和上限</legend>
           {limits.map(([key, label, min]) => <label key={key}>{label}<input name={key} type="number" required min={min} step={1} defaultValue={saved[key]} /></label>)}
           <small>匿名访客每天填 0 表示必须登录后才能使用。</small>
+          <small>“次”指一次模型请求，不是一个问题。会调用工具的智能体应用回答一个问题要发好几次请求，这类站点要把每天和每分钟的次数设宽。</small>
+        </fieldset>
+        <fieldset><legend>LINUX DO 微应用</legend>
+          <label className="ca-check"><input type="checkbox" name="linuxdoEnabled" defaultChecked={Boolean(linuxdo.enabled)} />接受本站在 LINUX DO 上的微应用调用</label>
+          <label>微应用 ID<input name="linuxdoAppId" defaultValue={linuxdo.appId} pattern="[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}" placeholder="论坛分配的应用 ID，原样粘贴" autoComplete="off" /><small>留空表示本站没有微应用。微应用的接口地址要填本站主页下的 /api/ai/platform/linuxdo/chat。</small></label>
+          <label>论坛用户每天<input name="linuxdoDaily" type="number" required min={0} step={1} defaultValue={linuxdo.daily} /><small>按论坛用户计，和登录用户、匿名访客各算各的。填 0 表示不代付，只接受自带密钥的请求。</small></label>
+          <label className="ca-check"><input type="checkbox" name="linuxdoSandbox" defaultChecked={Boolean(linuxdo.sandbox)} />放行沙箱里的调用（只在调试和提审期间打开）</label>
         </fieldset>
         <label className="ca-check"><input type="checkbox" name="ownKey" defaultChecked={Boolean(saved.ownKey)} />允许访客使用自己的密钥（只发往上游设置里列出的地址，不占本站次数）</label>
         <footer><button className="cp-primary" disabled={busy || !list.length}>保存</button></footer>
@@ -100,8 +113,8 @@ function UsageDrawer({ api, site, onClose }: { api: RssdApi; site: Row; onClose:
       <div className="cp-table-wrap">
         {rows && rows.length > 0 && <table className="cp-demands-table">
           <thead><tr><th>日期</th><th>模型</th><th>来源</th><th>请求</th><th>人数</th><th>输入</th><th>输出</th></tr></thead>
-          <tbody>{rows.map(row => <tr key={[row.day, row.model, row.signedIn, row.ownKey].join('|')}>
-            <td><time>{row.day}</time></td><td>{row.model}</td><td>{row.ownKey ? '自带密钥' : row.signedIn ? '登录用户' : '匿名访客'}</td>
+          <tbody>{rows.map(row => <tr key={[row.day, row.model, row.callerKind, row.signedIn, row.ownKey].join('|')}>
+            <td><time>{row.day}</time></td><td>{row.model}</td><td>{callerOf(row)}</td>
             <td>{row.requests.toLocaleString('zh-CN')}</td><td>{row.callers.toLocaleString('zh-CN')}</td><td>{row.inputTokens.toLocaleString('zh-CN')}</td><td>{row.outputTokens.toLocaleString('zh-CN')}</td>
           </tr>)}</tbody>
         </table>}

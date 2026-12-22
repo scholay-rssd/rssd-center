@@ -6,6 +6,7 @@
 // counts, never prompts, answers or keys. The upstream always speaks the
 // OpenAI-compatible chat format; a caller may use any format in FORMATS below.
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{randomBytes}=require('node:crypto');
+const {LinuxdoPlatform}=require('./platform-linuxdo.cjs');
 
 const MINUTE=60000,DAY=86400000;
 const DEFAULTS={dailySignedIn:30,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false};
@@ -13,6 +14,23 @@ const LIMITS={dailySignedIn:100000,dailyAnonymous:100000,dailyAnonymousPerAddres
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const fail=(message,status,code)=>p.fail(message,status,code);
+// Outside platforms whose users may call a site's relay from inside the platform, each by its own
+// route and verifier (platform-linuxdo.cjs is the first). A site lists the ones it lets in.
+const PLATFORMS=['linuxdo'],PLATFORM_DEFAULTS={enabled:false,sandbox:false,daily:100};
+function platformSettings(input,previous={}){
+ if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(id=>!PLATFORMS.includes(id)))fail('Unknown platform',400,'invalid_request');
+ const out={...previous};
+ for(const [id,given] of Object.entries(input)){
+  if(!given||typeof given!=='object'||Array.isArray(given)||Object.keys(given).some(key=>!['enabled','appId','sandbox','daily'].includes(key)))fail('Unknown platform setting',400,'invalid_request');
+  const value={...PLATFORM_DEFAULTS,...previous[id],...given};
+  if(typeof value.enabled!=='boolean'||typeof value.sandbox!=='boolean')fail('enabled and sandbox must be true or false',400,'invalid_request');
+  // The application ID is the platform's own: kept as given, never made up here.
+  if(typeof value.appId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.appId))fail('Give the application ID the platform assigned',400,'invalid_request');
+  p.integer(value.daily,'daily',0,LIMITS.dailySignedIn);
+  out[id]={enabled:value.enabled,appId:value.appId,sandbox:value.sandbox,daily:value.daily};
+ }
+ return out;
+}
 
 function endpoint(value,{https=false}={}){
  let url;try{url=new URL(value);}catch{fail('Invalid model endpoint',400,'invalid_request');}
@@ -29,9 +47,10 @@ function identity(value){
 function modelName(value){if(typeof value!=='string'||!value.trim()||value.length>200||/[\x00-\x1f\x7f]/.test(value))fail('Invalid model name',400,'invalid_request');return value;}
 function settings(input,previous={}){
  p.object(input,'AI settings');
- const known=['models','defaultModel','visionModel','identity',...Object.keys(DEFAULTS)];
+ const known=['models','defaultModel','visionModel','identity',...Object.keys(DEFAULTS),'platforms'];
  if(Object.keys(input).some(key=>!known.includes(key)))fail('Unknown AI setting',400,'invalid_request');
  const value={...DEFAULTS,visionModel:null,identity:null,...previous,...input};
+ value.platforms=platformSettings(input.platforms??{},previous.platforms);
  value.identity=identity(value.identity);
  if(!Array.isArray(value.models)||!value.models.length||value.models.length>50||new Set(value.models).size!==value.models.length)fail('List the models this site may use',400,'invalid_request');
  value.models.forEach(modelName);
@@ -273,8 +292,10 @@ const errorBody=(format,status,code,message)=>(FORMATS[format]||FORMATS.chat).er
 
 class SiteAi{
  // identify(context,headers,cookies) names a signed-in caller as {id, client}; the account service provides it.
- constructor(store,services,{fetchImpl=fetch,identify=async()=>null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
-  this.store=store;this.db=store.db;this.services=services;this.fetch=fetchImpl;this.identify=identify;
+ // platforms maps a platform id to its verifier. bound(context,platform,subject) names the site account an
+ // outside identity belongs to, as {id}; nothing binds one yet, so every platform user counts as themselves.
+ constructor(store,services,{fetchImpl=fetch,identify=async()=>null,platforms={linuxdo:new LinuxdoPlatform()},bound=async()=>null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
+  this.store=store;this.db=store.db;this.services=services;this.fetch=fetchImpl;this.identify=identify;this.platforms=platforms;this.bound=bound;
   this.maxStreams=maxStreams;this.firstByteMs=firstByteMs;this.idleMs=idleMs;this.totalMs=totalMs;this.active=0;this.bySite=new Map();
  }
 
@@ -316,16 +337,17 @@ class SiteAi{
  async usage(ctx,siteId,{days=30}={}){
   admin(ctx);const span=p.integer(Number(days),'days',1,366);
   if(!await this.services.row(ctx,siteId,'ai'))fail('AI service not found',404,'not_found');
-  const rows=await q(this.db,`SELECT day,model,"signedIn","ownKey",sum(requests)::integer AS requests,count(*)::integer AS callers,sum("inputTokens")::bigint AS "inputTokens",sum("outputTokens")::bigint AS "outputTokens"
-   FROM rssd_ai_usage WHERE "siteId"=$1 AND day>=$2 GROUP BY day,model,"signedIn","ownKey" ORDER BY day DESC,model`,siteId,new Date(this.services.now()-span*DAY).toISOString().slice(0,10));
+  // Rows written before callers had a kind are a visitor's or an account's, by "signedIn".
+  const rows=await q(this.db,`SELECT day,model,"signedIn",COALESCE("callerKind",CASE WHEN "signedIn" THEN 'account' ELSE 'visitor' END) AS "callerKind","ownKey",sum(requests)::integer AS requests,count(*)::integer AS callers,sum("inputTokens")::bigint AS "inputTokens",sum("outputTokens")::bigint AS "outputTokens"
+   FROM rssd_ai_usage WHERE "siteId"=$1 AND day>=$2 GROUP BY day,model,"signedIn",4,"ownKey" ORDER BY day DESC,model,4`,siteId,new Date(this.services.now()-span*DAY).toISOString().slice(0,10));
   return {siteId,days:span,usage:rows.map(row=>({...row,inputTokens:Number(row.inputTokens),outputTokens:Number(row.outputTokens)}))};
  }
 
  // Who is asking, and against which daily allowance.
  async caller(c,headers,cookies){
   const account=await this.identify(c,headers,cookies),visitor=this.services.visitor(c,cookies);
-  if(account)return {account,visitor,subject:'account:'+account.id,limit:c.config.dailySignedIn};
-  return {account:null,visitor,subject:visitor?'visitor:'+visitor:null,limit:c.config.dailyAnonymous};
+  if(account)return {account,visitor,kind:'account',subject:'account:'+account.id,limit:c.config.dailySignedIn};
+  return {account:null,visitor,kind:'visitor',subject:visitor?'visitor:'+visitor:null,limit:c.config.dailyAnonymous};
  }
  async session(siteId,headers,cookies){
   const c=await this.services.authorized(siteId,'ai',headers);let who=await this.caller(c,headers,cookies),cookie;
@@ -349,6 +371,32 @@ class SiteAi{
   const c=await this.services.authorized(siteId,'ai',headers),who=await this.caller(c,headers,cookies);
   // A client presenting its own user token is not a browser page; everything else must come from the site's pages.
   if(!who.account?.client&&!this.services.sameSite(c,headers,who.visitor))fail('请刷新页面后重试',403,'ai_session_required');
+  return this.relay(c,who,body,{signal,shape,format});
+ }
+
+ // The same relay for a user of an outside platform, calling from inside that platform. Such a request has no
+ // visitor cookie, CSRF value or site Origin and needs none: nothing a browser adds by itself is believed here.
+ // It is judged by the platform's own signed identity alone, and never falls back to an anonymous visitor.
+ // path is the site's fixed route, which the token must have been issued for; a query is not part of it.
+ async platformChat(siteId,platformId,headers,body,{signal,path,query=false}={}){
+  const c=await this.services.authorized(siteId,'ai',headers);
+  const verifier=Object.hasOwn(this.platforms,platformId)?this.platforms[platformId]:null,setting=c.config.platforms?.[platformId];
+  if(!verifier||!setting?.enabled)fail('Service unavailable',403,'service_unavailable');
+  // Checking a signature costs something, so an address that keeps sending bad ones waits.
+  const failures='platform:refused:'+c.clientIp,refuse=()=>fail('授权校验没有通过，请刷新页面后再试',401,'platform_auth_failed');
+  if(await this.services.count(c,failures)>=30)fail('请求过于频繁，请稍后重试',429,'ai_rate_limited');
+  let identity;
+  try{if(query)refuse();identity=await verifier.identify({authorization:headers.authorization,home:c.home,path,method:'POST',settings:setting});}
+  catch(error){if(error?.code==='platform_auth_failed')await this.services.take(c,failures,1000,MINUTE,{message:'请求过于频繁，请稍后重试',code:'ai_rate_limited'});throw error;}
+  const account=await this.bound(c,identity.platform,identity.subject);
+  const who=account?{account,visitor:null,kind:'account',subject:'account:'+account.id,limit:c.config.dailySignedIn}
+   :{account:null,visitor:null,kind:'platform:'+identity.platform,subject:'platform:'+identity.platform+':'+identity.subject,limit:setting.daily};
+  return this.relay(c,who,body,{signal,shape:FORMATS.chat,format:'chat'});
+ }
+
+ // What every caller shares once it is known who is asking: limits, allowances, the upstream request and its count.
+ async relay(c,who,body,{signal,shape,format}){
+  const siteId=c.siteId;
   const upstream=await one(this.db,'SELECT "baseUrl","ownKeyEndpoints" FROM rssd_ai_upstreams WHERE "orgId"=$1',c.orgId);
   if(!upstream||!c.config.sealedToken)fail('Service unavailable',403,'service_unavailable');
   const {payload,own}=prepare(shape.request(body),c.config,upstream.ownKeyEndpoints);
@@ -360,10 +408,10 @@ class SiteAi{
   const take=async(key,max)=>{await this.services.take(c,key,max,2*DAY,daily);taken.push(key);};
   const release=()=>Promise.all(taken.splice(0).map(key=>this.services.giveBack(c,key)));
   if(!own){
-   if(who.limit<=0)fail(who.account?'今天的次数已用完，请明天再来':'请登录后使用',who.account?429:403,who.account?'ai_daily_limit':'ai_sign_in_required');
+   if(who.limit<=0)fail(who.kind==='visitor'?'请登录后使用':'今天的次数已用完，请明天再来',who.kind==='visitor'?403:429,who.kind==='visitor'?'ai_sign_in_required':'ai_daily_limit');
    try{
     // Clearing cookies gives a new visitor, so anonymous use is also counted by address.
-    if(!who.account)await take('ai:address:'+c.day+':'+c.clientIp,c.config.dailyAnonymousPerAddress);
+    if(who.kind==='visitor')await take('ai:address:'+c.day+':'+c.clientIp,c.config.dailyAnonymousPerAddress);
     await take('ai:day:'+c.day+':'+who.subject,who.limit);
    }catch(error){await release();throw error;}
   }
@@ -401,9 +449,9 @@ class SiteAi{
    const usage=reader.end();
    // A failed count must not fail an answer that was already delivered.
    try{
-    await x(self.db,`INSERT INTO rssd_ai_usage ("siteId",day,subject,"signedIn",model,"ownKey",requests,"inputTokens","outputTokens") VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8)
+    await x(self.db,`INSERT INTO rssd_ai_usage ("siteId",day,subject,"signedIn",model,"ownKey",requests,"inputTokens","outputTokens","callerKind") VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,$9)
      ON CONFLICT ("siteId",day,subject,model,"ownKey") DO UPDATE SET requests=rssd_ai_usage.requests+1,"inputTokens"=rssd_ai_usage."inputTokens"+EXCLUDED."inputTokens","outputTokens"=rssd_ai_usage."outputTokens"+EXCLUDED."outputTokens"`,
-     siteId,c.day,c.hash('usage:'+who.subject),Boolean(who.account),payload.model,Boolean(own),usage?.input||0,usage?.output||0);
+     siteId,c.day,c.hash('usage:'+who.subject),Boolean(who.account),payload.model,Boolean(own),usage?.input||0,usage?.output||0,who.kind);
    }catch(error){console.error('RSSD site AI usage was not recorded:',error?.message);}
   };
   async function* stream(){
@@ -432,4 +480,4 @@ async function refusal(response){
  const message=typeof error.message==='string'?error.message.slice(0,300):'',code=typeof error.code==='string'?error.code:typeof error.type==='string'?error.type:'';
  return {message,code};
 }
-module.exports={SiteAi,settings,prepare,UsageReader,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,FORMATS,DEFAULTS};
+module.exports={SiteAi,settings,platformSettings,PLATFORMS,prepare,UsageReader,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,FORMATS,DEFAULTS};

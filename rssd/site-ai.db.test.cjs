@@ -1,8 +1,8 @@
 'use strict';
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
-const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
+const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{randomUUID,generateKeyPairSync,sign,randomBytes}=require('node:crypto');
 const {Pool}=require('pg');
-const {RssdStore}=require('./store.cjs'),{SiteServices}=require('./site-services.cjs'),{SiteAi}=require('./site-ai.cjs');
+const {RssdStore}=require('./store.cjs'),{SiteServices}=require('./site-services.cjs'),{SiteAi}=require('./site-ai.cjs'),{LinuxdoPlatform,keyId,TOKEN_TYPE}=require('./platform-linuxdo.cjs');
 const SECRET='test encryption key '.repeat(3),NOW=Date.parse('2026-12-14T04:00:00Z'),HOME='https://site.example';
 let pool,db,store;
 before(async()=>{
@@ -195,7 +195,99 @@ test('a signed-in caller has its own allowance, and a client needs no page sessi
  const b=await f.browser();
  await refused(ai.chat(f.siteId,{...f.proxy(),'x-test-account':'account-2'},b.cookies,body),'ai_session_required',403);
  await read(await ai.chat(f.siteId,{...b.headers,'x-test-account':'account-2'},b.cookies,body));
- const usage=(await ai.usage(f.owner,f.siteId)).usage;assert.deepEqual(usage.map(row=>[row.signedIn,row.requests,row.callers,row.inputTokens,row.outputTokens]),[[true,3,2,3,6]]);
+ const usage=(await ai.usage(f.owner,f.siteId)).usage;assert.deepEqual(usage.map(row=>[row.signedIn,row.callerKind,row.requests,row.callers,row.inputTokens,row.outputTokens]),[[true,'account',3,2,3,6]]);
+ // Counts from before callers had a kind read as a visitor's or an account's.
+ await db.$executeRawUnsafe('UPDATE rssd_ai_usage SET "callerKind"=NULL WHERE "siteId"=$1',f.siteId);
+ assert.deepEqual((await ai.usage(f.owner,f.siteId)).usage.map(row=>[row.callerKind,row.requests]),[['account',3]]);
+});
+
+// A forum that signs mini app tokens, and a site that lets its application in.
+const APP='0195f3a0-0000-7000-8000-000000000001',ROUTE='/api/ai/platform/linuxdo/chat';
+async function forumSetup({platform={},settings={},bound}={}){
+ const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),kid=keyId(publicKey),b64=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
+ const jwks=[],linuxdo=new LinuxdoPlatform({fetchImpl:async url=>{jwks.push(url);return new Response(JSON.stringify({keys:[publicKey.export({format:'jwk'})]}));},now:()=>NOW});
+ const f=await setup({settings:{...settings,platforms:{linuxdo:{enabled:true,appId:APP,...platform}}},options:{platforms:{linuxdo},bound}});
+ const token=(claims={})=>{
+  const at=Math.floor(NOW/1000),head=b64({alg:'ES256',typ:TOKEN_TYPE,kid});
+  const body=b64({iss:'https://linux.do',aud:HOME,sub:'12345',trust_level:1,app_id:APP,version:'1.0.0',channel:'production',scopes:['network.request'],iat:at-5,nbf:at-5,exp:at+600,jti:randomBytes(16).toString('hex'),htm:'POST',htu:HOME+ROUTE,query_keys:[],...claims});
+  return 'Bearer '+head+'.'+body+'.'+sign('sha256',Buffer.from(head+'.'+body),{key:privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
+ };
+ const ask=(authorization=token(),{body={},ip,extra={},options={}}={})=>f.ai.platformChat(f.siteId,'linuxdo',{...f.proxy(ip),authorization,...extra},{messages:[{role:'user',content:'问'}],stream:true,...body},{path:ROUTE,...options});
+ return {...f,token,ask,jwks};
+}
+
+test('a platform user is known by the platform\'s signed identity alone and has an allowance of their own',async()=>{
+ const f=await forumSetup({platform:{daily:2},settings:{dailyAnonymous:0,dailyAnonymousPerAddress:1}});
+ // No visitor cookie, CSRF value or site Origin: the forum's pages call from the forum's origin.
+ const answer=await f.ask(f.token(),{extra:{origin:'https://linux.do'},body:{model:'whatever'}});
+ assert.match(await read(answer),/好/);
+ assert.equal(f.model.calls[0].body.model,'fast');assert.equal(f.model.calls[0].authorization,'Bearer sk-site-upstream-token');
+ // The same token serves again until it expires: one question is several requests.
+ const token=f.token();await read(await f.ask(token));
+ await refused(f.ask(token),'ai_daily_limit',429);
+ // Another forum user, from the same address, has their own count; the cap on anonymous visitors by address is not theirs.
+ await read(await f.ask(f.token({sub:'777'})));await read(await f.ask(f.token({sub:'777'}),{ip:'198.51.100.9'}));
+ await refused(f.ask(f.token({sub:'777'})),'ai_daily_limit',429);
+ const usage=(await f.ai.usage(f.owner,f.siteId)).usage;
+ assert.deepEqual(usage.map(row=>[row.callerKind,row.signedIn,row.requests,row.callers]),[['platform:linuxdo',false,4,2]]);
+ // Nothing stored names the forum user.
+ const stored=JSON.stringify([await db.$queryRawUnsafe('SELECT * FROM rssd_ai_usage WHERE "siteId"=$1',f.siteId),await db.$queryRawUnsafe('SELECT * FROM rssd_service_guard WHERE "siteId"=$1',f.siteId)]);
+ assert(!stored.includes('12345')&&!stored.includes('777'));
+ assert.deepEqual(f.jwks,['https://linux.do/mini-app-api/jwks']);
+});
+
+test('a platform request without a good token is refused, never served as a visitor',async()=>{
+ const f=await forumSetup(),b=await f.browser();
+ for(const authorization of [undefined,'Bearer rssd_at_not-a-forum-token',f.token({aud:'https://other.example'}),f.token({app_id:'0195f3a0-0000-7000-8000-000000000002'}),
+  f.token({htu:HOME+'/api/ai/chat'}),f.token({channel:'sandbox'}),f.token({exp:Math.floor(NOW/1000)-1})])await refused(f.ask(authorization),'platform_auth_failed',401);
+ // A page session of the site does not stand in for the token, and a query is not part of the reviewed address.
+ await refused(f.ai.platformChat(f.siteId,'linuxdo',b.headers,{messages:[{role:'user',content:'问'}]},{path:ROUTE}),'platform_auth_failed',401);
+ await refused(f.ask(f.token(),{options:{query:true}}),'platform_auth_failed',401);
+ await refused(f.ask(f.token(),{options:{path:'/api/ai/platform/linuxdo/other'}}),'platform_auth_failed',401);
+ // The forum's token opens nothing on the routes of the site's own pages and clients.
+ await refused(f.ai.chat(f.siteId,{...f.proxy(),authorization:f.token()},{},{messages:[{role:'user',content:'问'}]}),'ai_session_required',403);
+ // Only the site's proxy reaches the route, and only for a platform the site lets in.
+ await refused(f.ai.platformChat(f.siteId,'linuxdo',{authorization:f.token(),'x-rssd-client-ip':'203.0.113.7'},{messages:[]},{path:ROUTE}),'service_unavailable',403);
+ await refused(f.ai.platformChat(f.siteId,'wechat',{...f.proxy(),authorization:f.token()},{messages:[]},{path:ROUTE}),'service_unavailable',403);
+ await refused(f.ai.platformChat(f.siteId,'__proto__',{...f.proxy(),authorization:f.token()},{messages:[]},{path:ROUTE}),'service_unavailable',403);
+ assert.equal(f.model.calls.length,0);
+ await f.ai.save(f.owner,f.siteId,{settings:{platforms:{linuxdo:{enabled:false}}}});
+ await refused(f.ask(),'service_unavailable',403);
+ const plain=await setup();
+ await refused(plain.ai.platformChat(plain.siteId,'linuxdo',{...plain.proxy(),authorization:f.token()},{messages:[]},{path:ROUTE}),'service_unavailable',403);
+});
+
+test('the sandbox channel, a closed allowance, the minute limit and bad tokens from one address',async()=>{
+ const sandbox=await forumSetup({platform:{sandbox:true}});
+ await read(await sandbox.ask(sandbox.token({channel:'sandbox'})));await read(await sandbox.ask());
+ // Sandbox and production tokens of one forum user share one count.
+ assert.deepEqual((await sandbox.ai.usage(sandbox.owner,sandbox.siteId)).usage.map(row=>[row.requests,row.callers]),[[2,1]]);
+ // With no paid allowance only a caller's own key gets through, where the site allows one.
+ const closed=await forumSetup({platform:{daily:0},settings:{ownKey:true}});
+ await refused(closed.ask(),'ai_daily_limit',429);
+ await read(await closed.ask(closed.token(),{body:{model:'their-model',api_key:'sk-visitor-key',base_url:'https://models.example/v1'}}));
+ assert.equal(closed.model.calls[0].authorization,'Bearer sk-visitor-key');
+ const fast=await forumSetup({settings:{perMinute:2}});
+ await read(await fast.ask());await read(await fast.ask());await refused(fast.ask(),'ai_rate_limited',429);
+ await read(await fast.ask(fast.token({sub:'9'})));
+ // An address that keeps sending bad tokens waits, even with a good one; another address does not.
+ const noisy=await forumSetup();
+ for(let i=0;i<30;i++)await refused(noisy.ask('Bearer bad'),'platform_auth_failed',401);
+ await refused(noisy.ask(),'ai_rate_limited',429);
+ await read(await noisy.ask(noisy.token(),{ip:'198.51.100.9'}));
+ noisy.advance(61000);await read(await noisy.ask());
+});
+
+test('a request that gets no answer leaves a platform user\'s allowance alone, and a bound identity counts as its account',async()=>{
+ let fail=true;const model=upstream(()=>fail?new Response('{"error":{"message":"down"}}',{status:500}):new Response(sse('好'),{headers:{'content-type':'text/event-stream'}}));
+ const f=await forumSetup({platform:{daily:1}});
+ const ai=new SiteAi(store,f.services,{fetchImpl:model.fetchImpl,platforms:f.ai.platforms}),ask=()=>ai.platformChat(f.siteId,'linuxdo',{...f.proxy(),authorization:f.token()},{messages:[{role:'user',content:'问'}],stream:true},{path:ROUTE});
+ await refused(ask(),'ai_upstream_error',502);fail=false;await read(await ask());await refused(ask(),'ai_daily_limit',429);
+ // The place where an outside identity is looked up: nothing binds one yet, but one that is bound is that account.
+ const b=await forumSetup({platform:{daily:0},settings:{dailySignedIn:1},bound:async(context,platform,subject)=>platform==='linuxdo'&&subject==='12345'?{id:'account-9'}:null});
+ await read(await b.ask());await refused(b.ask(),'ai_daily_limit',429);
+ await refused(b.ask(b.token({sub:'777'})),'ai_daily_limit',429);
+ assert.deepEqual((await b.ai.usage(b.owner,b.siteId)).usage.map(row=>[row.callerKind,row.signedIn,row.requests]),[['account',true,1]]);
 });
 
 test('answers in progress are capped, and a departed visitor stops the upstream request',async()=>{
