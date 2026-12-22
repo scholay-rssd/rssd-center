@@ -117,7 +117,6 @@ export function WorksPanel({ api, registry, initialWorkspace, onDeriveDemand }: 
         <label>首先编辑的语言<select name="language"><option value="zh-CN">中文</option><option value="en">English</option></select></label>
         <div className="ca-actions"><button type="button" onClick={() => setCreating(false)}>取消</button><button className="cp-primary">创建</button></div>
       </form>}
-      <ExternalPostTags api={api} />
       {savedDrafts.length > 0 && <details className="ca-card"><summary>此浏览器保留的草稿</summary>{savedDrafts.map(([id, d]) => <p key={id}><button className="cp-text-button" onClick={() => restoreDraft(d)}>{d.title || '未命名作品'} · {d.language}</button><span className="cp-muted"> {when(d.savedAt)}</span></p>)}</details>}
       <div className="cp-table-wrap" aria-busy={listLoading}>
         <table className="cp-demands-table">
@@ -132,6 +131,7 @@ export function WorksPanel({ api, registry, initialWorkspace, onDeriveDemand }: 
         {!rows.length && <div className="cp-empty"><h3>{listLoading ? '正在读取…' : '还没有作品'}</h3><p>作品可以从执行设备提交，也可以在这里创建。</p></div>}
       </div>
       <div className="ca-actions ca-pager"><button disabled={loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>上一页</button><span>第 {Math.floor(offset / 50) + 1} 页</span><button disabled={loading || rows.length < 50} onClick={() => setOffset(offset + 50)}>下一页</button></div>
+      <ExternalPostTags api={api} />
     </>}
     {selected && <div className="ca-editor">
       <div className="ca-toolbar">

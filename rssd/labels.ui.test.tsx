@@ -64,3 +64,12 @@ test('a long list of terms is shown a page at a time, and narrowing it starts ag
   fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'term 12'}});
   expect(terms.getAllByRole('row').length).toBe(2);expect(screen.queryByRole('navigation',{name:'翻页'})).toBeNull();
 });
+
+test('the page opens on the terms; each platform\'s collection state follows them, and choosing a platform there narrows the terms',async()=>{
+  render(<CenterLabels api={async()=>feed}/>);
+  const terms=await screen.findByRole('table',{name:'热词'}),platforms=screen.getByRole('table',{name:'各平台采集状态'});
+  expect(Boolean(terms.compareDocumentPosition(platforms)&Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  expect(Boolean(screen.getByRole('heading',{name:'各平台采集状态'}).compareDocumentPosition(platforms)&Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  fireEvent.click(within(platforms).getByRole('button',{name:'知乎'}));
+  expect(within(terms).queryByText('fixture alpha')).toBeNull();expect(within(terms).getByText('fixture gamma')).toBeTruthy();
+});

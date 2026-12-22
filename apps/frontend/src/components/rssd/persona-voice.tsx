@@ -129,7 +129,6 @@ export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
   return <section aria-label="人格库">
     <div className="cp-section-heading"><div><h2>人格库</h2><p>写作时可以套用的人格。栏目在“工作空间 → 栏目规则”里选择怎么用。人格的内容只存在中心，写作设备每篇只拿到认领时定下的那一位。</p></div>
       <label className="cp-primary ca-inline">{busy?'正在上传…':'上传人格文件'}<input aria-label="上传人格文件" type="file" accept="application/json,.json" hidden disabled={busy} onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file)void upload(file);}}/></label></div>
-    <p className="ca-note">上传文件用 <code>rssd center personas-export --library &lt;人格库目录&gt; --out &lt;文件&gt;</code> 生成。已存的版本不会被改写；人格有修改时要在人格库里升一个版本再上传。</p>
     {(error||loadError)&&<p role="alert" className="cp-notice ca-error">{error||loadError}</p>}
     {notice&&<p role="status" className="cp-notice">{notice}</p>}
     {usageError&&<p role="alert" className="cp-notice ca-error">使用统计读取失败：{usageError}</p>}
@@ -157,5 +156,6 @@ export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
       {personas&&!personas.length&&!loadError&&<div className="cp-empty"><h3>人格库是空的</h3><p>上传 personas-export 生成的文件后，人格会出现在这里。</p></div>}
       {!personas&&<div className="cp-empty"><h3>正在读取…</h3></div>}
     </div>
+    <p className="ca-note">上传文件用 <code>rssd center personas-export --library &lt;人格库目录&gt; --out &lt;文件&gt;</code> 生成。已存的版本不会被改写；人格有修改时要在人格库里升一个版本再上传。</p>
   </section>;
 }

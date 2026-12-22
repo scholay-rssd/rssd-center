@@ -67,20 +67,6 @@ export function PluginsDevices({ api }: { api: RssdApi }) {
         <div><dt>Obsidian 插件</dt><dd>{plugins.length}</dd><small>{latest ? `${current} 台已是最新` : '台设备上报了插件版本'}</small></div>
         <div><dt>未上报</dt><dd>{silent}</dd><small>旧版插件、桌面端和无头执行端还不上报版本</small></div>
       </dl>
-      <h3 className="ca-subheading">已发布的插件版本</h3>
-      {history.releases.length ? <div className="cp-table-wrap">
-        <table className="cp-demands-table ca-plugin-releases" aria-label="已发布的插件版本">
-          <thead><tr><th>版本</th><th className="cp-fit">发布时间</th><th className="cp-fit">插件提交</th><th className="cp-fit">rssd 提交</th><th className="cp-fit">最低 Obsidian 版本</th><th className="cp-fit">使用中</th></tr></thead>
-          <tbody>{history.releases.map(release => <tr key={release.version}>
-            <td><strong>{release.version}</strong>{release.version === latest && <span className="cp-state">最新</span>}</td>
-            <td><time>{when(release.publishedAt)}</time></td>
-            <td>{commitLink(PLUGIN_REPOSITORY, release.commit)}</td>
-            <td>{commitLink(CORE_REPOSITORY, release.coreCommit)}</td>
-            <td>{release.minAppVersion}</td>
-            <td>{using(release.version) || '—'}</td>
-          </tr>)}</tbody>
-        </table>
-      </div> : <div className="cp-empty"><h3>中心还没有发布插件</h3><p>插件在 rssd-obsidian 仓库用 <code>node release.mjs publish</code> 签名发布到中心。</p></div>}
       <h3 className="ca-subheading">设备</h3>
       {devices.length ? <div className="cp-table-wrap">
         <table className="cp-demands-table ca-plugin-devices" aria-label="设备">
@@ -98,6 +84,20 @@ export function PluginsDevices({ api }: { api: RssdApi }) {
           })}</tbody>
         </table>
       </div> : <div className="cp-empty"><h3>尚未连接设备</h3><p>在 Obsidian、桌面端或无头执行端登录中心后，设备会出现在这里。</p></div>}
+      <h3 className="ca-subheading">已发布的插件版本</h3>
+      {history.releases.length ? <div className="cp-table-wrap">
+        <table className="cp-demands-table ca-plugin-releases" aria-label="已发布的插件版本">
+          <thead><tr><th>版本</th><th className="cp-fit">发布时间</th><th className="cp-fit">插件提交</th><th className="cp-fit">rssd 提交</th><th className="cp-fit">最低 Obsidian 版本</th><th className="cp-fit">使用中</th></tr></thead>
+          <tbody>{history.releases.map(release => <tr key={release.version}>
+            <td><strong>{release.version}</strong>{release.version === latest && <span className="cp-state">最新</span>}</td>
+            <td><time>{when(release.publishedAt)}</time></td>
+            <td>{commitLink(PLUGIN_REPOSITORY, release.commit)}</td>
+            <td>{commitLink(CORE_REPOSITORY, release.coreCommit)}</td>
+            <td>{release.minAppVersion}</td>
+            <td>{using(release.version) || '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <div className="cp-empty"><h3>中心还没有发布插件</h3><p>插件在 rssd-obsidian 仓库用 <code>node release.mjs publish</code> 签名发布到中心。</p></div>}
     </>}
   </section>;
 }

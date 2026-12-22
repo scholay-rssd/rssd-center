@@ -96,6 +96,15 @@ Widths and spacing are decided in three places, not block by block:
   filters as its reset key so a new filter starts on the first page. The task
   pool and the hot terms use it; the works library pages on the server.
 
+**Order on a page.** A page opens on what it is for: its heading (title, one
+line, the main action), at most one row of figures, then the filters and the
+main list. Everything else follows the list, under a `.ca-subheading` when it
+is a table of its own: notes on how a file is made or uploaded, how fresh the
+data is, a table that summarises or configures the list (per-workspace counts,
+collection state, release history, the tag list). A table below the list that
+filters it brings the list back into view. Only what the reader must not miss
+stays above the list: errors, notices, and drafts kept in the browser.
+
 A page starts at the main area's padding whatever its first block is, so a page
 heading needs no top margin of its own. A second section on a page gets its gap
 from being a `<section>` inside the panel; a table's subheading is
