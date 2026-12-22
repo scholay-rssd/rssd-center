@@ -227,6 +227,17 @@ test('balanced gives the next work to the persona the section used least; a rele
  assert.equal((await store.submit(f.ctx,f.packet(again,{author:'Research desk'}))).demandState,'completed');
 });
 
+// The backend runs these statements through Prisma, which sends a whole number as bigint; this suite's pg
+// client leaves the type to the server. make_interval has no bigint form, so a bare parameter passes here
+// and fails in the Center ("function make_interval(days => bigint) does not exist").
+test('an interval built from a parameter states its type',()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ for(const file of fs.readdirSync(__dirname).filter(name=>/\.(cjs|mjs)$/.test(name)&&!/\.test\./.test(name))){
+  const bare=fs.readFileSync(path.join(__dirname,file),'utf8').match(/make_interval\([^)]*=>\s*\$\d+(?!\d|::)[^)]*\)/g);
+  assert.equal(bare,null,file+' passes an untyped parameter to make_interval');
+ }
+});
+
 test('the owner sees how much each persona was used; a released claim and a device do not count',async()=>{
  const f=await fixture({count:2,voice:{mode:'balanced',range:'all'}}),second=await f.device('Second writer');
  assert.deepEqual(await mounts.personaUsage(f.owner),{days:30,usage:[]});

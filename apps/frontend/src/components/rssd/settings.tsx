@@ -29,8 +29,10 @@ function permissionSummary(worker: Row, registry: Row[]) {
 
 function Devices({ api, registry }: { api: RssdApi; registry: Row[] }) {
   const [rows, setRows] = useState<Row[] | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
-  const [connecting, setConnecting] = useState(false), [token, setToken] = useState(''), [scope, setScope] = useState<DeviceScope>(emptyScope), [editing, setEditing] = useState<Row | null>(null);
+  const [connecting, setConnecting] = useState(false), [token, setToken] = useState(''), [scope, setScope] = useState<DeviceScope>(emptyScope), [editing, setEditing] = useState<Row | null>(null), [showRevoked, setShowRevoked] = useState(false);
   const load = useCallback(() => api('/workers').then(setRows), [api]);
+  // A revoked device stays on record for the works it handed in, so it is folded away, not removed.
+  const revoked = (rows || []).filter(row => row.revokedAt).length, shown = (rows || []).filter(row => showRevoked || !row.revokedAt);
   useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
   const action = (work: () => Promise<unknown>) => { setBusy(true); setError(''); setNotice(''); work().catch(e => setError(message(e))).finally(() => setBusy(false)); };
   return <section aria-label="执行设备">
@@ -41,7 +43,7 @@ function Devices({ api, registry }: { api: RssdApi; registry: Row[] }) {
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
         <thead><tr><th>设备</th><th>状态</th><th>权限</th><th>最后连接</th><th>操作</th></tr></thead>
-        <tbody>{(rows || []).map(row => <tr key={row.id}>
+        <tbody>{shown.map(row => <tr key={row.id}>
           <td><strong>{row.name}</strong>{row.details?.message && <small>{row.details.message}</small>}</td>
           <td><span className="cp-state">{row.revokedAt ? '已撤销' : stateNames[row.state] || row.state}</span></td>
           <td>{permissionSummary(row, registry)}</td>
@@ -53,6 +55,7 @@ function Devices({ api, registry }: { api: RssdApi; registry: Row[] }) {
         </tr>)}</tbody>
       </table>
       {rows && !rows.length && <div className="cp-empty"><h3>尚未连接执行设备</h3><p>在无头执行端或桌面端填入连接凭据后，设备会出现在这里。</p></div>}
+      {revoked > 0 && <p><button type="button" className="cp-text-button" aria-expanded={showRevoked} onClick={() => setShowRevoked(value => !value)}>{showRevoked ? '收起已撤销的设备' : '显示已撤销的 ' + revoked + ' 台设备'}</button></p>}
       {!rows && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
     </div>
     {connecting && <Drawer title="连接设备" onClose={() => setConnecting(false)}>
