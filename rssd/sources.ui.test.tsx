@@ -39,10 +39,11 @@ test('the sources board counts each workspace, lists every subscription and name
   expect(row('Fixture beta')[0]).toContain('播客');expect(feeds.getByText('Fixture beta').closest('a')).toBeNull();
   expect(row('Fixture old')[0]).toContain('已归档');
   expect(feeds.getAllByText('Fixture alpha')[0].closest('a')!.getAttribute('href')).toBe('https://example.test/alpha');
-  // A long list is shown a hundred at a time.
-  expect(feeds.getAllByRole('row').length).toBe(101);expect(screen.getByText('已显示 100 / 126')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button',{name:'再显示 26 条'}));
-  expect(feeds.getAllByRole('row').length).toBe(127);expect(screen.queryByText(/^已显示/)).toBeNull();
+  // A long list is shown fifty a page.
+  expect(feeds.getAllByRole('row').length).toBe(51);expect(screen.getByText('第 1 / 3 页')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  expect(feeds.getAllByRole('row').length).toBe(27);expect(screen.getByText('第 3 / 3 页')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'上一页'}));fireEvent.click(screen.getByRole('button',{name:'上一页'}));
   // Narrowing by workspace, from the table or the filter row, and by text.
   fireEvent.click(spaces.getByRole('button',{name:'萌宠'}));
   expect(feeds.getAllByRole('row').length).toBe(3);expect(feeds.getByText('Fixture gamma')).toBeTruthy();
@@ -59,7 +60,6 @@ test('each source says how it stands: active, quiet, dormant, failing, or why it
   render(<CenterSources api={jest.fn(async()=>({...board,activity}))}/>);
   const feeds=within(await screen.findByRole('table',{name:'源'})),states=within(screen.getByLabelText('按活性筛选'));
   const row=(title:string,nth=0)=>Array.from(feeds.getAllByText(title)[nth].closest('tr')!.querySelectorAll('td')).map(td=>td.textContent);
-  fireEvent.click(screen.getByRole('button',{name:'再显示 26 条'}));
   // Six addresses were checked: one is active, one fails, one turned the Center away, one is dormant.
   expect(screen.getByText('活跃的源').parentElement!.textContent).toContain('1 / 6');expect(screen.getByText('1 个读取失败，1 个被拦截，1 个久未更新')).toBeTruthy();
   expect(screen.getByText('每个源约 12 小时探测一次')).toBeTruthy();
@@ -67,14 +67,16 @@ test('each source says how it stands: active, quiet, dormant, failing, or why it
   expect(row('Fixture bulk-0')[3]).toBe('久未更新');expect(row('Fixture bulk-0')[4]).toMatch(/^2 年前/);
   expect(row('Fixture bulk-1').slice(3,6)).toEqual(['无日期','—','—']);
   // A failing or refused source says why in Chinese, how often in a row and when it was last read. What was known of its entries stays.
-  expect(row('Fixture gamma')[3]).toMatch(/^被拦截源返回了 HTTP 403，已连续 3 次；上次读到是 /);expect(row('Fixture gamma')[4]).toMatch(/^20 天前/);expect(row('Fixture gamma')[5]).toBe('4 条近 7 天 0 条');
   expect(row('Fixture bulk-2').slice(3,6)).toEqual(['读取失败源响应超时','—','—']);
   // A source behind a connector, an archived one and one not reached yet have no check to show.
   expect(row('Fixture local').slice(3,6)).toEqual(['本地连接器连接器 funding','—','—']);
   expect(row('Fixture old').slice(3,6)).toEqual(['已归档','—','—']);
   expect(row('Fixture bulk-3').slice(3,6)).toEqual(['尚未探测','—','—']);
+  // The second workspace's sources are on the last page.
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  expect(row('Fixture gamma')[3]).toMatch(/^被拦截源返回了 HTTP 403，已连续 3 次；上次读到是 /);expect(row('Fixture gamma')[4]).toMatch(/^20 天前/);expect(row('Fixture gamma')[5]).toBe('4 条近 7 天 0 条');
   // The shared address shows the same state in both workspaces.
-  expect(row('Fixture alpha',1).slice(1,4)).toEqual(['萌宠','—','活跃']);
+  expect(row('Fixture alpha').slice(1,4)).toEqual(['萌宠','—','活跃']);
   // Narrowing by state counts within the chosen workspace.
   expect(Array.from(screen.getByLabelText('按活性筛选').querySelectorAll('button')).map(button=>button.textContent)).toEqual(['全部状态','活跃 2','更新较少 1','久未更新 1','读取失败 1','被拦截 1','尚未探测 117']);
   fireEvent.click(states.getByRole('button',{name:'读取失败 1'}));
@@ -98,7 +100,7 @@ test('without checks every source waits, and the board says how to turn them on'
   expect(Array.from(feeds.getAllByText('Fixture alpha')[0].closest('tr')!.querySelectorAll('td')).map(td=>td.textContent).slice(3,6)).toEqual(['尚未探测','—','—']);
   // An older Center answers without the activity at all: the list still shows.
   cleanup();render(<CenterSources api={jest.fn(async()=>board)}/>);
-  expect(within(await screen.findByRole('table',{name:'源'})).getAllByRole('row').length).toBe(101);
+  expect(within(await screen.findByRole('table',{name:'源'})).getAllByRole('row').length).toBe(51);
   // Checks that were switched off keep their last state on the board.
   const stopped=jest.fn(async()=>({...board,activity:{...activity,enabled:false}}));
   cleanup();render(<CenterSources api={stopped}/>);

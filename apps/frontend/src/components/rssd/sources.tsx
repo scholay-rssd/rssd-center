@@ -3,11 +3,11 @@
 // with what the Center has learned about each address: whether it still answers and how recently it had an
 // entry. Sources only. The Center keeps no entry of a feed, so there is nothing of a source's content here.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loading } from './view/center/preview/parts';
+import { Loading, usePaged } from './view/center/preview/parts';
 import './center-admin.css';
 
 type Row = Record<string, any>;
-const ALL = 'all', PAGE = 100, DAY = 86400000;
+const ALL = 'all', DAY = 86400000;
 const when = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const day = (value: string) => new Date(value).toLocaleDateString('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' });
 const ago = (value: string) => { const days = Math.floor((Date.now() - Date.parse(value)) / DAY); return days <= 0 ? '今天' : days < 60 ? `${days} 天前` : days < 730 ? `${Math.floor(days / 30)} 个月前` : `${Math.floor(days / 365)} 年前`; };
@@ -30,7 +30,7 @@ const reasons: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
 const reason = (error?: string | null) => { for (const [pattern, say] of reasons) { const m = (error || '').match(pattern); if (m) return say(m); } return error || '读取失败'; };
 
 export function CenterSources({ api }: { api: (path: string, method?: string, data?: unknown) => Promise<any> }) {
-  const [board, setBoard] = useState<Row | null>(null), [space, setSpace] = useState(ALL), [state, setState] = useState(ALL), [search, setSearch] = useState(''), [shown, setShown] = useState(PAGE);
+  const [board, setBoard] = useState<Row | null>(null), [space, setSpace] = useState(ALL), [state, setState] = useState(ALL), [search, setSearch] = useState('');
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [tick, setTick] = useState(0), [busy, setBusy] = useState(true), [sending, setSending] = useState(false);
   useEffect(() => {
     let live = true; setError(''); setBusy(true);
@@ -72,7 +72,8 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
   const rows = inSpace.filter(feed => (state === ALL || feed.state === state) && (!term || feed.title.toLocaleLowerCase().includes(term) || feed.url.toLocaleLowerCase().includes(term) || feed.folder.toLocaleLowerCase().includes(term)));
   // Where the list of sources begins: choosing a workspace in the table below it brings the list back into view.
   const list = useRef<HTMLDivElement>(null);
-  const choose = (id: string) => { setSpace(space === id ? ALL : id); setShown(PAGE); };
+  const paged = usePaged(rows, [space, state, search].join('\n'));
+  const choose = (id: string) => { setSpace(space === id ? ALL : id); };
   const activity = board?.activity, latest = checks.map(item => item.checkedAt).filter(Boolean).sort().pop();
   const tally = (name: string) => checks.filter(item => item.state === name).length;
   return <section aria-label="RSS 源" className="ca-sources">
@@ -97,18 +98,18 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
           <button aria-pressed={space === ALL} onClick={() => choose(ALL)}>全部工作空间</button>
           {summary.map((s: Row) => <button key={s.spaceId} aria-pressed={space === s.spaceId} onClick={() => choose(s.spaceId)}>{s.name}</button>)}
         </div>
-        <label className="cp-search"><input aria-label="查找源" type="search" placeholder="查找名称、地址或分组…" value={search} onChange={e => { setSearch(e.target.value); setShown(PAGE); }} /></label>
+        <label className="cp-search"><input aria-label="查找源" type="search" placeholder="查找名称、地址或分组…" value={search} onChange={e => { setSearch(e.target.value); }} /></label>
       </div>
       <div className="cp-filter-row">
         <div className="cp-state-filters" aria-label="按活性筛选">
-          <button aria-pressed={state === ALL} onClick={() => { setState(ALL); setShown(PAGE); }}>全部状态</button>
-          {filters.map(name => <button key={name} aria-pressed={state === name} title={hints[name]} onClick={() => { setState(state === name ? ALL : name); setShown(PAGE); }}>{states[name]} {inSpace.filter(feed => feed.state === name).length}</button>)}
+          <button aria-pressed={state === ALL} onClick={() => { setState(ALL); }}>全部状态</button>
+          {filters.map(name => <button key={name} aria-pressed={state === name} title={hints[name]} onClick={() => { setState(state === name ? ALL : name); }}>{states[name]} {inSpace.filter(feed => feed.state === name).length}</button>)}
         </div>
       </div>
       <div className="cp-table-wrap">
         <table className="cp-demands-table ca-sources-list" aria-label="源">
           <thead><tr><th>源</th><th className="cp-fit">工作空间</th><th className="cp-fit">分组</th><th className="cp-fit">活性</th><th className="cp-fit">最近更新</th><th className="cp-fit">近 30 天</th><th>共用</th></tr></thead>
-          <tbody>{rows.slice(0, shown).map((feed: Row) => { const check: Row | null = feed.check; return <tr key={feed.spaceId + ':' + feed.id}>
+          <tbody>{paged.rows.map((feed: Row) => { const check: Row | null = feed.check; return <tr key={feed.spaceId + ':' + feed.id}>
             <td>{feed.siteUrl ? <a href={feed.siteUrl} target="_blank" rel="noreferrer"><strong>{feed.title}</strong></a> : <strong>{feed.title}</strong>}{feed.sourceType === 'podcast' && <span className="cp-state"> 播客</span>}{feed.archived && <span className="cp-state"> 已归档</span>}<small>{feed.url}</small></td>
             <td>{feed.spaceName}</td>
             <td>{feed.folder || '—'}</td>
@@ -122,7 +123,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
         </table>
         {!rows.length && <div className="cp-empty"><h3>没有匹配的源</h3><p>试试其他工作空间、状态或搜索词。</p></div>}
       </div>
-      {rows.length > shown && <p className="ca-sources-more"><button className="cp-text-button" onClick={() => setShown(n => n + PAGE)}>再显示 {Math.min(PAGE, rows.length - shown)} 条</button><span>已显示 {shown} / {rows.length}</span></p>}
+      {paged.pager}
       <p className="ca-note">探测从中心服务器发出，每次只读取订阅源本身，用来数条目和它们的日期。“读取失败”说的是中心读不到，写作设备上不一定读不到；“被拦截”是源明确拒绝了中心服务器，常见于拦截数据中心地址的防爬虫服务。“近 30 天”按源当前列出的条目计算，源只列最近几条时会偏少。</p>
       <h3 className="ca-subheading">各工作空间</h3>
       <div className="cp-table-wrap">
