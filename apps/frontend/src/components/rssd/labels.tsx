@@ -2,7 +2,7 @@
 // The labels board: the hot terms the Center has collected from each platform,
 // with the state of the collection and this month's budget. It reads the
 // cached feed only; nothing here starts a collection.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import './center-admin.css';
 import { usePaged } from './view/center/preview/parts';
 
@@ -34,6 +34,8 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
   const rows: Row[] = (feed?.latest || []).filter((s: Row) => platform === ALL || s.platformId === platform)
     .flatMap((s: Row) => s.rows.map((row: Row) => ({ ...row, platformId: s.platformId })))
     .filter((row: Row) => !term || row.term.toLocaleLowerCase().includes(term));
+  // Where the terms begin: choosing a platform in the table below them brings the terms back into view.
+  const list = useRef<HTMLDivElement>(null);
   const paged = usePaged(rows, platform + '\n' + term);
   const copy = (text: string) => { navigator.clipboard.writeText(text).then(() => setNotice('已复制：' + text)).catch(() => setNotice('复制失败，请手动选择热词文字')); };
   const budget = feed?.budget, collection = feed?.collection;
@@ -49,20 +51,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
         <div><dt>本月预算（{budget.month}）</dt><dd>{usd(budget.spentMicros)} <span>/ {usd(budget.limitMicros)}</span></dd><small>{budget.blocked ? '本月额度已用完，保留已有缓存' : `剩余 ${usd(budget.remainingMicros)}` + (budget.reservedMicros ? `，其中预留 ${usd(budget.reservedMicros)}` : '')}</small></div>
         <div><dt>有缓存的平台</dt><dd>{feed.latest.length} <span>/ {feed.platforms.length}</span></dd><small>共 {feed.latest.reduce((n: number, s: Row) => n + s.rows.length, 0)} 个热词</small></div>
       </dl>
-      <div className="cp-table-wrap">
-        <table className="cp-demands-table" aria-label="各平台采集状态">
-          <thead><tr><th>平台</th><th className="cp-fit">榜单</th><th>状态</th><th className="cp-fit">最近更新</th><th className="cp-fit">下次更新</th><th className="cp-fit">热词数</th></tr></thead>
-          <tbody>{feed.platforms.map((p: Row) => <tr key={p.id}>
-            <td><button className="cp-task-title" aria-pressed={platform === p.id} onClick={() => setPlatform(platform === p.id ? ALL : p.id)}>{p.name}</button></td>
-            <td>{p.boardLabel}</td>
-            <td><span className={'cp-state' + (p.status === 'ready' ? ' cp-claimed' : p.status === 'error' || p.status === 'budget_exhausted' ? ' cp-blocked' : '')}>{states[p.status] || p.status}</span><small>{p.message}</small></td>
-            <td><time>{when(p.lastObservedAt)}</time></td>
-            <td><time>{when(p.nextDueAt)}</time></td>
-            <td>{feed.latest.find((s: Row) => s.platformId === p.id)?.rows.length ?? '—'}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-      <div className="cp-filter-row">
+      <div className="cp-filter-row" ref={list}>
         <div className="cp-state-filters" aria-label="按平台筛选">
           <button aria-pressed={platform === ALL} onClick={() => setPlatform(ALL)}>全部平台</button>
           {feed.platforms.map((p: Row) => <button key={p.id} aria-pressed={platform === p.id} onClick={() => setPlatform(p.id)}>{p.name}</button>)}
@@ -84,6 +73,20 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
         {!rows.length && <div className="cp-empty"><h3>{feed.latest.length ? '没有匹配的热词' : '还没有可用的缓存'}</h3><p>{feed.latest.length ? '试试其他平台或搜索词。' : '采集服务启动并完成第一次采集后，热词会出现在这里。'}</p></div>}
       </div>
       {paged.pager}
+      <h3 className="ca-subheading">各平台采集状态</h3>
+      <div className="cp-table-wrap">
+        <table className="cp-demands-table" aria-label="各平台采集状态">
+          <thead><tr><th>平台</th><th className="cp-fit">榜单</th><th>状态</th><th className="cp-fit">最近更新</th><th className="cp-fit">下次更新</th><th className="cp-fit">热词数</th></tr></thead>
+          <tbody>{feed.platforms.map((p: Row) => <tr key={p.id}>
+            <td><button className="cp-task-title" aria-pressed={platform === p.id} onClick={() => { setPlatform(platform === p.id ? ALL : p.id); list.current?.scrollIntoView?.({ block: 'start' }); }}>{p.name}</button></td>
+            <td>{p.boardLabel}</td>
+            <td><span className={'cp-state' + (p.status === 'ready' ? ' cp-claimed' : p.status === 'error' || p.status === 'budget_exhausted' ? ' cp-blocked' : '')}>{states[p.status] || p.status}</span><small>{p.message}</small></td>
+            <td><time>{when(p.lastObservedAt)}</time></td>
+            <td><time>{when(p.nextDueAt)}</time></td>
+            <td>{feed.latest.find((s: Row) => s.platformId === p.id)?.rows.length ?? '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
     </>}
   </section>;
 }

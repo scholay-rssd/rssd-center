@@ -48,8 +48,6 @@ export function SiteMetricsPanel({api}:{api:Api}){
  return <section className="ca-panel ca-metrics">
   {toolbar}
   {error&&<p role="alert" className="cp-notice ca-error">{error}</p>}
-  <Freshness value={overview?.freshness}/>
-  {overview?.range&&<p className="ca-note">统计范围：{overview.range.start} 至 {overview.range.end}（{overview.freshness?.timezone||'站点时区'}），每日一次归档，最近两天的数字还可能小幅变化。</p>}
   {!siteId&&overview?.sites&&<>
    <div className="ca-metrics-grid">{overview.sites.map((s:Row)=><button key={s.siteId} className="ca-metrics-card" onClick={()=>setSiteId(s.siteId)} aria-label={`查看 ${host(s.origin)} 的详情`}>
     <span>{host(s.origin)}</span>
@@ -72,5 +70,7 @@ export function SiteMetricsPanel({api}:{api:Api}){
     {site.channels.map((c:Row)=><tr key={c.channel}><td>{c.channel}</td><td>{count(c.sessions)}</td><td>{count(c.users)}</td><td>{count(c.views)}</td></tr>)}
    </tbody></table></div>:<p className="cp-empty">这个周期还没有渠道数据。</p>}
   </>}
+  <Freshness value={overview?.freshness}/>
+  {overview?.range&&<p className="ca-note">统计范围：{overview.range.start} 至 {overview.range.end}（{overview.freshness?.timezone||'站点时区'}），每日一次归档，最近两天的数字还可能小幅变化。</p>}
  </section>;
 }

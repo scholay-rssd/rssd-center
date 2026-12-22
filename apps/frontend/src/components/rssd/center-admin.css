@@ -123,7 +123,10 @@
 .rssd-desktop .ca-sources-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .rssd-desktop .ca-sources .cp-filter-row+.cp-filter-row{margin-top:-6px}
 .rssd-desktop .ca-sources td .cp-state:first-child{margin-left:0}
-.rssd-desktop .ca-sources .cp-table-wrap+.ca-note,.rssd-desktop .ca-sources-more+.ca-note{margin-top:16px}
+.rssd-desktop .ca-sources-more+.ca-note{margin-top:16px}
+/* What follows a page's main list: a note, or a panel that configures it. */
+.rssd-desktop :is(.cp-table-wrap,.ca-pager,.ca-metrics-grid)+.ca-note{margin-top:16px}
+.rssd-desktop .ca-pager+:is(.ca-card,details){margin-top:28px}
 .rssd-desktop .ca-sources-list td:nth-child(5),.rssd-desktop .ca-sources-list td:nth-child(6){white-space:nowrap}
 .rssd-desktop .ca-sources-more{display:flex;align-items:center;gap:14px;margin:14px 0 0;font-size:12px;color:var(--muted)}
 /* External-post tags: chips, the tag list card and its icon and colour picker. */

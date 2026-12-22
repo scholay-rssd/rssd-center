@@ -21,6 +21,8 @@ test('the sources board counts each workspace, lists every subscription and name
   render(<CenterSources api={api}/>);
   expect(screen.getByRole('status').textContent).toContain('正在读取源清单…');
   const spaces=within(await screen.findByRole('table',{name:'各工作空间的源'})),feeds=within(screen.getByRole('table',{name:'源'}));
+  // The page opens on the sources themselves; the per-workspace table follows them.
+  expect(Boolean(screen.getByRole('table',{name:'源'}).compareDocumentPosition(screen.getByRole('table',{name:'各工作空间的源'}))&Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   // 126 subscriptions over 125 addresses: one source is subscribed by both workspaces.
   expect(screen.getByText('订阅',{selector:'dt'}).parentElement!.textContent).toContain('126');
   expect(screen.getByText('不同的源地址').parentElement!.textContent).toContain('125');

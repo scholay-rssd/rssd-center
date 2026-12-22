@@ -2,7 +2,7 @@
 // The RSS sources board: the feeds each workspace subscribes to, from the catalogue file the owner uploads,
 // with what the Center has learned about each address: whether it still answers and how recently it had an
 // entry. Sources only. The Center keeps no entry of a feed, so there is nothing of a source's content here.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loading } from './view/center/preview/parts';
 import './center-admin.css';
 
@@ -70,6 +70,8 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
   const term = search.trim().toLocaleLowerCase();
   const inSpace = feeds.filter(feed => space === ALL || feed.spaceId === space);
   const rows = inSpace.filter(feed => (state === ALL || feed.state === state) && (!term || feed.title.toLocaleLowerCase().includes(term) || feed.url.toLocaleLowerCase().includes(term) || feed.folder.toLocaleLowerCase().includes(term)));
+  // Where the list of sources begins: choosing a workspace in the table below it brings the list back into view.
+  const list = useRef<HTMLDivElement>(null);
   const choose = (id: string) => { setSpace(space === id ? ALL : id); setShown(PAGE); };
   const activity = board?.activity, latest = checks.map(item => item.checkedAt).filter(Boolean).sort().pop();
   const tally = (name: string) => checks.filter(item => item.state === name).length;
@@ -77,7 +79,6 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
     <div className="cp-section-heading"><div><h2>RSS 源</h2><p>各工作空间订阅的源，以及每个源是否还能读取、最近有没有更新。中心只记录这些指标，不保存源里的文章。</p></div>
       <div className="ca-sources-actions"><button disabled={busy} onClick={() => setTick(n => n + 1)}>{busy ? '正在读取…' : '刷新'}</button>
         <label className="cp-primary ca-inline">{sending ? '正在上传…' : '上传源清单'}<input aria-label="上传源清单" type="file" accept="application/json,.json" hidden disabled={sending} onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file) void upload(file); }} /></label></div></div>
-    <p className="ca-note">源清单是所有工作空间共用的一个文件（<code>subscriptions.json</code>）。每次上传都会整份替换中心里的清单；文件里有一条不合格，整份都不会生效。</p>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     {!board && !error && <Loading label="正在读取源清单…" rows={6} />}
@@ -91,16 +92,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
         <div><dt>最近探测</dt><dd>{when(latest)}</dd><small>{activity?.enabled && activity.intervalHours ? `每个源约 ${activity.intervalHours} 小时探测一次` : '探测未开启'}</small></div>
         <div><dt>清单更新于</dt><dd>{when(board.uploadedAt)}</dd><small title={board.hash}>指纹 {String(board.hash).slice(0, 12)}</small></div>
       </dl>
-      <div className="cp-table-wrap">
-        <table className="cp-demands-table" aria-label="各工作空间的源">
-          <thead><tr><th>工作空间</th><th className="cp-fit">订阅</th><th className="cp-fit">活跃</th><th className="cp-fit">更新较少</th><th className="cp-fit">久未更新</th><th className="cp-fit">读取失败</th><th className="cp-fit">被拦截</th><th className="cp-fit">本地连接器</th><th className="cp-fit">与其他空间共用</th><th className="cp-fit">已归档</th></tr></thead>
-          <tbody>{summary.map((s: Row) => <tr key={s.spaceId}>
-            <td><button className="cp-task-title" aria-pressed={space === s.spaceId} onClick={() => choose(s.spaceId)}>{s.name}</button><small>{s.siteId}</small></td>
-            <td>{s.total}</td><td>{s.active || '—'}</td><td>{s.quiet || '—'}</td><td>{s.dormant || '—'}</td><td>{s.failed || '—'}</td><td>{s.refused || '—'}</td><td>{s.local || '—'}</td><td>{s.shared || '—'}</td><td>{s.archived || '—'}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-      <div className="cp-filter-row">
+      <div className="cp-filter-row" ref={list}>
         <div className="cp-state-filters" aria-label="按工作空间筛选">
           <button aria-pressed={space === ALL} onClick={() => choose(ALL)}>全部工作空间</button>
           {summary.map((s: Row) => <button key={s.spaceId} aria-pressed={space === s.spaceId} onClick={() => choose(s.spaceId)}>{s.name}</button>)}
@@ -132,6 +124,17 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
       </div>
       {rows.length > shown && <p className="ca-sources-more"><button className="cp-text-button" onClick={() => setShown(n => n + PAGE)}>再显示 {Math.min(PAGE, rows.length - shown)} 条</button><span>已显示 {shown} / {rows.length}</span></p>}
       <p className="ca-note">探测从中心服务器发出，每次只读取订阅源本身，用来数条目和它们的日期。“读取失败”说的是中心读不到，写作设备上不一定读不到；“被拦截”是源明确拒绝了中心服务器，常见于拦截数据中心地址的防爬虫服务。“近 30 天”按源当前列出的条目计算，源只列最近几条时会偏少。</p>
+      <h3 className="ca-subheading">各工作空间</h3>
+      <div className="cp-table-wrap">
+        <table className="cp-demands-table" aria-label="各工作空间的源">
+          <thead><tr><th>工作空间</th><th className="cp-fit">订阅</th><th className="cp-fit">活跃</th><th className="cp-fit">更新较少</th><th className="cp-fit">久未更新</th><th className="cp-fit">读取失败</th><th className="cp-fit">被拦截</th><th className="cp-fit">本地连接器</th><th className="cp-fit">与其他空间共用</th><th className="cp-fit">已归档</th></tr></thead>
+          <tbody>{summary.map((s: Row) => <tr key={s.spaceId}>
+            <td><button className="cp-task-title" aria-pressed={space === s.spaceId} onClick={() => { choose(s.spaceId); list.current?.scrollIntoView?.({ block: 'start' }); }}>{s.name}</button><small>{s.siteId}</small></td>
+            <td>{s.total}</td><td>{s.active || '—'}</td><td>{s.quiet || '—'}</td><td>{s.dormant || '—'}</td><td>{s.failed || '—'}</td><td>{s.refused || '—'}</td><td>{s.local || '—'}</td><td>{s.shared || '—'}</td><td>{s.archived || '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <p className="ca-note">源清单是所有工作空间共用的一个文件（<code>subscriptions.json</code>）。每次上传都会整份替换中心里的清单；文件里有一条不合格，整份都不会生效。</p>
     </>}
   </section>;
 }

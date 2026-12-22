@@ -43,6 +43,8 @@ test('releases are listed newest first with their commits, and each device shows
  expect(within(rows[0]).getByRole('link',{name:'aaaaaaa'}).getAttribute('href')).toBe('https://github.com/scholay-rssd/rssd-obsidian/commit/'+'a'.repeat(40));
  expect(within(rows[0]).getByRole('link',{name:'bbbbbbb'}).getAttribute('href')).toBe('https://github.com/scholay-rssd/rssd/commit/'+'b'.repeat(40));
  const devices=screen.getByRole('table',{name:'设备'});
+ // The devices come first; the release history follows them.
+ expect(Boolean(devices.compareDocumentPosition(table)&Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
  const byName=(name:string)=>within(devices).getByText(name).closest('tr') as HTMLElement;
  // A revoked device is not listed.
  expect(within(devices).queryByText('Old laptop')).toBeNull();
