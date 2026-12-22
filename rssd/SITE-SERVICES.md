@@ -392,11 +392,13 @@ routes, as on the others, and must not follow the redirect itself.
 - A client (Clients, below) is not involved: its user signs in on the site's
   authorize page, by whichever way, and the token routes are unchanged.
 
-What is assumed about LINUX DO Connect, and not checked against its official
-documentation, is listed at the top of the sign-in part of
-`rssd/platform-linuxdo.cjs`: the three addresses, HTTP Basic on the token
-call, and the fields of the user answer. Check them when the application is
-registered.
+The three addresses and HTTP Basic on the token call are checked against
+Connect's public discovery document (2026-12-22). Still assumed, and listed at
+the top of the sign-in part of `rssd/platform-linuxdo.cjs`: the shape of the
+token and user answers (a numeric `id` that is the forum's user id), and that a
+request without `scope` is granted. A user the platform reports as not active is
+refused; `silenced` and `trust_level` are not read. One Connect application has
+one callback address, so each site registers its own application.
 
 ### Deleting an account
 

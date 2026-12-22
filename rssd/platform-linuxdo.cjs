@@ -152,17 +152,31 @@ class LinuxdoPlatform{
 }
 
 // Sign-in ("用 LINUX DO 登录"): LINUX DO Connect, the forum's OAuth service.
-// ASSUMPTIONS, not checked against the official documentation (it sits behind a
-// challenge page that automated reading does not pass). They are what two open
-// integrations do (new-api oauth/linuxdo.go, wr.do auth.config.ts). Check them
-// when the application is registered, and change them here only:
-//  - the three addresses below;
-//  - the token call is a form POST (grant_type, code, redirect_uri) with the
-//    application's id and secret as HTTP Basic, and answers JSON with access_token;
-//  - the user call takes `Authorization: Bearer <access token>` and answers JSON
-//    with a numeric `id`, a `username`, and `active`;
+// CHECKED against Connect's public discovery document
+// (https://connect.linux.do/.well-known/openid-configuration, read 2026-12-22):
+//  - the three addresses below (authorization, token and userinfo endpoints);
+//  - the token endpoint takes the application's id and secret as HTTP Basic
+//    (client_secret_basic), and the only response type is `code`;
+//  - `username` and `active` are among the claims it names.
+// And against the application form in Connect: one application has one callback
+// address, so each site registers its own.
+// STILL ASSUMED, from two open integrations (new-api oauth/linuxdo.go, wr.do
+// auth.config.ts) and not from Connect's own documentation, which sits behind a
+// challenge page. Change them here only:
+//  - the token answer is JSON with `access_token`;
+//  - the user answer has a numeric `id`, and that number is the forum's user id
+//    (the discovery document names `sub`, not `id`; whether they are the same
+//    value, and the same as a mini-app token's `sub`, is not known);
+//  - a request with no `scope` is granted (the scopes it names are openid,
+//    profile and email);
 //  - `state` comes back unchanged on the callback.
-// Not relied on: PKCE, scopes, refresh tokens, the access token's lifetime.
+// Choices: the visitor is read from the user call over TLS, not from an id_token,
+// so there is no second key set to fetch and no dependence on the shape of `sub`.
+// PKCE (S256 is supported) is not used: the application has a secret and `state`
+// is bound to the browser. `active: false` refuses the sign-in; `silenced` and
+// `trust_level` are not read, as this version does not tell forum users apart
+// by standing (an application's minimum level is set in Connect itself).
+// Not used: refresh tokens, revocation; the access token is dropped after one call.
 const CONNECT=Object.freeze({authorize:'https://connect.linux.do/oauth2/authorize',token:'https://connect.linux.do/oauth2/token',user:'https://connect.linux.do/api/user'});
 const CONNECT_FIELDS=Object.freeze({id:'id',name:'username',active:'active'});
 const MAX_ANSWER=65536;
