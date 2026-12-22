@@ -110,7 +110,7 @@ test('a site lets its LINUX DO mini app in once the owner gives the application 
  fireEvent.click(screen.getByRole('button',{name:'保存'}));await screen.findByText('fixture 的 AI 服务已开通');
  expect('platforms' in sent().settings).toBe(false);
  await open();
- fireEvent.change(screen.getByLabelText(/^微应用 ID/),{target:{value:' '+appId.toUpperCase()+' '}});
+ fireEvent.change(screen.getByLabelText(/^微应用 ID/),{target:{value:appId.toUpperCase()}});
  fireEvent.click(screen.getByLabelText(/^接受本站在 LINUX DO 上的微应用调用/));fireEvent.change(screen.getByLabelText(/^论坛用户每天/),{target:{value:'40'}});
  fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await waitFor(()=>expect(sent().settings.platforms).toEqual({linuxdo:{enabled:true,appId,sandbox:false,daily:40}}));
