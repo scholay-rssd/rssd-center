@@ -1,18 +1,30 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {settings,prepare,UsageReader,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,DEFAULTS}=require('./site-ai.cjs');
+const {settings,platformSettings,prepare,UsageReader,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,DEFAULTS}=require('./site-ai.cjs');
 
 const config=settings({models:['fast','deep'],defaultModel:'fast',maxOutputTokens:1000});
 const ask=(extra={})=>({messages:[{role:'user',content:'问'}],...extra});
 const refused=(fn,code,status)=>assert.throws(fn,error=>error.code===code&&(!status||error.status===status),code);
 
 test('settings fill in the defaults and refuse what a site may not set',()=>{
- assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:null,...DEFAULTS,maxOutputTokens:1000});
+ assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:null,...DEFAULTS,maxOutputTokens:1000,platforms:{}});
  assert.equal(settings({dailyAnonymous:0},config).dailyAnonymous,0);
  assert.deepEqual(settings({},config),config);
  for(const input of [{models:[]},{models:['a','a'],defaultModel:'a'},{models:['a'],defaultModel:'b'},{models:['a'],defaultModel:'a',perMinute:0},
   {models:['a'],defaultModel:'a',dailyAnonymous:-1},{models:['a'],defaultModel:'a',maxBodyBytes:5*1024*1024},{models:['a'],defaultModel:'a',ownKey:'yes'},
   {models:['a'],defaultModel:'a',visionModel:'b'},{models:['a'],defaultModel:'a',sealedToken:'x'},{models:['a'],defaultModel:'a',upstreamToken:'x'}])assert.throws(()=>settings(input),JSON.stringify(input));
+});
+
+test('a site lists the outside platforms it lets in, each with the application the platform assigned',()=>{
+ const appId='0195f3a0-0000-7000-8000-000000000001',first=settings({platforms:{linuxdo:{enabled:true,appId}}},config);
+ assert.deepEqual(first.platforms,{linuxdo:{enabled:true,appId,sandbox:false,daily:100}});
+ // Changing one field keeps the rest; leaving platforms out keeps them all.
+ assert.deepEqual(settings({platforms:{linuxdo:{sandbox:true,daily:0}}},first).platforms,{linuxdo:{enabled:true,appId,sandbox:true,daily:0}});
+ assert.deepEqual(settings({dailyAnonymous:1},first).platforms,first.platforms);
+ assert.deepEqual(platformSettings({}),{});
+ for(const input of [{wechat:{enabled:true,appId}},{linuxdo:{enabled:true}},{linuxdo:{enabled:true,appId:'my-app'}},{linuxdo:{enabled:'yes',appId}},{linuxdo:{appId,sandbox:1}},
+  {linuxdo:{appId,daily:-1}},{linuxdo:{appId,daily:1.5}},{linuxdo:{appId,issuer:'https://other.example'}},{linuxdo:null},[]])assert.throws(()=>platformSettings(input),JSON.stringify(input));
+ assert.throws(()=>settings({platforms:'linuxdo'},config));
 });
 
 test('a paid request uses the site\'s models and output limit',()=>{

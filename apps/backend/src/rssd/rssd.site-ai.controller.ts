@@ -24,11 +24,17 @@ export class RssdSiteAiController {
  @Post('/chat') chat(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){return this.relay('chat',siteId,req,body,res);}
  // The same relay for callers that speak the messages format.
  @Post('/messages') messages(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){return this.relay('messages',siteId,req,body,res);}
- private async relay(format:string,siteId:string,req:any,body:any,res:any){
+ // A user of an outside platform, calling from inside it with the platform's own signed identity (rssd/platform-linuxdo.cjs).
+ // The token is bound to the site's route for this platform, which is fixed here and never read from a header.
+ @Post('/platform/:platform/chat') platformChat(@Param('siteId') siteId:string,@Param('platform') platform:string,@Req() req:any,@Body() body:any,@Res() res:any){
+  return this.answer(res,signal=>this.rssd.siteAi.platformChat(siteId,platform,req.headers,body,{signal,path:'/api/ai/platform/'+platform+'/chat',query:String(req.originalUrl||req.url||'').includes('?')}));
+ }
+ private relay(format:string,siteId:string,req:any,body:any,res:any){return this.answer(res,signal=>this.rssd.siteAi.chat(siteId,req.headers,req.cookies,body,{signal,format}));}
+ private async answer(res:any,ask:(signal:AbortSignal)=>Promise<any>){
   // Stop the upstream request as soon as the visitor goes away. no-transform keeps the compression
   // middleware from holding a streamed answer back.
   const gone=new AbortController();res.on('close',()=>gone.abort());
-  const answer=await this.rssd.siteAi.chat(siteId,req.headers,req.cookies,body,{signal:gone.signal,format});
+  const answer=await ask(gone.signal);
   res.status(answer.status).set({'Content-Type':answer.contentType,'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'});res.flushHeaders();
   try{for await(const chunk of answer.stream)res.write(chunk);}catch{}finally{res.end();}
  }

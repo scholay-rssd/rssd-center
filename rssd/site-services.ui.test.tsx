@@ -98,3 +98,37 @@ test('a refusal from the Center is shown where the owner is working',async()=>{
  expect((await screen.findByRole('alert')).textContent).toBe('Set the AI upstream first');
  expect(screen.getByLabelText('可用的模型')).toBeTruthy();
 });
+
+test('a site lets its LINUX DO mini app in once the owner gives the application ID, and usage names that source',async()=>{
+ const appId='0195f3a0-0000-7000-8000-000000000001';
+ const {api,calls,state}=center({upstream:{baseUrl:'https://models.example/v1',ownKeyEndpoints:[]},sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:{workspaceId:'research',enabled:true,settings,hasUpstreamToken:true}}]});
+ render(<SiteServices api={api} registry={registry}/>);
+ const open=async()=>fireEvent.click(within((await screen.findAllByText('fixture'))[0].closest('tr')!).getByRole('button',{name:'AI 设置'}));
+ const sent=()=>calls.filter(([path,method])=>path==='/site-services/fixture/ai'&&method==='POST').at(-1)[2];
+ // Without an application ID nothing about the platform is sent.
+ await open();expect((screen.getByLabelText(/^论坛用户每天/) as HTMLInputElement).value).toBe('100');
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));await screen.findByText('fixture 的 AI 服务已开通');
+ expect('platforms' in sent().settings).toBe(false);
+ await open();
+ fireEvent.change(screen.getByLabelText(/^微应用 ID/),{target:{value:appId.toUpperCase()}});
+ fireEvent.click(screen.getByLabelText(/^接受本站在 LINUX DO 上的微应用调用/));fireEvent.change(screen.getByLabelText(/^论坛用户每天/),{target:{value:'40'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await waitFor(()=>expect(sent().settings.platforms).toEqual({linuxdo:{enabled:true,appId,sandbox:false,daily:40}}));
+ await waitFor(()=>expect(screen.queryByLabelText(/^微应用 ID/)).toBeNull());
+ // What was saved is shown again, and the sandbox is a switch of its own.
+ await open();
+ expect((screen.getByLabelText(/^微应用 ID/) as HTMLInputElement).value).toBe(appId);expect((screen.getByLabelText(/^放行沙箱里的调用/) as HTMLInputElement).checked).toBe(false);
+ fireEvent.click(screen.getByLabelText(/^放行沙箱里的调用/));fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await waitFor(()=>expect(state.sites[0].ai.settings.platforms.linuxdo).toEqual({enabled:true,appId,sandbox:true,daily:40}));
+});
+test('usage tells a platform\'s users from visitors and accounts, also on rows from before callers had a kind',async()=>{
+ const {api}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:{workspaceId:'research',enabled:true,settings,hasUpstreamToken:true}}]});
+ const usage=[{day:'2026-12-22',model:'fast',signedIn:false,callerKind:'platform:linuxdo',ownKey:false,requests:7,callers:2,inputTokens:1,outputTokens:1},
+  {day:'2026-12-22',model:'fast',signedIn:false,callerKind:'platform:linuxdo',ownKey:true,requests:1,callers:1,inputTokens:1,outputTokens:1},
+  {day:'2026-12-22',model:'fast',signedIn:false,callerKind:'visitor',ownKey:false,requests:1,callers:1,inputTokens:1,outputTokens:1},
+  {day:'2026-12-01',model:'fast',signedIn:true,ownKey:false,requests:1,callers:1,inputTokens:1,outputTokens:1}];
+ render(<SiteServices api={async(path:string,...rest:any[])=>path.endsWith('/ai/usage?days=30')?{siteId:'fixture',days:30,usage}:(api as any)(path,...rest)} registry={registry}/>);
+ fireEvent.click(within((await screen.findAllByText('fixture'))[0].closest('tr')!).getByRole('button',{name:'用量'}));
+ await screen.findByText('LINUX DO 微应用用户');
+ for(const text of ['自带密钥 · LINUX DO 微应用用户','匿名访客','登录用户'])expect(screen.getByText(text)).toBeTruthy();
+});

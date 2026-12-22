@@ -101,6 +101,26 @@ test('site AI HTTP streams an answer as it arrives, stops the upstream when the 
  assert.equal(refusedMessages.status,429);assert.deepEqual(await refusedMessages.json(),{type:'error',error:{type:'rate_limit_error',code:'ai_daily_limit',message:'今天的次数已用完，请明天再来'}});
  assert.deepEqual(formats,['chat','chat','chat','messages']);
 });
+test('site AI HTTP gives a platform\'s users their own route, bound to the site\'s fixed path and to no query',async t=>{
+ const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');const seen=[];
+ const service={siteAi:{platformChat:async(site,platform,headers,body,{signal,path,query})=>{
+  seen.push({site,platform,authorization:headers.authorization,path,query,signal:signal instanceof AbortSignal});
+  if(body.refuse)throw new ProtocolError('授权校验没有通过，请刷新页面后再试',401,'platform_auth_failed');
+  return {status:200,contentType:'text/event-stream',stream:(async function*(){yield new TextEncoder().encode('data: [DONE]\n\n');})()};
+ }}};
+ const module=await Test.createTestingModule({controllers:[RssdSiteAiController],providers:[{provide:RssdService,useValue:service}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());
+ await app.listen(0,'127.0.0.1');t.after(()=>app.close());const base=await app.getUrl()+'/rssd/public/v1/sites/fixture/ai/platform/linuxdo/chat';
+ const headers={'content-type':'application/json',authorization:'Bearer forum.token.value',host:'attacker.example','x-forwarded-host':'attacker.example'};
+ const answer=await fetch(base,{method:'POST',headers,body:JSON.stringify({messages:[{role:'user',content:'问'}],stream:true})});
+ assert.equal(answer.status,200);assert.equal(answer.headers.get('x-accel-buffering'),'no');assert.equal(await answer.text(),'data: [DONE]\n\n');
+ await fetch(base+'?room=1',{method:'POST',headers,body:'{}'});
+ assert.deepEqual(seen,[false,true].map(query=>({site:'fixture',platform:'linuxdo',authorization:'Bearer forum.token.value',path:'/api/ai/platform/linuxdo/chat',query,signal:true})));
+ const refused=await fetch(base,{method:'POST',headers,body:JSON.stringify({refuse:true})});
+ assert.equal(refused.status,401);assert.equal(refused.headers.get('cache-control'),'no-store');assert.deepEqual(await refused.json(),{error:{code:'platform_auth_failed',message:'授权校验没有通过，请刷新页面后再试'}});
+ // The platform's route takes no other method, and the pages' routes are not reached through it.
+ assert.equal((await fetch(base,{headers})).status,404);
+});
 test('HTTP schedule and grant writes return 403 from coordination, not from MCP listing',async t=>{
  const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');
  const coordination={

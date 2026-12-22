@@ -333,6 +333,9 @@ CREATE TABLE IF NOT EXISTS rssd_ai_usage (
  requests INTEGER NOT NULL DEFAULT 0,"inputTokens" BIGINT NOT NULL DEFAULT 0,"outputTokens" BIGINT NOT NULL DEFAULT 0,
  PRIMARY KEY ("siteId",day,subject,model,"ownKey")
 );
+-- Who a count belongs to: 'visitor', 'account', or 'platform:ID' for a user of an outside platform
+-- (rssd/platform-linuxdo.cjs). Rows from before this column are a visitor's or an account's, by "signedIn".
+ALTER TABLE rssd_ai_usage ADD COLUMN IF NOT EXISTS "callerKind" TEXT;
 -- Site accounts (rssd/site-accounts.cjs). A pool's sites share its accounts.
 CREATE TABLE IF NOT EXISTS rssd_account_pools (
  "orgId" TEXT NOT NULL,id TEXT NOT NULL,"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",id)
