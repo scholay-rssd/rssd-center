@@ -219,20 +219,20 @@ async function forumSetup({platform={},settings={},bound}={}){
 test('a platform user is known by the platform\'s signed identity alone and has an allowance of their own',async()=>{
  const f=await forumSetup({platform:{daily:2},settings:{dailyAnonymous:0,dailyAnonymousPerAddress:1}});
  // No visitor cookie, CSRF value or site Origin: the forum's pages call from the forum's origin.
- const answer=await f.ask(f.token(),{extra:{origin:'https://linux.do'},body:{model:'whatever'}});
+ const answer=await f.ask(f.token({sub:'31415926535897'}),{extra:{origin:'https://linux.do'},body:{model:'whatever'}});
  assert.match(await read(answer),/好/);
  assert.equal(f.model.calls[0].body.model,'fast');assert.equal(f.model.calls[0].authorization,'Bearer sk-site-upstream-token');
  // The same token serves again until it expires: one question is several requests.
- const token=f.token();await read(await f.ask(token));
+ const token=f.token({sub:'31415926535897'});await read(await f.ask(token));
  await refused(f.ask(token),'ai_daily_limit',429);
  // Another forum user, from the same address, has their own count; the cap on anonymous visitors by address is not theirs.
- await read(await f.ask(f.token({sub:'777'})));await read(await f.ask(f.token({sub:'777'}),{ip:'198.51.100.9'}));
- await refused(f.ask(f.token({sub:'777'})),'ai_daily_limit',429);
+ await read(await f.ask(f.token({sub:'27182818284590'})));await read(await f.ask(f.token({sub:'27182818284590'}),{ip:'198.51.100.9'}));
+ await refused(f.ask(f.token({sub:'27182818284590'})),'ai_daily_limit',429);
  const usage=(await f.ai.usage(f.owner,f.siteId)).usage;
  assert.deepEqual(usage.map(row=>[row.callerKind,row.signedIn,row.requests,row.callers]),[['platform:linuxdo',false,4,2]]);
- // Nothing stored names the forum user.
+ // Nothing stored names the forum user. The numbers are long so that a hash or a time cannot hold one by chance.
  const stored=JSON.stringify([await db.$queryRawUnsafe('SELECT * FROM rssd_ai_usage WHERE "siteId"=$1',f.siteId),await db.$queryRawUnsafe('SELECT * FROM rssd_service_guard WHERE "siteId"=$1',f.siteId)]);
- assert(!stored.includes('12345')&&!stored.includes('777'));
+ assert(!stored.includes('31415926535897')&&!stored.includes('27182818284590'));
  assert.deepEqual(f.jwks,['https://linux.do/mini-app-api/jwks']);
 });
 
