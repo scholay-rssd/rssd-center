@@ -85,10 +85,10 @@ export default function ChannelsPreview({
             <tr>
               <th>{tr("平台与账号")}</th>
               <th>{tr("连接状态")}</th>
-              <th>{tr("内容来源")}</th>
-              <th>{tr("待发布")}</th>
-              <th>{tr("待处理")}</th>
-              <th>{tr("操作")}</th>
+              <th className="cp-fit">{tr("内容来源")}</th>
+              <th className="cp-fit">{tr("待发布")}</th>
+              <th className="cp-fit">{tr("待处理")}</th>
+              <th className="cp-fit">{tr("操作")}</th>
             </tr>
           </thead>
           <tbody>

@@ -93,7 +93,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
       </dl>
       <div className="cp-table-wrap">
         <table className="cp-demands-table" aria-label="各工作空间的源">
-          <thead><tr><th>工作空间</th><th>订阅</th><th>活跃</th><th>更新较少</th><th>久未更新</th><th>读取失败</th><th>被拦截</th><th>本地连接器</th><th>与其他空间共用</th><th>已归档</th></tr></thead>
+          <thead><tr><th>工作空间</th><th className="cp-fit">订阅</th><th className="cp-fit">活跃</th><th className="cp-fit">更新较少</th><th className="cp-fit">久未更新</th><th className="cp-fit">读取失败</th><th className="cp-fit">被拦截</th><th className="cp-fit">本地连接器</th><th className="cp-fit">与其他空间共用</th><th className="cp-fit">已归档</th></tr></thead>
           <tbody>{summary.map((s: Row) => <tr key={s.spaceId}>
             <td><button className="cp-task-title" aria-pressed={space === s.spaceId} onClick={() => choose(s.spaceId)}>{s.name}</button><small>{s.siteId}</small></td>
             <td>{s.total}</td><td>{s.active || '—'}</td><td>{s.quiet || '—'}</td><td>{s.dormant || '—'}</td><td>{s.failed || '—'}</td><td>{s.refused || '—'}</td><td>{s.local || '—'}</td><td>{s.shared || '—'}</td><td>{s.archived || '—'}</td>
@@ -115,7 +115,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
       </div>
       <div className="cp-table-wrap">
         <table className="cp-demands-table ca-sources-list" aria-label="源">
-          <thead><tr><th>源</th><th>工作空间</th><th>分组</th><th>活性</th><th>最近更新</th><th>近 30 天</th><th>共用</th></tr></thead>
+          <thead><tr><th>源</th><th className="cp-fit">工作空间</th><th className="cp-fit">分组</th><th className="cp-fit">活性</th><th className="cp-fit">最近更新</th><th className="cp-fit">近 30 天</th><th>共用</th></tr></thead>
           <tbody>{rows.slice(0, shown).map((feed: Row) => { const check: Row | null = feed.check; return <tr key={feed.spaceId + ':' + feed.id}>
             <td>{feed.siteUrl ? <a href={feed.siteUrl} target="_blank" rel="noreferrer"><strong>{feed.title}</strong></a> : <strong>{feed.title}</strong>}{feed.sourceType === 'podcast' && <span className="cp-state"> 播客</span>}{feed.archived && <span className="cp-state"> 已归档</span>}<small>{feed.url}</small></td>
             <td>{feed.spaceName}</td>

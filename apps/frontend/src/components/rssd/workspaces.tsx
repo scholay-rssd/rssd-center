@@ -49,7 +49,7 @@ function WorkspaceBoard({ api, workspace, overview, onGoals }: { api: RssdApi; w
     <div className="cp-section-heading"><h3>栏目</h3>{onGoals && <button className="cp-text-button" onClick={() => onGoals(workspace.id)}>调整生产目标</button>}</div>
     <div className="cp-table-wrap">
       <table className="cp-demands-table" aria-label="栏目">
-        <thead><tr><th>栏目</th><th>本周期目标</th><th>已交稿</th><th>在途</th><th>人格</th><th>发布去向</th></tr></thead>
+        <thead><tr><th>栏目</th><th className="cp-fit">本周期目标</th><th className="cp-fit">已交稿</th><th className="cp-fit">在途</th><th className="cp-fit">人格</th><th>发布去向</th></tr></thead>
         <tbody>{workspace.sections.map((s: Row) => {
           const goals = state.goals.filter(g => g.sectionId === s.id), sum = (key: string) => goals.reduce((n, g) => n + (g[key] || 0), 0);
           return <tr key={s.id}>
@@ -66,7 +66,7 @@ function WorkspaceBoard({ api, workspace, overview, onGoals }: { api: RssdApi; w
     <div className="cp-section-heading"><h3>正在进行的需求</h3></div>
     <div className="cp-table-wrap">
       <table className="cp-demands-table" aria-label="正在进行的需求">
-        <thead><tr><th>选题</th><th>栏目</th><th>状态</th><th>执行设备</th><th>最近变动</th></tr></thead>
+        <thead><tr><th>选题</th><th className="cp-fit">栏目</th><th className="cp-fit">状态</th><th className="cp-fit">执行设备</th><th className="cp-fit">最近变动</th></tr></thead>
         <tbody>{(hand || []).map(d => <tr key={d.id}>
           <td><strong>{d.title}</strong></td><td>{sectionName(d.sectionId)}</td>
           <td><span className={'cp-state cp-' + d.state}>{demandStates[d.state] || d.state}</span></td>
@@ -79,7 +79,7 @@ function WorkspaceBoard({ api, workspace, overview, onGoals }: { api: RssdApi; w
     <div className="cp-section-heading"><h3>最近发布</h3></div>
     <div className="cp-table-wrap">
       <table className="cp-demands-table" aria-label="最近发布">
-        <thead><tr><th>作品</th><th>语言</th><th>去向</th><th>状态</th><th>时间</th></tr></thead>
+        <thead><tr><th>作品</th><th className="cp-fit">语言</th><th className="cp-fit">去向</th><th className="cp-fit">状态</th><th className="cp-fit">时间</th></tr></thead>
         <tbody>{(published || []).map(row => <tr key={row.id}>
           <td><strong>{row.title || row.workId}</strong>{row.error && <small>{typeof row.error === 'string' ? row.error : row.error.message}</small>}</td><td>{row.locale}</td><td>{row.destinationId}</td>
           <td><span className={'cp-state' + (row.state === 'failed' ? ' cp-blocked' : '')}>{publicationStates[row.state] || row.state}</span></td>
@@ -103,7 +103,7 @@ export function WorkspacesBoard({ api, registry, overview = null, reload, onGoal
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     {!active && <div className="cp-table-wrap">
       <table className="cp-demands-table" aria-label="工作空间">
-        <thead><tr><th>工作空间</th><th>栏目</th><th>本周期交稿</th><th>待领取</th><th>进行中</th><th>待处理</th><th>作品</th><th>操作</th></tr></thead>
+        <thead><tr><th>工作空间</th><th>栏目</th><th className="cp-fit">本周期交稿</th><th className="cp-fit">待领取</th><th className="cp-fit">进行中</th><th className="cp-fit">待处理</th><th className="cp-fit">作品</th><th className="cp-fit">操作</th></tr></thead>
         <tbody>{registry.map(w => {
           const state = standing(overview, w.id), figure = (n: number | string) => overview ? n : '…';
           return <tr key={w.id}>

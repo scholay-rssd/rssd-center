@@ -344,6 +344,13 @@
   gap: 18px;
   margin: 27px 0 19px;
 }
+/* A page begins at the main area's own padding, whatever its first block is. */
+.cp-section-heading:first-child {
+  margin-top: 0;
+}
+.cp-overview-columns .cp-section-heading:first-child {
+  margin-top: 27px;
+}
 .cp-section-heading p {
   font-size: 12px;
   color: var(--muted);
@@ -444,13 +451,13 @@
   font-size: 11px;
   font-weight: 400;
   color: var(--muted);
-  padding: 12px 10px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--cp-line);
   white-space: nowrap;
 }
 .center-preview td {
   font-size: 12px;
-  padding: 15px 10px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--cp-line);
   vertical-align: middle;
 }
@@ -464,6 +471,26 @@
 }
 .center-preview tbody tr:hover {
   background: var(--cp-soft);
+}
+/* Column widths. A table fills its page. A column marked cp-fit is as wide as
+   its content and never wraps (numbers, dates, states, actions); the columns
+   left unmarked share what remains, so the slack goes to names and free text
+   and a column keeps its width while the rows under it change. */
+.center-preview th.cp-fit {
+  width: 1%;
+}
+.center-preview table:has(th.cp-fit:nth-child(2)) td:nth-child(2),
+.center-preview table:has(th.cp-fit:nth-child(3)) td:nth-child(3),
+.center-preview table:has(th.cp-fit:nth-child(4)) td:nth-child(4),
+.center-preview table:has(th.cp-fit:nth-child(5)) td:nth-child(5),
+.center-preview table:has(th.cp-fit:nth-child(6)) td:nth-child(6),
+.center-preview table:has(th.cp-fit:nth-child(7)) td:nth-child(7),
+.center-preview table:has(th.cp-fit:nth-child(8)) td:nth-child(8),
+.center-preview table:has(th.cp-fit:nth-child(9)) td:nth-child(9),
+.center-preview table:has(th.cp-fit:nth-child(10)) td:nth-child(10),
+.center-preview table:has(th.cp-fit:nth-child(11)) td:nth-child(11),
+.center-preview table:has(th.cp-fit:nth-child(12)) td:nth-child(12) {
+  white-space: nowrap;
 }
 .cp-space-table {
   min-width: 540px;
@@ -658,9 +685,6 @@
 }
 .cp-demands-table {
   min-width: 850px;
-}
-.cp-demands-table th:first-child {
-  width: 41%;
 }
 .cp-demands-table td > small {
   display: block;
@@ -1853,10 +1877,18 @@
   font-size: 12px;
   color: var(--muted, #777);
 }
+/* Page widths. A page has one width and everything on it runs to that edge:
+   the wide one for lists, boards and the calendar, the narrow one for pages
+   that are mostly text and forms. */
 .cp-main {
+  --cp-page: 1360px;
+  --cp-form: 720px;
   min-width: 0;
-  max-width: 1360px;
+  max-width: var(--cp-page);
   padding: 30px 36px 48px;
+}
+.cp-main:is([data-tab="settings"], [data-tab="templates"], [data-tab="plugins"]) {
+  --cp-page: 1080px;
 }
 .cp-main > .cp-notice:first-child {
   margin-top: 0;

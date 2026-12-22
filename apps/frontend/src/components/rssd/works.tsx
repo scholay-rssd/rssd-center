@@ -121,7 +121,7 @@ export function WorksPanel({ api, registry, initialWorkspace, onDeriveDemand }: 
       {savedDrafts.length > 0 && <details className="ca-card"><summary>此浏览器保留的草稿</summary>{savedDrafts.map(([id, d]) => <p key={id}><button className="cp-text-button" onClick={() => restoreDraft(d)}>{d.title || '未命名作品'} · {d.language}</button><span className="cp-muted"> {when(d.savedAt)}</span></p>)}</details>}
       <div className="cp-table-wrap" aria-busy={listLoading}>
         <table className="cp-demands-table">
-          <thead><tr><th>作品</th><th>语言与版本</th><th>工作空间</th><th>最近更新</th></tr></thead>
+          <thead><tr><th>作品</th><th>语言与版本</th><th className="cp-fit">工作空间</th><th className="cp-fit">最近更新</th></tr></thead>
           <tbody>{rows.map(row => <tr key={row.id}>
             <td><button className="cp-task-title" disabled={locked} onClick={() => void action(() => openWork(row.id))}>{row.editions[0]?.title || '未命名作品'}</button></td>
             <td>{row.editions.map((e: Row) => `${e.locale} · v${e.revision}`).join(' / ')}</td>

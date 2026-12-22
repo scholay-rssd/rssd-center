@@ -42,7 +42,7 @@ function Devices({ api, registry }: { api: RssdApi; registry: Row[] }) {
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>设备</th><th>状态</th><th>权限</th><th>最后连接</th><th>操作</th></tr></thead>
+        <thead><tr><th>设备</th><th className="cp-fit">状态</th><th>权限</th><th className="cp-fit">最后连接</th><th className="cp-fit">操作</th></tr></thead>
         <tbody>{shown.map(row => <tr key={row.id}>
           <td><strong>{row.name}</strong>{row.details?.message && <small>{row.details.message}</small>}</td>
           <td><span className="cp-state">{row.revokedAt ? '已撤销' : stateNames[row.state] || row.state}</span></td>

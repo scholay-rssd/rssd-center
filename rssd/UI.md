@@ -75,6 +75,27 @@ The view's classes are `cp-*`; forms, lists and the editor of the Center's own
 screens use `ca-*` in `center-admin.css`. Light/dark is the `mode` cookie and a
 class on `<body>` (`mode.ts`), toggled from the top bar.
 
+## Layout
+
+Widths and spacing are decided in three places, not block by block:
+
+- **The page.** `.cp-main` carries `data-tab` and sets `--cp-page`: 1360px for
+  lists, boards and the calendar, 1080px for the pages that are mostly text and
+  forms (settings, writing templates, plugins and devices). Everything on a
+  page runs to that edge. A new tab is wide unless it is added to the narrow
+  rule in `preview.css`.
+- **Forms and prose.** `.ca-wide`, `.ca-card` and `.ca-facts` share one measure,
+  `--cp-form` (720px). Do not give a block a `max-width` of its own.
+- **Tables.** A table fills its page. Mark a column `<th className="cp-fit">`
+  when its cells are short and must not wrap (numbers, dates, states, actions):
+  it takes the width of its content. Unmarked columns share what remains, so
+  leave names and free text unmarked. Do not set column widths in percent.
+
+A page starts at the main area's padding whatever its first block is, so a page
+heading needs no top margin of its own. A second section on a page gets its gap
+from being a `<section>` inside the panel; a table's subheading is
+`.ca-subheading`. Inline `style` margins are not used for either.
+
 ## Links
 
 `?view=overview|demands|works|calendar|channels|workspaces|personas|sources|labels|hot|metrics|templates|plugins|settings`

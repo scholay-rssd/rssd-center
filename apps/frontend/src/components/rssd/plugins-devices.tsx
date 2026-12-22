@@ -70,7 +70,7 @@ export function PluginsDevices({ api }: { api: RssdApi }) {
       <h3 className="ca-subheading">已发布的插件版本</h3>
       {history.releases.length ? <div className="cp-table-wrap">
         <table className="cp-demands-table ca-plugin-releases" aria-label="已发布的插件版本">
-          <thead><tr><th>版本</th><th>发布时间</th><th>插件提交</th><th>rssd 提交</th><th>最低 Obsidian 版本</th><th>使用中</th></tr></thead>
+          <thead><tr><th>版本</th><th className="cp-fit">发布时间</th><th className="cp-fit">插件提交</th><th className="cp-fit">rssd 提交</th><th className="cp-fit">最低 Obsidian 版本</th><th className="cp-fit">使用中</th></tr></thead>
           <tbody>{history.releases.map(release => <tr key={release.version}>
             <td><strong>{release.version}</strong>{release.version === latest && <span className="cp-state">最新</span>}</td>
             <td><time>{when(release.publishedAt)}</time></td>
@@ -84,7 +84,7 @@ export function PluginsDevices({ api }: { api: RssdApi }) {
       <h3 className="ca-subheading">设备</h3>
       {devices.length ? <div className="cp-table-wrap">
         <table className="cp-demands-table ca-plugin-devices" aria-label="设备">
-          <thead><tr><th>设备</th><th>运行</th><th>版本</th><th>上报时间</th><th>最后心跳</th></tr></thead>
+          <thead><tr><th>设备</th><th>运行</th><th className="cp-fit">版本</th><th className="cp-fit">上报时间</th><th className="cp-fit">最后心跳</th></tr></thead>
           <tbody>{devices.map(device => {
             const client = device.client, standing = client?.kind === 'obsidian' ? pluginStanding(client.version, latest) : '';
             return <tr key={device.id}>

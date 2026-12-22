@@ -100,11 +100,11 @@ export default function DemandsTab({
           <thead>
             <tr>
               <th>{tr("选题与栏目")}</th>
-              <th>{tr("任务")}</th>
-              <th>{tr("状态")}</th>
-              <th>{tr("计划交稿")}</th>
-              <th>{tr("执行设备")}</th>
-              <th>{tr("优先级")}</th>
+              <th className="cp-fit">{tr("任务")}</th>
+              <th className="cp-fit">{tr("状态")}</th>
+              <th className="cp-fit">{tr("计划交稿")}</th>
+              <th className="cp-fit">{tr("执行设备")}</th>
+              <th className="cp-fit">{tr("优先级")}</th>
             </tr>
           </thead>
           <tbody>
