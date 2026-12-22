@@ -19,6 +19,19 @@ export class RssdSiteAccountController {
   if(result.clearCookie)res.clearCookie(result.clearCookie,{httpOnly:true,secure:true,sameSite:'lax',path:'/'});
   res.json(result.body);
  }
+ // A sign-in with an outside platform is two addresses the browser itself opens, so they answer with a redirect.
+ // The cookie that holds such a sign-in together lasts ten minutes and comes back on the platform's redirect (SameSite=Lax).
+ private go(res:any,result:any){
+  res.set('Cache-Control','no-store');
+  if(result.oauthCookie)res.cookie(result.oauthCookie.name,result.oauthCookie.value,{httpOnly:true,secure:true,sameSite:'lax',path:'/',maxAge:result.oauthCookie.maxAge});
+  if(result.clearOauth)res.clearCookie(result.clearOauth,{httpOnly:true,secure:true,sameSite:'lax',path:'/'});
+  if(result.sessionCookie)res.cookie(result.sessionCookie.name,result.sessionCookie.value,{httpOnly:true,secure:true,sameSite:'lax',path:'/',maxAge:result.sessionCookie.maxAge});
+  res.redirect(302,result.redirect);
+ }
+ @Get('/oauth/:platform/start') async oauthStart(@Param('siteId') siteId:string,@Param('platform') platform:string,@Req() req:any,@Res() res:any){this.go(res,await this.rssd.siteAccounts.oauthStart(siteId,platform,req.headers,req.cookies,req.query));}
+ @Get('/oauth/:platform/callback') async oauthCallback(@Param('siteId') siteId:string,@Param('platform') platform:string,@Req() req:any,@Res() res:any){this.go(res,await this.rssd.siteAccounts.oauthCallback(siteId,platform,req.headers,req.cookies,req.query));}
+ // An account that came in through a platform adds an address and a password.
+ @Post('/credentials') async credentials(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.credentials(siteId,req.headers,req.cookies,body));}
  @Get('/session') async session(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.session(siteId,req.headers,req.cookies));}
  @Post('/register') async register(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.register(siteId,req.headers,req.cookies,body));}
  @Post('/sign-in') async signIn(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.signIn(siteId,req.headers,req.cookies,body));}

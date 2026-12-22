@@ -3,7 +3,8 @@
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {Pool}=require('pg');
 const {RssdStore}=require('./store.cjs'),{SiteServices}=require('./site-services.cjs'),{SiteAi}=require('./site-ai.cjs');
-const {SiteAccounts,hashPassword,verifyPassword,email,cookieName,redirectUri,challengeOf}=require('./site-accounts.cjs');
+const {SiteAccounts,hashPassword,verifyPassword,email,cookieName,redirectUri,challengeOf,oauthCookieName,returnPath,settings:accountSettings}=require('./site-accounts.cjs');
+const protocol=require('./protocol.cjs');
 const SECRET='test encryption key '.repeat(3),NOW=Date.parse('2026-12-14T04:00:00Z'),HOME='https://site.example',PASSWORD='correct horse battery';
 let pool,db,store;
 before(async()=>{
@@ -22,20 +23,21 @@ const newSite=()=>'s'+randomUUID().replace(/-/g,'').slice(0,20);
 const address=()=>'reader-'+randomUUID().slice(0,8)+'@mail.example';
 
 // One organization with one site whose account service is on, and browsers that have opened a session.
-async function setup({registration=true,mailer=null}={}){
+async function setup({registration=true,mailer=null,connects}={}){
  const owner={orgId:randomUUID(),userId:'owner',admin:true,workspaceIds:null};
  let now=NOW;
  await store.saveWorkspace(owner,{id:'research',name:'Research',sections:[{id:'methods',name:'Methods',policy:{version:1,targets:[]}}]});
- const services=new SiteServices(store,{secret:SECRET,now:()=>now}),accounts=new SiteAccounts(store,services,{mailer});
- const site=async(pool='readers',settings={})=>{
+ const services=new SiteServices(store,{secret:SECRET,now:()=>now}),accounts=new SiteAccounts(store,services,{mailer,...(connects?{connects}:{})});
+ const site=async(pool='readers',settings={},more={})=>{
   const siteId=newSite(),access=await services.saveAccess(owner,siteId,{home:HOME,timezone:'Asia/Shanghai'});
-  await accounts.save(owner,siteId,{workspaceId:'research',enabled:true,settings:{pool,registration,...settings}});
+  await accounts.save(owner,siteId,{workspaceId:'research',enabled:true,settings:{pool,registration,...settings},...more});
   const proxy=(ip='203.0.113.7')=>({'x-rssd-site-token':access.token,'x-rssd-client-ip':ip});
   // A browser keeps its cookies between calls, as a real one does.
   const browser=async(ip)=>{
    const opened=await accounts.session(siteId,proxy(ip),{}),cookies={[opened.cookie.name]:opened.cookie.value};
    const headers=(extra={})=>({...proxy(ip),origin:HOME,'x-rssd-csrf':opened.body.csrf,...extra});
-   const keep=result=>{if(result.sessionCookie)cookies[result.sessionCookie.name]=result.sessionCookie.value;if(result.clearCookie)delete cookies[result.clearCookie];return result;};
+   const keep=result=>{if(result.sessionCookie)cookies[result.sessionCookie.name]=result.sessionCookie.value;if(result.clearCookie)delete cookies[result.clearCookie];
+    if(result.oauthCookie)cookies[result.oauthCookie.name]=result.oauthCookie.value;if(result.clearOauth)delete cookies[result.clearOauth];return result;};
    return {cookies,headers,csrf:opened.body.csrf,
     session:()=>accounts.session(siteId,proxy(ip),cookies),
     register:async(body,extra)=>keep(await accounts.register(siteId,headers(extra),cookies,body)),
@@ -45,6 +47,10 @@ async function setup({registration=true,mailer=null}={}){
     resetPassword:async body=>keep(await accounts.resetPassword(siteId,headers(),cookies,body)),
     deleteAccount:async(body,extra)=>keep(await accounts.deleteAccount(siteId,headers(extra),cookies,body)),
     emailCode:body=>accounts.emailCode(siteId,headers(),cookies,body),
+    // The two addresses of a platform sign-in are opened by the browser itself: no page, no CSRF value.
+    oauthStart:async(query={},platform='linuxdo')=>keep(await accounts.oauthStart(siteId,platform,proxy(ip),cookies,query)),
+    oauthCallback:async(query,platform='linuxdo')=>keep(await accounts.oauthCallback(siteId,platform,proxy(ip),cookies,query)),
+    credentials:body=>accounts.credentials(siteId,headers(),cookies,body),
     authorizeCheck:body=>accounts.authorizeCheck(siteId,headers(),cookies,body),
     authorize:(body,extra)=>accounts.authorize(siteId,headers(extra),cookies,body)};
   };
@@ -66,11 +72,11 @@ test('a password is stored as a salted hash and checked against it',async()=>{
 
 test('a visitor registers, is signed in at once, and signs out and in again',async()=>{
  const f=await setup(),site=await f.site(),browser=await site.browser(),mail=address();
- assert.deepEqual((await browser.session()).body,{csrf:browser.csrf,signedIn:false,account:null,registration:true,emailCodes:false});
+ assert.deepEqual((await browser.session()).body,{csrf:browser.csrf,signedIn:false,account:null,registration:true,emailCodes:false,providers:[]});
  const made=await browser.register({email:' '+mail.toUpperCase()+' ',password:PASSWORD});
  assert.deepEqual(made.body,{signedIn:true,account:{email:mail}});
  assert.equal(made.sessionCookie.name,cookieName(site.siteId));assert.match(made.sessionCookie.value,/^rssd_acct_[-_A-Za-z0-9]{43}$/);assert.equal(made.sessionCookie.maxAge,60*86400000);
- assert.deepEqual((await browser.session()).body.account,{email:mail});
+ assert.deepEqual((await browser.session()).body.account,{email:mail,identities:[]});
  // Nothing that signs a visitor in is stored as it is.
  const stored=JSON.stringify(await db.$queryRawUnsafe('SELECT * FROM rssd_accounts a JOIN rssd_account_sessions s ON s."accountId"=a.id WHERE a.email=$1',mail));
  assert(!stored.includes(PASSWORD)&&!stored.includes(made.sessionCookie.value));
@@ -231,11 +237,11 @@ test('sites in one pool share accounts but not sessions, and pools are apart',as
  assert.deepEqual(overview.pools.map(pool=>[pool.id,pool.accounts,pool.sites.sort()]),[['others',1,[apart.siteId]],['readers',1,[one.siteId,two.siteId].sort()]]);
  assert.deepEqual(overview.recent.map(row=>row.email),[mail,mail]);
  assert(!JSON.stringify(overview).includes('scrypt'));
- assert.deepEqual(overview.sites.find(site=>site.siteId===one.siteId).account,{workspaceId:'research',enabled:true,settings:{clients:[],pool:'readers',registration:true,emailCodes:false,mailName:null}});
+ assert.deepEqual(overview.sites.find(site=>site.siteId===one.siteId).account,{workspaceId:'research',enabled:true,settings:{clients:[],pool:'readers',registration:true,emailCodes:false,mailName:null,identities:{}},hasIdentitySecret:{}});
  await refused(f.accounts.save(f.owner,one.siteId,{settings:{pool:'others'}}),'account_pool_fixed',409);
  await refused(f.accounts.save(f.owner,one.siteId,{settings:{anything:1}}),'invalid_request',400);
  // Changing one setting keeps the other.
- assert.deepEqual((await f.accounts.save(f.owner,one.siteId,{settings:{registration:false}})).settings,{pool:'readers',registration:false,clients:[],emailCodes:false,mailName:null});
+ assert.deepEqual((await f.accounts.save(f.owner,one.siteId,{settings:{registration:false}})).settings,{pool:'readers',registration:false,clients:[],emailCodes:false,mailName:null,identities:{}});
  await refused(f.accounts.find(f.owner,{email:'not an address'}),'invalid_request',400);
  // Another organization sees and reaches none of it.
  const stranger={orgId:randomUUID(),userId:'other',admin:true,workspaceIds:null},id=await accountId(f,mail);
@@ -319,7 +325,7 @@ test('a client is sent back only to its own scheme or to the device itself',()=>
 test('the owner lists a site\'s clients, and the list is checked',async()=>{
  const f=await setup(),site=await f.site();
  const saved=await f.accounts.save(f.owner,site.siteId,{settings:{clients:[CLIENT]}});
- assert.deepEqual(saved.settings,{pool:'readers',registration:true,clients:[CLIENT],emailCodes:false,mailName:null});
+ assert.deepEqual(saved.settings,{pool:'readers',registration:true,clients:[CLIENT],emailCodes:false,mailName:null,identities:{}});
  // Other settings keep the list.
  assert.deepEqual((await f.accounts.save(f.owner,site.siteId,{settings:{registration:false}})).settings.clients,[CLIENT]);
  for(const bad of [[{...CLIENT,redirectUris:['https://evil.example/cb']}],[{...CLIENT,redirectUris:[]}],[{...CLIENT,id:'Bad Id'}],[CLIENT,CLIENT],[{...CLIENT,secret:'x'}],[{...CLIENT,name:'a | b'}],'ime'])
@@ -640,4 +646,259 @@ test('the sender name is checked, kept and cleared',async()=>{
  assert.equal((await f.accounts.save(f.owner,site.siteId,{settings:{mailName:''}})).settings.mailName,null);
  const overview=await f.accounts.overview(f.owner);assert.equal(overview.mail,true);
  assert.equal(overview.sites.find(row=>row.siteId===site.siteId).account.settings.emailCodes,true);
+});
+
+// --- sign-in with an outside platform ---------------------------------
+// A platform that knows the people it was told about, by the code it would hand each of them.
+function platform(){
+ const people=new Map(),calls=[];
+ return {name:'LINUX DO',calls,grant(who){const code='code-'+randomUUID();people.set(code,who);return code;},
+  authorizeUrl:({clientId,redirectUri,state})=>'https://forum.example/authorize?'+new URLSearchParams({client_id:clientId,redirect_uri:redirectUri,state}),
+  profile:async input=>{calls.push(input);const who=people.get(input.code);people.delete(input.code);if(!who)protocol.fail('LINUX DO 登录没有完成，请再试一次',502,'account_identity_failed');return {active:true,...who};}};
+}
+const LINUXDO={identities:{linuxdo:{enabled:true,clientId:'client-fixture'}}},SECRET_OF={identitySecrets:{linuxdo:'connect-secret-fixture'}};
+async function forumSite(options={},settings={}){
+ const forum=platform(),f=await setup({connects:{linuxdo:forum},...options}),site=await f.site('readers',{...LINUXDO,...settings},SECRET_OF);
+ // A whole sign-in: to the platform, agreed there as `who`, and back.
+ const through=async(browser,who,query={})=>{
+  const started=await browser.oauthStart(query),state=new URL(started.redirect).searchParams.get('state');
+  return browser.oauthCallback({code:forum.grant(who),state});
+ };
+ return {f,forum,site,through};
+}
+const errorOf=result=>new URL(result.redirect).searchParams.get('account_error');
+const identityRows=accountId=>db.$queryRawUnsafe('SELECT platform,subject,label FROM rssd_account_identities WHERE "accountId"=$1',accountId);
+
+test('a site offers a platform only with its client id and secret, and the secret is never read back',async()=>{
+ const f=await setup({connects:{linuxdo:platform()}}),site=await f.site();
+ assert.deepEqual((await (await site.browser()).session()).body.providers,[]);
+ // Checked like every other setting.
+ for(const bad of [{forum:{enabled:true}},{linuxdo:{enabled:'yes'}},{linuxdo:{enabled:true}},{linuxdo:{clientId:'has space'}},{linuxdo:{create:1}},{linuxdo:{secret:'x'}},[]])
+  await refused(f.accounts.save(f.owner,site.siteId,{settings:{identities:bad}}),'invalid_request',400);
+ await refused(f.accounts.save(f.owner,site.siteId,{settings:LINUXDO}),'account_identity_secret_required',409);
+ for(const bad of [{linuxdo:'short'},{forum:'connect-secret-fixture'},{linuxdo:'has a space in it'},'x'])await refused(f.accounts.save(f.owner,site.siteId,{identitySecrets:bad}),'invalid_request',400);
+ // The secret may be given first and the switch thrown later.
+ assert.deepEqual((await f.accounts.save(f.owner,site.siteId,SECRET_OF)).hasIdentitySecret,{linuxdo:true});
+ const saved=await f.accounts.save(f.owner,site.siteId,{settings:LINUXDO});
+ assert.deepEqual(saved.settings.identities,{linuxdo:{enabled:true,clientId:'client-fixture',create:true}});assert.deepEqual(saved.hasIdentitySecret,{linuxdo:true});
+ assert(!JSON.stringify(saved).includes('connect-secret-fixture'));
+ const shown=(await f.accounts.overview(f.owner)).sites.find(item=>item.siteId===site.siteId).account;
+ assert.deepEqual(shown.hasIdentitySecret,{linuxdo:true});assert.deepEqual(shown.settings.identities,saved.settings.identities);assert(!JSON.stringify(shown).includes('ealed'));
+ const [stored]=await db.$queryRawUnsafe('SELECT config FROM rssd_site_services WHERE "siteId"=$1 AND service=$2',site.siteId,'account');
+ assert(!JSON.stringify(stored).includes('connect-secret-fixture'));assert.equal(typeof stored.config.sealedIdentitySecrets.linuxdo,'string');
+ // Other settings keep both, and a setting names only what it changes.
+ const later=await f.accounts.save(f.owner,site.siteId,{settings:{registration:false,identities:{linuxdo:{create:false}}}});
+ assert.deepEqual(later.settings.identities,{linuxdo:{enabled:true,clientId:'client-fixture',create:false}});assert.deepEqual(later.hasIdentitySecret,{linuxdo:true});
+ assert.deepEqual((await (await site.browser()).session()).body.providers,['linuxdo']);
+ // Off, the two addresses are not there at all.
+ await f.accounts.save(f.owner,site.siteId,{settings:{identities:{linuxdo:{enabled:false}}}});
+ const b=await site.browser();assert.deepEqual((await b.session()).body.providers,[]);
+ await refused(b.oauthStart(),'service_unavailable',403);await refused(b.oauthCallback({code:'x',state:'y'}),'service_unavailable',403);
+ await refused(b.oauthStart({},'forum'),'service_unavailable',403);
+ assert.deepEqual(accountSettings({pool:'readers'}).identities,{});
+});
+
+test('a first sign-in with the platform makes an account with no address and no password, and the next one finds it',async()=>{
+ const {f,forum,site,through}=await forumSite(),b=await site.browser();
+ const started=await b.oauthStart(),sent=new URL(started.redirect);
+ assert.equal(sent.origin+sent.pathname,'https://forum.example/authorize');assert.equal(sent.searchParams.get('client_id'),'client-fixture');
+ // The callback is the site's own address, whatever host the request claimed.
+ assert.equal(sent.searchParams.get('redirect_uri'),HOME+'/api/account/oauth/linuxdo/callback');assert.match(sent.searchParams.get('state'),/^[-_A-Za-z0-9]{32}$/);
+ assert.equal(started.oauthCookie.name,oauthCookieName(site.siteId));assert.equal(started.oauthCookie.maxAge,600000);
+ const done=await b.oauthCallback({code:forum.grant({subject:'4321',label:'neo'}),state:sent.searchParams.get('state')});
+ assert.equal(done.redirect,HOME+'/account/');assert.equal(done.clearOauth,oauthCookieName(site.siteId));assert.match(done.sessionCookie.value,/^rssd_acct_/);
+ assert.deepEqual(forum.calls,[{clientId:'client-fixture',clientSecret:'connect-secret-fixture',code:forum.calls[0].code,redirectUri:HOME+'/api/account/oauth/linuxdo/callback'}]);
+ const session=(await b.session()).body;
+ assert.equal(session.signedIn,true);assert.deepEqual(session.account,{email:null,identities:[{platform:'linuxdo',label:'neo'}]});
+ const [account]=await db.$queryRawUnsafe('SELECT a.id,a.email,a."passwordHash",a."emailVerifiedAt",a."createdSiteId" FROM rssd_accounts a JOIN rssd_account_identities i ON i."accountId"=a.id WHERE i."orgId"=$1 AND i.subject=$2',f.owner.orgId,'4321');
+ assert.deepEqual({...account,id:null},{id:null,email:null,passwordHash:null,emailVerifiedAt:null,createdSiteId:site.siteId});
+ // Another browser, the same person under a new name there: the same account, and the newer name.
+ const again=await site.browser('203.0.113.60');await through(again,{subject:'4321',label:'the-one'});
+ assert.deepEqual((await again.session()).body.account,{email:null,identities:[{platform:'linuxdo',label:'the-one'}]});
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_accounts WHERE "orgId"=$1',f.owner.orgId))[0].n,1);
+ // Someone else there is someone else here.
+ const other=await site.browser('203.0.113.61');await through(other,{subject:'99',label:'smith'});
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_accounts WHERE "orgId"=$1',f.owner.orgId))[0].n,2);
+ // The audit trail names the platform, never the person's name or number there.
+ const audit=await db.$queryRawUnsafe('SELECT action,actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action LIKE $2 ORDER BY action,actor',f.owner.orgId,'account.identity-%');
+ assert.deepEqual(audit.map(row=>row.action).sort(),['account.identity-register','account.identity-register','account.identity-sign-in']);
+ for(const row of audit){assert.deepEqual(Object.keys(row.payload).sort(),['accountId','platform','poolId','siteId']);assert(!/neo|the-one|smith|4321/.test(JSON.stringify(row)));}
+ // The owner sees who signs in how, and finds such an account by its name or number there.
+ const recent=(await f.accounts.overview(f.owner)).recent.find(row=>row.id===account.id);assert.equal(recent.email,null);assert.deepEqual(recent.identities,[{platform:'linuxdo',label:'the-one'}]);
+ for(const name of ['the-one','THE-ONE','4321'])assert.deepEqual((await f.accounts.find(f.owner,{platform:'linuxdo',name})).accounts.map(row=>row.id),[account.id]);
+ assert.deepEqual((await f.accounts.find(f.owner,{platform:'linuxdo',name:'neo'})).accounts,[]);
+ await refused(f.accounts.find(f.owner,{platform:'forum',name:'neo'}),'invalid_request',400);
+ await refused(f.accounts.resetCode(f.owner,account.id),'account_no_email',409);
+});
+
+test('an answer from the platform counts only in the browser that asked, once, within ten minutes',async()=>{
+ const {f,forum,site}=await forumSite(),who={subject:'4321',label:'neo'};
+ const begin=async(browser,query)=>new URL((await browser.oauthStart(query)).redirect).searchParams.get('state');
+ const none=async(result,code,back='/account/')=>{
+  const url=new URL(result.redirect);assert.equal(url.origin+url.pathname,HOME+back);assert.equal(errorOf(result),code);assert.equal(result.sessionCookie,undefined);assert.equal(result.clearOauth,oauthCookieName(site.siteId));
+ };
+ // A code handed to a browser that started nothing, or that started something else.
+ const victim=await site.browser('203.0.113.70');await none(await victim.oauthCallback({code:forum.grant(who),state:'x'.repeat(32)}),'account_identity_state');
+ const a=await site.browser('203.0.113.71'),b=await site.browser('203.0.113.72'),stateA=await begin(a);await begin(b);
+ await none(await b.oauthCallback({code:forum.grant(who),state:stateA}),'account_identity_state');
+ assert.equal(forum.calls.length,0,'the platform is not asked for a sign-in that is not this browser\'s');
+ // The cookie is the site's own: one made for another site, or altered, is nothing.
+ const sister=await f.site('readers',LINUXDO,SECRET_OF),there=await sister.browser('203.0.113.73'),stateThere=await begin(there);
+ const forged=await site.browser('203.0.113.74');forged.cookies[oauthCookieName(site.siteId)]=there.cookies[oauthCookieName(sister.siteId)];
+ await none(await forged.oauthCallback({code:forum.grant(who),state:stateThere}),'account_identity_state');
+ const altered=await site.browser('203.0.113.75'),stateAltered=await begin(altered),name=oauthCookieName(site.siteId),parts=altered.cookies[name].split('.');
+ altered.cookies[name]=[parts[0],Buffer.from('/elsewhere/').toString('base64url'),parts[2],parts[3]].join('.');
+ await none(await altered.oauthCallback({code:forum.grant(who),state:stateAltered}),'account_identity_state');
+ // Too late.
+ const slow=await site.browser('203.0.113.76'),stateSlow=await begin(slow);f.advance(10*60000+1);
+ await none(await slow.oauthCallback({code:forum.grant(who),state:stateSlow}),'account_identity_state');
+ // The visitor said no there, or the platform does not know the code, or says the account is not active.
+ const c=await site.browser('203.0.113.77');
+ await none(await c.oauthCallback({error:'access_denied',state:await begin(c)}),'account_identity_denied');
+ await none(await c.oauthCallback({code:'never-issued',state:await begin(c)}),'account_identity_failed');
+ await none(await c.oauthCallback({code:forum.grant({...who,active:false}),state:await begin(c)}),'account_identity_inactive');
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_accounts WHERE "orgId"=$1',f.owner.orgId))[0].n,0);
+ // A good answer works once: the cookie is gone with it.
+ const good=await c.oauthCallback({code:forum.grant(who),state:await begin(c)});assert.equal(errorOf(good),null);assert.equal(c.cookies[name],undefined);
+});
+
+test('a sign-in returns to the path it started from, on this site only, and says there what went wrong',async()=>{
+ const {forum,site}=await forumSite({registration:false}),b=await site.browser(),back='/account/authorize/?clientId=ime&state=abcdefgh';
+ const run=async query=>{const state=new URL((await b.oauthStart(query)).redirect).searchParams.get('state');return b.oauthCallback({code:forum.grant({subject:'7',label:'trinity'}),state});};
+ // Registration is closed here, so the sign-in fails; the page it came from is told.
+ const failed=new URL((await run({return:back})).redirect);
+ assert.equal(failed.origin+failed.pathname,HOME+'/account/authorize/');assert.deepEqual(Object.fromEntries(failed.searchParams),{clientId:'ime',state:'abcdefgh',account_error:'account_registration_closed'});
+ for(const away of ['https://evil.example/','//evil.example/','/\\evil.example','javascript:alert(1)','account/','/a b',['/one','/two'],'/'+'x'.repeat(500)])
+  assert.equal(new URL((await run({return:away})).redirect).pathname,'/account/',String(away));
+ assert.equal(returnPath(HOME,'/apps/divination/?tab=me#top'),'/apps/divination/?tab=me');
+});
+
+test('where registration is closed or making accounts is off, only someone already linked signs in with the platform',async()=>{
+ const {f,site,through}=await forumSite(),first=await site.browser();
+ assert.equal(errorOf(await through(first,{subject:'4321',label:'neo'})),null);
+ await f.accounts.save(f.owner,site.siteId,{settings:{identities:{linuxdo:{create:false}}}});
+ const stranger=await site.browser('203.0.113.80');assert.equal(errorOf(await through(stranger,{subject:'99',label:'smith'})),'account_identity_unknown');
+ await f.accounts.save(f.owner,site.siteId,{settings:{registration:false,identities:{linuxdo:{create:true}}}});
+ assert.equal(errorOf(await through(stranger,{subject:'99',label:'smith'})),'account_registration_closed');
+ assert.equal((await stranger.session()).body.signedIn,false);
+ const back=await site.browser('203.0.113.81');assert.equal(errorOf(await through(back,{subject:'4321',label:'neo'})),null);assert.equal((await back.session()).body.signedIn,true);
+ // A disabled account stays out this way too, and its sessions are gone.
+ const id=(await f.accounts.find(f.owner,{platform:'linuxdo',name:'neo'})).accounts[0].id;await f.accounts.setStatus(f.owner,id,{status:'disabled'});
+ const out=await site.browser('203.0.113.82');assert.equal(errorOf(await through(out,{subject:'4321',label:'neo'})),'account_sign_in_failed');assert.equal((await back.session()).body.signedIn,false);
+});
+
+test('accounts made through the platform count as registrations: three an hour from one address',async()=>{
+ const {f,site,through}=await forumSite();
+ for(const subject of ['1','2','3']){const b=await site.browser();assert.equal(errorOf(await through(b,{subject,label:'user'+subject})),null);}
+ const fourth=await site.browser();assert.equal(errorOf(await through(fourth,{subject:'4',label:'user4'})),'account_rate_limited');
+ // Someone already known is not a registration.
+ assert.equal(errorOf(await through(fourth,{subject:'1',label:'user1'})),null);
+ // And an ordinary registration from that address waits with them.
+ const reader=await site.browser();await refused(reader.register({email:address(),password:PASSWORD}),'account_rate_limited',429);
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_accounts WHERE "orgId"=$1',f.owner.orgId))[0].n,3);
+});
+
+test('a signed-in account links the platform to itself, and two accounts are never merged',async()=>{
+ const {f,forum,site,through}=await forumSite(),mail=address(),b=await site.browser();
+ await b.register({email:mail,password:PASSWORD});const id=await accountId(f,mail),session=b.cookies[cookieName(site.siteId)];
+ const linked=await through(b,{subject:'4321',label:'neo'},{return:'/account/'});
+ assert.equal(errorOf(linked),null);assert.equal(linked.sessionCookie,undefined);assert.equal(b.cookies[cookieName(site.siteId)],session,'linking keeps the session');
+ assert.deepEqual((await b.session()).body.account,{email:mail,identities:[{platform:'linuxdo',label:'neo'}]});assert.deepEqual(await identityRows(id),[{platform:'linuxdo',subject:'4321',label:'neo'}]);
+ // From now on either way reaches the one account.
+ const phone=await site.browser('203.0.113.90');assert.equal(errorOf(await through(phone,{subject:'4321',label:'neo'})),null);assert.equal((await phone.session()).body.account.email,mail);
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_accounts WHERE "orgId"=$1',f.owner.orgId))[0].n,1);
+ // A second identity of the same platform on this account, or this identity on a second account: neither.
+ assert.equal(errorOf(await through(b,{subject:'5555',label:'other'})),'account_identity_exists');
+ const second=await site.browser('203.0.113.91'),mail2=address();await second.register({email:mail2,password:PASSWORD});
+ assert.equal(errorOf(await through(second,{subject:'4321',label:'neo'})),'account_identity_taken');
+ assert.deepEqual((await second.session()).body.account,{email:mail2,identities:[]});assert.deepEqual(await identityRows(id),[{platform:'linuxdo',subject:'4321',label:'neo'}]);
+ const [audit]=await db.$queryRawUnsafe('SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.identity-link');
+ assert.equal(audit.actor,'account:'+id);assert.deepEqual(audit.payload,{accountId:id,poolId:'readers',siteId:site.siteId,platform:'linuxdo'});
+ // The password still works, and still guards what it guarded.
+ await refused(b.deleteAccount({}),'account_wrong_password',403);
+ // A pool's sites share the link; another pool knows nothing of it.
+ const sister=await f.site('readers',LINUXDO,SECRET_OF),there=await sister.browser('203.0.113.92');
+ const state=new URL((await there.oauthStart()).redirect).searchParams.get('state');await there.oauthCallback({code:forum.grant({subject:'4321',label:'neo'}),state});
+ assert.equal((await there.session()).body.account.email,mail);
+ const apart=await f.site('members',LINUXDO,SECRET_OF),far=await apart.browser('203.0.113.93');
+ const farState=new URL((await far.oauthStart()).redirect).searchParams.get('state');await far.oauthCallback({code:forum.grant({subject:'4321',label:'neo'}),state:farState});
+ assert.deepEqual((await far.session()).body.account,{email:null,identities:[{platform:'linuxdo',label:'neo'}]});
+});
+
+test('an account without an address adds one with a password, once, and then signs in either way',async()=>{
+ const {f,site,through}=await forumSite(),b=await site.browser(),mail=address();
+ await through(b,{subject:'4321',label:'neo'});
+ // Until then there is no password to check, change or guess.
+ await refused(b.changePassword({current:'',password:PASSWORD}),'account_no_password',409);
+ const taken=address(),holder=await site.browser('203.0.113.100');await holder.register({email:taken,password:PASSWORD});
+ await refused(b.credentials({email:taken,password:PASSWORD}),'account_email_taken',409);
+ await refused(b.credentials({email:mail,password:'short'}),'account_invalid_password',400);
+ await refused((await site.browser('203.0.113.101')).credentials({email:mail,password:PASSWORD}),'account_sign_in_required',401);
+ await refused(f.accounts.credentials(site.siteId,site.proxy(),b.cookies,{email:mail,password:PASSWORD}),'account_session_required',403);
+ const done=await b.credentials({email:mail.toUpperCase(),password:PASSWORD});
+ assert.deepEqual(done.body,{signedIn:true,account:{email:mail,identities:[{platform:'linuxdo',label:'neo'}]}});
+ assert.equal((await b.session()).body.account.email,mail,'the session stays');
+ await refused(b.credentials({email:address(),password:PASSWORD}),'account_credentials_set',409);
+ await refused(holder.credentials({email:address(),password:PASSWORD}),'account_credentials_set',409);
+ const other=await site.browser('203.0.113.102');await other.signIn({email:mail,password:PASSWORD});assert.equal((await other.session()).body.signedIn,true);
+ const third=await site.browser('203.0.113.103');await through(third,{subject:'4321',label:'neo'});assert.equal((await third.session()).body.account.email,mail);
+ const [audit]=await db.$queryRawUnsafe('SELECT payload FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.credentials');assert.equal(audit.payload.confirmed,false);
+ // With a password it is an ordinary account: the owner can hand it a reset code.
+ assert.match((await f.accounts.resetCode(f.owner,await accountId(f,mail))).code,/^rssd_reset_/);
+});
+
+test('with codes on, the address an account adds is proved by the code mailed to it, also where registration is closed',async()=>{
+ const sent=[],mailer={send:async message=>{sent.push(message);}};
+ const {f,site,through}=await forumSite({mailer},{emailCodes:true}),b=await site.browser(),mail=address();
+ await through(b,{subject:'4321',label:'neo'});
+ await f.accounts.save(f.owner,site.siteId,{settings:{registration:false}});
+ // Closed to newcomers, who cannot ask for a code; open to the account that is adding its address.
+ await refused((await site.browser('203.0.113.110')).emailCode({email:address(),purpose:'register'}),'account_registration_closed',403);
+ await b.emailCode({email:mail,purpose:'register'});const code=sent.at(-1).text.match(/\n(\d{6})\n/)[1];
+ await refused(b.credentials({email:mail,password:PASSWORD}),'account_email_code_invalid',403);
+ await refused(b.credentials({email:mail,password:PASSWORD,code:code==='000000'?'111111':'000000'}),'account_email_code_invalid',403);
+ await b.credentials({email:mail,password:PASSWORD,code});
+ const [row]=await db.$queryRawUnsafe('SELECT "emailVerifiedAt" FROM rssd_accounts WHERE id=$1',await accountId(f,mail));assert(row.emailVerifiedAt);
+ // Having an address now, it is a newcomer no more and no less than anyone.
+ await refused(b.emailCode({email:address(),purpose:'register'}),'account_registration_closed',403);
+});
+
+test('an account without a password is deleted only just after a sign-in with its platform, and comes back as a new one',async()=>{
+ const {f,forum,site,through}=await forumSite({},{clients:[CLIENT]}),b=await site.browser();
+ await through(b,{subject:'4321',label:'neo'});
+ const id=(await f.accounts.find(f.owner,{platform:'linuxdo',name:'4321'})).accounts[0].id;
+ // A client of this account has no password to send and no fresh sign-in to show.
+ const verifier='v'.repeat(43),ask={clientId:CLIENT.id,redirectUri:CLIENT.redirectUris[0],codeChallenge:challengeOf(verifier),codeChallengeMethod:'S256',state:'state-12345'};
+ const code=new URL((await b.authorize(ask)).body.callback).searchParams.get('code');
+ const tokens=(await f.accounts.token(site.siteId,site.proxy(),{grantType:'authorization_code',code,codeVerifier:verifier,clientId:CLIENT.id,redirectUri:ask.redirectUri})).body;
+ await refused(f.accounts.deleteAccount(site.siteId,{...site.proxy(),authorization:'Bearer '+tokens.accessToken},{},{}),'account_reauth_required',403);
+ f.advance(10*60000+1);
+ await refused(b.deleteAccount({}),'account_reauth_required',403);await refused(b.deleteAccount({password:PASSWORD}),'account_reauth_required',403);
+ // Signing in with the platform again, while signed in, starts a fresh session in place of the old one.
+ const old=b.cookies[cookieName(site.siteId)],again=await through(b,{subject:'4321',label:'neo'});
+ assert.equal(errorOf(again),null);assert.notEqual(b.cookies[cookieName(site.siteId)],old);
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_sessions WHERE "accountId"=$1 AND kind=$2 AND "revokedAt" IS NULL',id,'web'))[0].n,1);
+ // Only from the site's page.
+ await refused(f.accounts.deleteAccount(site.siteId,site.proxy(),b.cookies,{}),'account_session_required',403);
+ assert.deepEqual((await b.deleteAccount({})).body,{deleted:true,signedIn:false,account:null});
+ assert.deepEqual(await identityRows(id),[]);assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_accounts WHERE id=$1',id))[0].n,0);
+ await refused(f.accounts.me(site.siteId,{...site.proxy(),authorization:'Bearer '+tokens.accessToken}),'account_token_invalid',401);
+ const back=await site.browser('203.0.113.120');await through(back,{subject:'4321',label:'neo'});
+ assert.notEqual((await f.accounts.find(f.owner,{platform:'linuxdo',name:'4321'})).accounts[0].id,id);
+ // An account that set a password is asked for it, however fresh its platform sign-in.
+ const mail=address();await back.credentials({email:mail,password:PASSWORD});
+ await refused(back.deleteAccount({}),'account_wrong_password',403);
+ assert.equal((await back.deleteAccount({password:PASSWORD})).body.deleted,true);
+ assert.equal(forum.calls.length,3);
+});
+
+test('a session started with a password is not a fresh platform sign-in, and a password is never matched against nothing',async()=>{
+ const {f,site,through}=await forumSite(),b=await site.browser();
+ await through(b,{subject:'4321',label:'neo'});
+ // No address to sign in by, and an empty password matches no account.
+ const guess=await site.browser('203.0.113.130');
+ for(const password of ['','null','undefined'])await refused(guess.signIn({email:address(),password}),'account_sign_in_failed',401);
+ const [row]=await db.$queryRawUnsafe('SELECT via FROM rssd_account_sessions WHERE "accountId"=$1',(await f.accounts.find(f.owner,{platform:'linuxdo',name:'neo'})).accounts[0].id);assert.equal(row.via,'linuxdo');
+ const reader=await site.browser('203.0.113.131'),mail=address();await reader.register({email:mail,password:PASSWORD});
+ const [plain]=await db.$queryRawUnsafe('SELECT via FROM rssd_account_sessions WHERE "accountId"=$1',await accountId(f,mail));assert.equal(plain.via,null);
 });

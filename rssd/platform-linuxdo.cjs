@@ -150,4 +150,73 @@ class LinuxdoPlatform{
   return {platform:ID,subject:identity.subject,channel:identity.channel,version:identity.version,trustLevel:identity.trustLevel};
  }
 }
-module.exports={LinuxdoPlatform,PlatformAuthError,verifyRequest,publicKey,keyId,ID,ISSUER,JWKS_PATH,TOKEN_TYPE};
+
+// Sign-in ("用 LINUX DO 登录"): LINUX DO Connect, the forum's OAuth service.
+// CHECKED against Connect's public discovery document
+// (https://connect.linux.do/.well-known/openid-configuration, read 2026-12-22):
+//  - the three addresses below (authorization, token and userinfo endpoints);
+//  - the token endpoint takes the application's id and secret as HTTP Basic
+//    (client_secret_basic), and the only response type is `code`;
+//  - `username` and `active` are among the claims it names.
+// And against the application form in Connect: one application has one callback
+// address, so each site registers its own.
+// STILL ASSUMED, from two open integrations (new-api oauth/linuxdo.go, wr.do
+// auth.config.ts) and not from Connect's own documentation, which sits behind a
+// challenge page. Change them here only:
+//  - the token answer is JSON with `access_token`;
+//  - the user answer has a numeric `id`, and that number is the forum's user id
+//    (the discovery document names `sub`, not `id`; whether they are the same
+//    value, and the same as a mini-app token's `sub`, is not known);
+//  - a request with no `scope` is granted (the scopes it names are openid,
+//    profile and email);
+//  - `state` comes back unchanged on the callback.
+// Choices: the visitor is read from the user call over TLS, not from an id_token,
+// so there is no second key set to fetch and no dependence on the shape of `sub`.
+// PKCE (S256 is supported) is not used: the application has a secret and `state`
+// is bound to the browser. `active: false` refuses the sign-in; `silenced` and
+// `trust_level` are not read, as this version does not tell forum users apart
+// by standing (an application's minimum level is set in Connect itself).
+// Not used: refresh tokens, revocation; the access token is dropped after one call.
+const CONNECT=Object.freeze({authorize:'https://connect.linux.do/oauth2/authorize',token:'https://connect.linux.do/oauth2/token',user:'https://connect.linux.do/api/user'});
+const CONNECT_FIELDS=Object.freeze({id:'id',name:'username',active:'active'});
+const MAX_ANSWER=65536;
+
+class LinuxdoConnect{
+ constructor({fetchImpl=fetch,timeoutMs=8000,endpoints=CONNECT}={}){this.id=ID;this.name='LINUX DO';this.fetch=fetchImpl;this.timeoutMs=timeoutMs;this.endpoints=endpoints;}
+ // Where the visitor's browser goes to agree.
+ authorizeUrl({clientId,redirectUri,state}){
+  const url=new URL(this.endpoints.authorize);
+  url.searchParams.set('response_type','code');url.searchParams.set('client_id',clientId);url.searchParams.set('redirect_uri',redirectUri);url.searchParams.set('state',state);
+  return url.toString();
+ }
+ // One JSON answer from the platform: never a redirect followed, never more than MAX_ANSWER, never longer than the timeout.
+ async ask(url,init){
+  const unavailable=()=>p.fail('暂时连不上 LINUX DO，请稍后再试',503,'account_identity_unavailable');
+  let response,text;
+  try{
+   response=await this.fetch(url,{...init,redirect:'manual',signal:AbortSignal.timeout(this.timeoutMs)});
+   if(response.status>=500||response.status===429)unavailable();
+   text=await response.text();
+  }catch(error){if(error instanceof p.ProtocolError)throw error;unavailable();}
+  // The code was not good, the application's secret is wrong, or the platform changed its interface.
+  const refused=()=>p.fail('LINUX DO 登录没有完成，请再试一次',502,'account_identity_failed');
+  if(response.status!==200||text.length>MAX_ANSWER)refused();
+  try{const body=JSON.parse(text);if(!body||typeof body!=='object'||Array.isArray(body))refused();return body;}catch(error){if(error instanceof p.ProtocolError)throw error;refused();}
+ }
+ // Trades the code for who the visitor is on the platform. The access token is used once and not kept.
+ async profile({clientId,clientSecret,code,redirectUri}){
+  const granted=await this.ask(this.endpoints.token,{method:'POST',
+   headers:{authorization:'Basic '+Buffer.from(clientId+':'+clientSecret).toString('base64'),'content-type':'application/x-www-form-urlencoded',accept:'application/json'},
+   body:new URLSearchParams({grant_type:'authorization_code',code,redirect_uri:redirectUri}).toString()});
+  const token=granted.access_token;
+  if(typeof token!=='string'||!/^[\x21-\x7e]{1,4096}$/.test(token))p.fail('LINUX DO 登录没有完成，请再试一次',502,'account_identity_failed');
+  const user=await this.ask(this.endpoints.user,{method:'GET',headers:{authorization:'Bearer '+token,accept:'application/json'}});
+  const id=user[CONNECT_FIELDS.id],subject=typeof id==='number'&&Number.isSafeInteger(id)?String(id):id;
+  if(typeof subject!=='string'||!/^[1-9][0-9]{0,19}$/.test(subject))p.fail('LINUX DO 登录没有完成，请再试一次',502,'account_identity_failed');
+  const name=user[CONNECT_FIELDS.name],label=typeof name==='string'&&name.trim()?name.replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,100):subject;
+  // Only an explicit false refuses: a missing field is the platform's interface having changed, not the user's state.
+  return {subject,label:label||subject,active:user[CONNECT_FIELDS.active]!==false};
+ }
+}
+
+module.exports={LinuxdoPlatform,LinuxdoConnect,PlatformAuthError,verifyRequest,publicKey,keyId,ID,ISSUER,JWKS_PATH,TOKEN_TYPE,CONNECT};

@@ -26,9 +26,9 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
 | GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, `callerKind` (`visitor`, `account` or `platform:ID`; `signedIn` is still given), own key or not |
-| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`, `emailCodes`, `mailName`). Omitted fields keep their stored values. A site keeps the pool it started with |
+| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`, `emailCodes`, `mailName`, `identities`), `identitySecrets`. Omitted fields keep their stored values. A site keeps the pool it started with. A platform's client secret is stored encrypted and never read back: the answer says only `hasIdentitySecret` |
 | GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, and each registered site's account service |
-| GET /site-accounts/search | `email`. The organization's accounts with that address, one per pool, each with its count of live sessions |
+| GET /site-accounts/search | `email`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities` and its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
 | POST /site-accounts/:id/revoke | Ends the account's sessions |
 | POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces every earlier one |
@@ -247,12 +247,15 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email}` or null), `registration`, `emailCodes` |
+| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities}` or null; `email` is null for an account that has none yet), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`) |
 | POST /api/account/email-code | email-code | `email`, `purpose` (`register` or `reset`). Mails a code; see Codes by mail |
 | POST /api/account/register | register | `email`, `password`, and `code` when `emailCodes` is on. Creates the account and signs it in |
 | POST /api/account/sign-in | sign-in | `email`, `password` |
 | POST /api/account/sign-out | sign-out | Ends this browser's session |
 | POST /api/account/password | password | `current`, `password`. Ends every session of the account and starts a new one here |
+| GET /api/account/oauth/PLATFORM/start | oauth/PLATFORM/start | Opened by the browser itself. `return`: a path of this site to come back to. Answers 302 to the platform; see Sign-in with a platform |
+| GET /api/account/oauth/PLATFORM/callback | oauth/PLATFORM/callback | Where the platform sends the browser back. Answers 302 to the site |
+| POST /api/account/credentials | credentials | `email`, `password`, and `code` when `emailCodes` is on. An account that has no address adds one, with a password |
 | POST /api/account/password/reset | password/reset | `code`, `password` with the owner's reset code; or `email`, `code`, `password` with a mailed code. Ends every session; the visitor signs in afterwards |
 
 The visitor cookie and its `csrf` value are the ones the AI relay uses. Every
@@ -296,7 +299,9 @@ limit is what bounds that: one network address can reach five accounts' worth a
 day. The site's upstream budget remains the ceiling on cost.
 
 `rssd_audit` records a mailed code, registration (and whether the address was
-confirmed), sign-in, password change and reset, deletion of an account, a
+confirmed), sign-in, a sign-in with a platform, an account made that way, a
+platform linked to an account and an address added to one (each with the
+platform's id, never the user's name or number there), password change and reset, deletion of an account, a
 visitor's agreeing to a client's sign-in, a client's sign-in and a replayed
 client token, and the owner's disabling, enabling, ending of sessions and
 creation of a reset code.
@@ -311,6 +316,17 @@ creation of a reset code.
 | `account_sign_in_failed` | 401 | |
 | `account_sign_in_required` | 401 | Changing a password or deleting the account without a session |
 | `account_wrong_password` | 403 | The current password did not match, at a change or a deletion |
+| `account_no_password` | 409 | A password change for an account that has none; it sets one with `credentials` |
+| `account_credentials_set` | 409 | `credentials` for an account that already has an address |
+| `account_reauth_required` | 403 | Deleting an account that has no password, without a sign-in with its platform in the last ten minutes |
+| `account_identity_state` | 403 | The platform's answer does not belong to a sign-in this browser started in the last ten minutes |
+| `account_identity_denied` | 403 | The visitor did not agree at the platform |
+| `account_identity_failed` | 502, 409 | The platform refused the code or answered something else than expected; or two first sign-ins of one person met |
+| `account_identity_unavailable` | 503 | The platform could not be reached; try again |
+| `account_identity_inactive` | 403 | The platform says the user's account there is not active |
+| `account_identity_unknown` | 403 | Nobody here is linked to this platform user, and the site does not make accounts this way |
+| `account_identity_taken` | 409 | Linking: this platform user is another account's |
+| `account_identity_exists` | 409 | Linking: this account already has another user of the platform |
 | `account_reset_code_invalid` | 403 | Unknown, used, replaced, expired, or from another pool |
 | `account_email_code_invalid` | 403 | A mailed code that is wrong, spent, replaced, dead after five tries, or expired |
 | `account_email_codes_off` | 403 | The site does not mail codes |
@@ -318,11 +334,76 @@ creation of a reset code.
 | `account_rate_limited` | 429 | |
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
-`rssd_account_codes`, `rssd_account_email_codes`.
+`rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`.
+
+### Sign-in with a platform
+
+A site may let its visitors sign in with an identity an outside platform
+vouches for. The first platform is the linux.do forum ("用 LINUX DO 登录"),
+through its OAuth service, LINUX DO Connect. The design is
+`docs/app-platform-callers.md` in the rssd repository.
+
+| `settings.identities.linuxdo` | |
+| --- | --- |
+| `enabled` | Whether the site offers it. Needs `clientId` and the secret |
+| `clientId` | The application id Connect assigned. Not the mini app's application id |
+| `create` (true) | Whether a platform user nobody here is linked to gets an account. Off: only linked accounts sign in this way |
+
+The application's secret is given as `identitySecrets.linuxdo`, next to
+`settings`, and kept encrypted like the AI upstream token. The callback address
+to register with the platform is the site's `home` followed by
+`/api/account/oauth/linuxdo/callback`; nothing else is configured.
+
+1. A link on the site's page opens `GET /api/account/oauth/linuxdo/start`,
+   optionally with `return`, a path of the site. The Center answers 302 to the
+   platform with the client id, the callback address and a random `state`, and
+   sets `__Host-rssd-oauth-SITE` (HttpOnly, Secure, SameSite=Lax, ten minutes),
+   which holds the `state` and the return path, signed with the site's secret.
+   Nothing is stored.
+2. The platform sends the browser to `…/callback?code=…&state=…`. The `state`
+   must equal the cookie's. The Center trades the code for the user's number
+   and name there, in its own call, and keeps no token of the platform's.
+3. If that user is linked to an account of the pool, the account is signed in
+   (the same session cookie and table as a password sign-in). If the browser
+   is already signed in, the user is linked to that account instead, and the
+   session stays; a user who is another account's is refused, and two accounts
+   are never merged. Otherwise an account is made with no address and no
+   password, where `registration` and `create` allow it. Such accounts count
+   against the registration limits.
+4. The Center answers 302 to the return path, or to `/account/`. A `return`
+   that is not a path of this site is replaced by `/account/`. When something
+   went wrong the address carries `account_error=CODE` (the table above) and
+   no session is started. Only a site where the platform is not offered
+   answers with JSON: `service_unavailable`.
+
+The proxy must pass `Location` and `Set-Cookie` through unchanged on these two
+routes, as on the others, and must not follow the redirect itself.
+
+- An account with no address signs in only through its platform, and the owner
+  cannot hand it a reset code. Its owner adds an address and a password with
+  `credentials`; from then on both ways work. With `emailCodes` on, the address
+  is first proved with a `register` code, which such an account may ask for
+  even where registration is closed.
+- Deleting an account removes its links. An account with a password is asked
+  for it as before. One without is deleted only from the site's page and only
+  within ten minutes of a sign-in with its platform; starting the sign-in again
+  while signed in gives a fresh session that satisfies this.
+- There is no unlinking yet.
+- A client (Clients, below) is not involved: its user signs in on the site's
+  authorize page, by whichever way, and the token routes are unchanged.
+
+The three addresses and HTTP Basic on the token call are checked against
+Connect's public discovery document (2026-12-22). Still assumed, and listed at
+the top of the sign-in part of `rssd/platform-linuxdo.cjs`: the shape of the
+token and user answers (a numeric `id` that is the forum's user id), and that a
+request without `scope` is granted. A user the platform reports as not active is
+refused; `silenced` and `trust_level` are not read. One Connect application has
+one callback address, so each site registers its own application.
 
 ### Deleting an account
 
-POST `delete` with `password` deletes the account. It comes from the site's
+POST `delete` with `password` deletes the account (an account that has no
+password: see Sign-in with a platform). It comes from the site's
 page (signed in, with the visitor cookie, `Origin` and `X-RSSD-CSRF` as for the
 other page calls) or from a client (`Authorization: Bearer ACCESS`, no cookie).
 Either way the password is asked again. The answer is
@@ -333,7 +414,7 @@ clears the session cookie; a client drops its tokens.
   not only the one where it was deleted. A page says so before the visitor
   agrees.
 - What goes: the account's row (address and password hash), every web session
-  and client sign-in with their used-up tokens, its reset and sign-in codes,
+  and client sign-in with their used-up tokens, its links to platforms, its reset and sign-in codes,
   and any code mailed to its address. The address can then register again, as
   a new account.
 - What stays: `rssd_audit` records `account.delete` with the account's id, as it

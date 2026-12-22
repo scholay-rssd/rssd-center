@@ -312,3 +312,44 @@ test('a client\'s token routes take no cookie, pass the Authorization header on 
  const stale=await fetch(base+'/me',{headers:json});assert.equal(stale.status,401);assert.equal((await stale.json()).error.code,'account_token_invalid');
  assert.deepEqual(await (await fetch(base+'/token/revoke',{method:'POST',headers:json,body:JSON.stringify({refreshToken:'rssd_rt_fixture'})})).json(),{signedIn:false});
 });
+
+test('a platform sign-in is two addresses the browser opens: redirects, a short cookie, then the session cookie',async t=>{
+ const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');const seen=[];
+ const service={siteAccounts:{
+  oauthStart:async(site,platform,headers,cookies,query)=>{
+   seen.push(['start',site,platform,headers['x-rssd-site-token'],query.return]);
+   if(platform!=='linuxdo')throw new ProtocolError('Service unavailable',403,'service_unavailable');
+   return {redirect:'https://connect.linux.do/oauth2/authorize?state=fixture-state',oauthCookie:{name:'__Host-rssd-oauth-fixture',value:'fixture-state.L2FjY291bnQv.1797912000000.sig',maxAge:600000}};
+  },
+  oauthCallback:async(site,platform,headers,cookies,query)=>{
+   seen.push(['callback',site,platform,cookies['__Host-rssd-oauth-fixture'],query.code,query.state]);
+   if(query.code!=='good')return {redirect:'https://fixture.example/account/?account_error=account_identity_failed',clearOauth:'__Host-rssd-oauth-fixture'};
+   return {redirect:'https://fixture.example/account/',clearOauth:'__Host-rssd-oauth-fixture',sessionCookie:{name:'__Host-rssd-account-fixture',value:'rssd_acct_fixture',maxAge:60*86400000}};
+  },
+  credentials:async(site,headers,cookies,body)=>{assert.equal(headers['x-rssd-csrf'],'fixture-csrf');return {body:{signedIn:true,account:{email:body.email,identities:[{platform:'linuxdo',label:'neo'}]}}};},
+ }};
+ const module=await Test.createTestingModule({controllers:[RssdSiteAccountController],providers:[{provide:RssdService,useValue:service}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());
+ await app.listen(0,'127.0.0.1');t.after(()=>app.close());const base=await app.getUrl()+'/rssd/public/v1/sites/fixture/account';
+ const proxy={'x-rssd-site-token':'fixture-token'};
+ const start=await fetch(base+'/oauth/linuxdo/start?return=%2Faccount%2Fauthorize%2F',{headers:proxy,redirect:'manual'});
+ assert.equal(start.status,302);assert.equal(start.headers.get('location'),'https://connect.linux.do/oauth2/authorize?state=fixture-state');assert.equal(start.headers.get('cache-control'),'no-store');
+ const kept=start.headers.get('set-cookie');
+ for(const attr of ['__Host-rssd-oauth-fixture=fixture-state.L2FjY291bnQv.1797912000000.sig','HttpOnly','Secure','SameSite=Lax','Path=/','Max-Age=600'])assert(kept.includes(attr),attr);assert(!kept.includes('Domain='));
+ const cookie='__Host-rssd-oauth-fixture=fixture-state.L2FjY291bnQv.1797912000000.sig';
+ const back=await fetch(base+'/oauth/linuxdo/callback?code=good&state=fixture-state',{headers:{...proxy,cookie},redirect:'manual'});
+ assert.equal(back.status,302);assert.equal(back.headers.get('location'),'https://fixture.example/account/');
+ const set=back.headers.getSetCookie();
+ assert(set.some(item=>/^__Host-rssd-oauth-fixture=;/.test(item)&&item.includes('Expires=Thu, 01 Jan 1970')));
+ assert(set.some(item=>item.startsWith('__Host-rssd-account-fixture=rssd_acct_fixture')&&['HttpOnly','Secure','SameSite=Lax','Max-Age=5184000'].every(attr=>item.includes(attr))));
+ const failed=await fetch(base+'/oauth/linuxdo/callback?code=bad&state=fixture-state',{headers:{...proxy,cookie},redirect:'manual'});
+ assert.equal(failed.status,302);assert.equal(failed.headers.get('location'),'https://fixture.example/account/?account_error=account_identity_failed');
+ assert(!failed.headers.getSetCookie().some(item=>item.startsWith('__Host-rssd-account-fixture')));
+ // Where the platform is not offered the answer is the service's usual refusal, and neither address takes a POST.
+ const off=await fetch(base+'/oauth/forum/start',{headers:proxy,redirect:'manual'});assert.equal(off.status,403);assert.deepEqual(await off.json(),{error:{code:'service_unavailable',message:'Service unavailable'}});
+ assert.equal((await fetch(base+'/oauth/linuxdo/start',{method:'POST',headers:proxy})).status,404);
+ assert.deepEqual(seen,[['start','fixture','linuxdo','fixture-token','/account/authorize/'],['callback','fixture','linuxdo','fixture-state.L2FjY291bnQv.1797912000000.sig','good','fixture-state'],
+  ['callback','fixture','linuxdo','fixture-state.L2FjY291bnQv.1797912000000.sig','bad','fixture-state'],['start','fixture','forum','fixture-token',undefined]]);
+ const added=await fetch(base+'/credentials',{method:'POST',headers:{...proxy,'content-type':'application/json','x-rssd-csrf':'fixture-csrf'},body:JSON.stringify({email:'neo@mail.example',password:'correct horse'})});
+ assert.equal(added.status,201);assert.deepEqual(await added.json(),{signedIn:true,account:{email:'neo@mail.example',identities:[{platform:'linuxdo',label:'neo'}]}});
+});
