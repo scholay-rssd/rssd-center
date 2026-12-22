@@ -1,6 +1,6 @@
 import React from 'react';
 import {randomUUID} from 'node:crypto';
-import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
+import {render,screen,fireEvent,waitFor,cleanup,within} from '@testing-library/react';
 import {RssdCenter} from '../apps/frontend/src/components/rssd/live-center';
 
 const mockFetch=jest.fn();
@@ -196,6 +196,19 @@ test('legacy demand links retain the requested workspace filter',async()=>{
 });
 
 
+test('the task list shows fifty tasks a page and returns to the first page when the state filter changes',async()=>{
+  const many=Array.from({length:60},(_,i)=>({...demand,id:'m'+i,title:'Task '+String(i+1).padStart(2,'0'),state:i<55?'queued':'claimed'}));
+  mockFetch.mockImplementation(async(path:string)=>path.startsWith('/rssd/v1/demands?')?response(many):center(path));
+  render(<RssdCenter initialTab="demands"/>);
+  await screen.findByRole('button',{name:'Task 01'});
+  expect(screen.getByRole('button',{name:'Task 50'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Task 51'})).toBeNull();
+  const pager=within(screen.getByRole('navigation',{name:'翻页'}));
+  fireEvent.click(pager.getByRole('button',{name:'下一页'}));
+  expect(screen.getByRole('button',{name:'Task 60'})).toBeTruthy();expect(screen.queryByRole('button',{name:'Task 01'})).toBeNull();
+  expect(pager.getByText('第 2 / 2 页')).toBeTruthy();
+  fireEvent.click(within(screen.getByLabelText('按任务状态筛选')).getByRole('button',{name:/待领取/}));
+  expect(screen.getByRole('button',{name:'Task 01'})).toBeTruthy();expect(screen.getByText('第 1 / 2 页')).toBeTruthy();
+});
 test('an unavailable workspace in a legacy link falls back to authorized workspaces',async()=>{
   mockFetch.mockImplementation(async(path:string)=>center(path));
   render(<RssdCenter initialTab="works" initialWorkspace="unavailable"/>);

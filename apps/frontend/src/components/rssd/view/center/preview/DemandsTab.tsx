@@ -1,7 +1,7 @@
 import { tr } from "../../uiText";
 import type { LiveCenterActions } from "./live";
 import { demandLabels, type PreviewDemand, type PreviewSpace, type PreviewTab } from "./model";
-import { Empty, Loading, Icon, shortDate } from "./parts";
+import { Empty, Loading, Icon, shortDate, usePaged } from "./parts";
 
 export default function DemandsTab({
   live,
@@ -36,6 +36,8 @@ export default function DemandsTab({
   setMessage: (text: string) => void;
   setSelectedTask: (id: string) => void;
 }) {
+  // The pool is read 200 at a time; the page shows 50 of what has been read.
+  const paged = usePaged(filteredDemands, state + "\n" + term);
   return (
     <>
       <div className="cp-section-heading">
@@ -108,7 +110,7 @@ export default function DemandsTab({
             </tr>
           </thead>
           <tbody>
-            {filteredDemands.map((d) => (
+            {paged.rows.map((d) => (
               <tr key={d.id}>
                 <td>
                   <button
@@ -157,6 +159,7 @@ export default function DemandsTab({
           />
         )}
       </div>
+      {paged.pager}
       {live?.loadMore && (
         <p className="cp-list-footer">
           {term
