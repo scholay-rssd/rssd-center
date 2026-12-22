@@ -94,7 +94,8 @@ Widths and spacing are decided in three places, not block by block:
   `usePaged` (`view/center/preview/parts.tsx`): it slices rows already in the
   browser and returns the pager to place right after the table. Pass the
   filters as its reset key so a new filter starts on the first page. The task
-  pool and the hot terms use it; the works library pages on the server.
+  pool, the hot terms and the sources use it; the works library pages on the
+  server.
 
 **Order on a page.** A page opens on what it is for: its heading (title, one
 line, the main action), at most one row of figures, then the filters and the
