@@ -106,7 +106,7 @@ class RssdMounts {
  async personaUsage(ctx){
   admin(ctx);
   const usage=await rows(this.db,`SELECT payload->'voiceDecision'->'persona'->>'id' AS id,count(*) FILTER (WHERE state='completed')::int AS completed,
-    count(*) FILTER (WHERE state IN ('claimed','blocked'))::int AS writing,count(*) FILTER (WHERE "updatedAt">CURRENT_TIMESTAMP-make_interval(days=>$2))::int AS recent,max("updatedAt") AS "lastUsedAt"
+    count(*) FILTER (WHERE state IN ('claimed','blocked'))::int AS writing,count(*) FILTER (WHERE "updatedAt">CURRENT_TIMESTAMP-make_interval(days=>$2::int))::int AS recent,max("updatedAt") AS "lastUsedAt"
     FROM rssd_demands WHERE "orgId"=$1 AND state IN ('claimed','blocked','completed') AND payload->'voiceDecision'->>'state'='chosen' GROUP BY 1 ORDER BY 1`,ctx.orgId,USAGE_DAYS);
   return {days:USAGE_DAYS,usage};
  }
@@ -138,7 +138,7 @@ class RssdMounts {
   let usage={};
   if(voice?.mode==='balanced'&&source===undefined&&!order){
    const used=await rows(db,`SELECT payload->'voiceDecision'->'persona'->>'id' AS id,count(*)::int AS count FROM rssd_demands WHERE "orgId"=$1 AND "workspaceId"=$2 AND "sectionId"=$3 AND id<>$4
-     AND state IN ('claimed','blocked','completed') AND payload->'voiceDecision'->>'state'='chosen' AND "updatedAt">CURRENT_TIMESTAMP-make_interval(days=>$5) GROUP BY 1`,orgId,demand.workspaceId,demand.sectionId,demand.id,USAGE_DAYS);
+     AND state IN ('claimed','blocked','completed') AND payload->'voiceDecision'->>'state'='chosen' AND "updatedAt">CURRENT_TIMESTAMP-make_interval(days=>$5::int) GROUP BY 1`,orgId,demand.workspaceId,demand.sectionId,demand.id,USAGE_DAYS);
    usage=Object.fromEntries(used.map(row=>[row.id,row.count]));
   }
   const decision=decideVoice({voice,order,source,library,demandId:demand.id,usage});
