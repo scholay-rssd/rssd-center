@@ -90,6 +90,11 @@ Widths and spacing are decided in three places, not block by block:
   when its cells are short and must not wrap (numbers, dates, states, actions):
   it takes the width of its content. Unmarked columns share what remains, so
   leave names and free text unmarked. Do not set column widths in percent.
+- **Long lists.** A list that can pass fifty rows shows fifty a page with
+  `usePaged` (`view/center/preview/parts.tsx`): it slices rows already in the
+  browser and returns the pager to place right after the table. Pass the
+  filters as its reset key so a new filter starts on the first page. The task
+  pool and the hot terms use it; the works library pages on the server.
 
 A page starts at the main area's padding whatever its first block is, so a page
 heading needs no top margin of its own. A second section on a page gets its gap

@@ -48,3 +48,19 @@ test('a Center without the labels ledger says so',async()=>{
   expect((await screen.findByRole('alert')).textContent).toContain('热词缓存尚未迁移到中心');
   expect(screen.queryByRole('table')).toBeNull();
 });
+
+test('a long list of terms is shown a page at a time, and narrowing it starts again from the first page',async()=>{
+  const many=Array.from({length:120},(_,i)=>'term '+String(i+1).padStart(3,'0'));
+  render(<CenterLabels api={async()=>({...feed,latest:[snapshot('s9','weibo','2026-12-06T04:00:00.000Z',many)],history:[]})}/>);
+  const terms=within(await screen.findByRole('table',{name:'热词'})),pager=within(screen.getByRole('navigation',{name:'翻页'}));
+  expect(terms.getAllByRole('row').length).toBe(51);expect(terms.getByText('term 050')).toBeTruthy();expect(terms.queryByText('term 051')).toBeNull();
+  expect(pager.getByText('第 1 / 3 页')).toBeTruthy();expect((pager.getByRole('button',{name:'上一页'}) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(pager.getByRole('button',{name:'下一页'}));fireEvent.click(pager.getByRole('button',{name:'下一页'}));
+  expect(terms.getAllByRole('row').length).toBe(21);expect(terms.getByText('term 120')).toBeTruthy();
+  expect((pager.getByRole('button',{name:'下一页'}) as HTMLButtonElement).disabled).toBe(true);
+  // A search that still fills more than a page starts on its first page; one that fits a page needs no pager.
+  fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'term 0'}});
+  expect(terms.getByText('term 001')).toBeTruthy();expect(screen.getByText('第 1 / 2 页')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'term 12'}});
+  expect(terms.getAllByRole('row').length).toBe(2);expect(screen.queryByRole('navigation',{name:'翻页'})).toBeNull();
+});

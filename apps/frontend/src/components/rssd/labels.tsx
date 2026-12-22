@@ -4,6 +4,7 @@
 // cached feed only; nothing here starts a collection.
 import { useEffect, useMemo, useState } from 'react';
 import './center-admin.css';
+import { usePaged } from './view/center/preview/parts';
 
 type Row = Record<string, any>;
 const ALL = 'all';
@@ -33,6 +34,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
   const rows: Row[] = (feed?.latest || []).filter((s: Row) => platform === ALL || s.platformId === platform)
     .flatMap((s: Row) => s.rows.map((row: Row) => ({ ...row, platformId: s.platformId })))
     .filter((row: Row) => !term || row.term.toLocaleLowerCase().includes(term));
+  const paged = usePaged(rows, platform + '\n' + term);
   const copy = (text: string) => { navigator.clipboard.writeText(text).then(() => setNotice('已复制：' + text)).catch(() => setNotice('复制失败，请手动选择热词文字')); };
   const budget = feed?.budget, collection = feed?.collection;
   return <section aria-label="平台热词">
@@ -70,7 +72,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
       <div className="cp-table-wrap">
         <table className="cp-demands-table" aria-label="热词">
           <thead><tr><th>热词</th><th className="cp-fit">平台</th><th className="cp-fit">排名</th><th className="cp-fit">指标</th><th className="cp-fit">在榜次数</th><th className="cp-fit">操作</th></tr></thead>
-          <tbody>{rows.map((row: Row) => <tr key={row.platformId + ':' + row.id}>
+          <tbody>{paged.rows.map((row: Row) => <tr key={row.platformId + ':' + row.id}>
             <td>{row.url ? <a href={row.url} target="_blank" rel="noreferrer"><strong>{row.term}</strong></a> : <strong>{row.term}</strong>}<small>{row.kind}</small></td>
             <td>{names.get(row.platformId) || row.platformId}</td>
             <td>{row.rank ?? '—'}</td>
@@ -81,6 +83,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
         </table>
         {!rows.length && <div className="cp-empty"><h3>{feed.latest.length ? '没有匹配的热词' : '还没有可用的缓存'}</h3><p>{feed.latest.length ? '试试其他平台或搜索词。' : '采集服务启动并完成第一次采集后，热词会出现在这里。'}</p></div>}
       </div>
+      {paged.pager}
     </>}
   </section>;
 }

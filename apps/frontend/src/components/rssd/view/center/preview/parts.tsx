@@ -1,5 +1,5 @@
 // Small pieces shared by the Center tabs and drawers.
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { tr } from "../../uiText";
 
 export const shortDate = (date: string) => date.slice(5).replace("-", "/");
@@ -85,6 +85,32 @@ export function Drawer({
       </div>
     </dialog>
   );
+}
+
+export const PAGE_ROWS = 50;
+/** Pages through rows that are already in the browser: the rows of the current page, and the control
+    that turns it (nothing when one page holds them all); the control goes right after the list. A change of `reset` goes back to the first
+    page; rows arriving or leaving only keep the page within range. Turning a page brings the top of
+    the list into view. */
+export function usePaged<T>(rows: T[], reset: string, size = PAGE_ROWS): { rows: T[]; pager: ReactNode } {
+  const [at, setAt] = useState({ reset, page: 0 });
+  const anchor = useRef<HTMLDivElement>(null);
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const page = Math.min(at.reset === reset ? at.page : 0, pages - 1);
+  const turn = (next: number) => {
+    setAt({ reset, page: next });
+    anchor.current?.previousElementSibling?.scrollIntoView?.({ block: "start" });
+  };
+  return {
+    rows: pages > 1 ? rows.slice(page * size, (page + 1) * size) : rows,
+    pager: pages > 1 ? (
+      <div ref={anchor} className="ca-actions ca-pager" role="navigation" aria-label={tr("翻页")}>
+        <button disabled={page === 0} onClick={() => turn(page - 1)}>{tr("上一页")}</button>
+        <span>{tr("第 {{page}} / {{pages}} 页", { page: page + 1, pages })}</span>
+        <button disabled={page >= pages - 1} onClick={() => turn(page + 1)}>{tr("下一页")}</button>
+      </div>
+    ) : null,
+  };
 }
 
 /** Placeholder rows for a list that is still being read, so a slow answer is not mistaken for an empty one. */
