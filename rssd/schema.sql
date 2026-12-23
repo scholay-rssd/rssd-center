@@ -425,6 +425,13 @@ CREATE TABLE IF NOT EXISTS rssd_account_memberships (
  PRIMARY KEY ("siteId","accountId")
 );
 CREATE INDEX IF NOT EXISTS rssd_account_memberships_account ON rssd_account_memberships ("accountId");
+-- The versions of a site's notice an account agreed to when it registered or signed in on the site's page, each as
+-- the page named it, with the first and the latest time. The newest 20 of a site are kept. They go with the account.
+CREATE TABLE IF NOT EXISTS rssd_account_notices (
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,version TEXT NOT NULL,"firstAt" TIMESTAMPTZ(3) NOT NULL,"lastAt" TIMESTAMPTZ(3) NOT NULL,
+ PRIMARY KEY ("siteId","accountId",version)
+);
+CREATE INDEX IF NOT EXISTS rssd_account_notices_account ON rssd_account_notices ("accountId");
 -- Devices (rssd/site-devices.cjs): the signed record of the device a client's sign-in runs on. One sign-in, one
 -- device, on one site, and the row goes when its sign-in ends. `record` is the record as it was registered, as
 -- base64url. `platform`, `name` and `seq` are read from it.
@@ -488,3 +495,9 @@ CREATE TABLE IF NOT EXISTS rssd_storage_objects (
 CREATE INDEX IF NOT EXISTS rssd_storage_objects_changes ON rssd_storage_objects ("siteId","accountId",rev);
 CREATE INDEX IF NOT EXISTS rssd_storage_objects_account ON rssd_storage_objects ("accountId");
 CREATE INDEX IF NOT EXISTS rssd_storage_objects_tombstones ON rssd_storage_objects ("updatedAt") WHERE deleted;
+-- How many days an organization keeps what its site services record of accounts and callers: the account.* and
+-- storage.* rows of rssd_audit, and rssd_ai_usage (rssd/site-records.cjs). No row means the owner has set no period,
+-- and then nothing is deleted.
+CREATE TABLE IF NOT EXISTS rssd_site_record_periods (
+ "orgId" TEXT PRIMARY KEY,days INTEGER NOT NULL,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

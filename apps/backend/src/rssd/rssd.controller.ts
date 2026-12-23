@@ -75,6 +75,7 @@ export class RssdController {
   @Post('/guestbooks/:siteId/messages/:id/review') reviewGuestbook(@Req() req: any, @Param('siteId') siteId: string, @Param('id') id: string, @Body() body: any) { return this.rssd.guestbook.review(req.rssd, siteId, id, body.status); }
   @Get('/site-services') @Header('Cache-Control', 'private, no-store') siteServices(@Req() req: any) { return this.rssd.siteServicesOverview(req.rssd); }
   @Post('/site-services/upstream') @Header('Cache-Control', 'no-store') saveAiUpstream(@Req() req: any, @Body() body: any) { return this.rssd.siteAi.saveUpstream(req.rssd, body); }
+  @Post('/site-services/records') @Header('Cache-Control', 'no-store') saveSiteRecords(@Req() req: any, @Body() body: any) { return this.rssd.siteRecords.save(req.rssd, body); }
   @Post('/site-services/:siteId/access') @Header('Cache-Control', 'no-store') saveSiteAccess(@Req() req: any, @Param('siteId') siteId: string, @Body() body: any) { return this.rssd.siteServices.saveAccess(req.rssd, siteId, body); }
   @Post('/site-services/:siteId/ai') @Header('Cache-Control', 'no-store') saveSiteAi(@Req() req: any, @Param('siteId') siteId: string, @Body() body: any) { return this.rssd.siteAi.save(req.rssd, siteId, body); }
   @Get('/site-services/:siteId/ai/usage') @Header('Cache-Control', 'private, no-store') siteAiUsage(@Req() req: any, @Param('siteId') siteId: string, @Query() query: any) { return this.rssd.siteAi.usage(req.rssd, siteId, query); }

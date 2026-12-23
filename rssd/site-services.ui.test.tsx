@@ -5,7 +5,7 @@ afterEach(cleanup);
 beforeAll(()=>{HTMLDialogElement.prototype.showModal??=function(this:HTMLDialogElement){this.open=true;};HTMLDialogElement.prototype.close??=function(this:HTMLDialogElement){this.open=false;};});
 const registry=[{id:'research',name:'Research'}];
 const settings={models:['fast','deep'],defaultModel:'fast',dailySignedIn:30,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false};
-function center(start:{upstream:any;sites:any[]}){
+function center(start:{upstream:any;sites:any[];records?:any}){
  const state=JSON.parse(JSON.stringify(start)),calls:any[]=[];
  const api=async(path:string,method='GET',body?:any)=>{
   // The accounts part of the section reads its own list; its screen has its own test.
@@ -13,6 +13,7 @@ function center(start:{upstream:any;sites:any[]}){
   calls.push([path,method,body]);
   if(path==='/site-services')return JSON.parse(JSON.stringify(state));
   if(path==='/site-services/upstream'){state.upstream=body;return body;}
+  if(path==='/site-services/records'){state.records={...state.records,days:body.days};return state.records;}
   const [,id,rest]=path.match(/^\/site-services\/([^/]+)\/(.+)$/)!;let site=state.sites.find(s=>s.siteId===id);
   if(rest==='access'){const created=!site;if(!site)state.sites.push(site={siteId:id,ai:null});Object.assign(site,{home:body.home,timezone:body.timezone});return {siteId:id,home:body.home,timezone:body.timezone,...(created||body.rotate?{token:'rssd_site_fixture-'+state.sites.length}:{})};}
   // The device relay and storage: what was saved comes back with what the site holds, nothing yet.
@@ -229,6 +230,25 @@ test('the device relay and storage are switched on for a site from their own lis
  fireEvent.change(screen.getByLabelText(/^所属工作空间/),{target:{value:'research'}});fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('plain 的设备间传递已保存，尚未开通');
  await waitFor(()=>expect(row('plain').querySelectorAll('td')[1].textContent).toBe('未开通Research'));
+});
+
+test('how long records are kept is one setting: nothing is deleted before the owner saves it, and it can be taken back',async()=>{
+ const records={days:null,suggested:190,audit:{count:1280,oldest:'2026-12-14T04:00:00.000Z'},usage:{count:0,oldest:null}};
+ const {api,calls}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'Asia/Shanghai',ai:null,relay:null,storage:null}],records});
+ render(<SiteServices api={api} registry={registry}/>);
+ const form=await screen.findByRole('form',{name:'记录的保存期限'}),days=()=>within(form).getByLabelText(/^保存天数/) as HTMLInputElement;
+ // The number is filled in and nothing has been sent: opening the page starts no deleting.
+ expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(days().value).toBe('190');
+ expect(form.textContent).toContain(`现有操作记录 1,280 条，最早的是 ${new Date('2026-12-14T04:00:00.000Z').toLocaleDateString('zh-CN')}；用量计数 0 条。`);
+ expect(within(form).queryByRole('button',{name:'停止清理'})).toBeNull();expect(calls.filter(([,method])=>method==='POST')).toEqual([]);
+ expect(days().min).toBe('30');expect(days().max).toBe('3650');expect(days().required).toBe(true);
+ fireEvent.change(days(),{target:{value:'200'}});fireEvent.click(within(form).getByRole('button',{name:'保存并开始清理'}));
+ await screen.findByText('记录保存 200 天，更早的会在几分钟内删除');
+ expect(calls.filter(([,method])=>method==='POST')).toEqual([['/site-services/records','POST',{days:200}]]);
+ expect(within(form).queryByText('还没有定期限，现在一条都不删。')).toBeNull();expect(days().value).toBe('200');
+ fireEvent.click(within(form).getByRole('button',{name:'停止清理'}));await screen.findByText('记录不再清理');
+ expect(calls.filter(([,method])=>method==='POST').at(-1)).toEqual(['/site-services/records','POST',{days:null}]);
+ expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(days().value).toBe('190');
 });
 
 test('a refusal to switch storage on is shown in the form, which stays open',async()=>{

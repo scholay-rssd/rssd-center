@@ -4,6 +4,7 @@
 // its own settings in one rssd_site_services row per site. The services are the
 // AI relay (site-ai.cjs), accounts (site-accounts.cjs, with site-devices.cjs and
 // site-events.cjs), the device relay (site-relay.cjs) and storage (site-storage.cjs).
+// How long what they record is kept is one setting for all of them (site-records.cjs).
 // The guestbook predates this file and keeps its own tables and credential.
 const {createHmac,randomBytes,timingSafeEqual}=require('node:crypto');
 const {isIP}=require('node:net');

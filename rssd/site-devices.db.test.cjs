@@ -251,16 +251,21 @@ test('a device goes with its sign-in, however the sign-in ends',async()=>{
 test('a sign-in that runs out of time, or makes way for newer ones, takes its device with it',async()=>{
  const f=await start(),site=await f.site(),user=await site.browser(),one=await user.signIn(),two=await user.signIn(),a=device(),b=device();
  await one.register(a.record(1));await two.register(b.record(1));await user.member();
- await two.send({to:a.id,id:messageId(),ciphertext:bytes(32)});
+ await two.send({to:a.id,id:messageId(),ciphertext:bytes(32)});const lapsed=await one.sessionId();
  // Ninety days without a refresh: the sign-in is over. Until the timer has been by, the row is still there,
  // but it is no device of the account: nobody lists it and nothing is sent to it.
  f.advance(60*DAY);await two.refresh();f.advance(31*DAY);await two.refresh();
  assert.deepEqual(ids(await two.devices()),[b.id]);
  await refused(two.send({to:a.id,id:messageId(),ciphertext:bytes(32)}),'relay_recipient_unknown',404);
  assert.equal((await rows('SELECT 1 FROM rssd_account_devices WHERE "accountId"=$1',user.accountId)).length,2);
- // The timer clears every site's at once, so other tests' leftovers go with this one's.
- const told=f.seen.length;
+ // The timer clears every site's at once, so other tests' leftovers go with this one's. The name the client gave for
+ // a sign-in goes with it, and so does one left by a sign-in that had ended before ending cleared it.
+ const told=f.seen.length,named=async who=>(await rows('SELECT "deviceName" AS name FROM rssd_account_sessions WHERE id=$1',who))[0].name;
+ const web=(await rows(`SELECT id FROM rssd_account_sessions WHERE "accountId"=$1 AND kind='web'`,user.accountId))[0].id;
+ await rows('UPDATE rssd_account_sessions SET "deviceName"=$2 WHERE "accountId"=$1',user.accountId,'书房的电脑');
+ await rows('UPDATE rssd_account_sessions SET expires=$2,"revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',web,f.now()+DAY);
  assert((await f.devices.sweep())>=1);await f.relay.sweep();
+ assert.equal(await named(lapsed),null);assert.equal(await named(web),null);assert.equal(await named(await two.sessionId()),'书房的电脑');
  assert.deepEqual(await rows('SELECT "deviceId" FROM rssd_account_devices WHERE "accountId"=$1',user.accountId),[{deviceId:b.id}]);
  assert.deepEqual(await rows('SELECT seq FROM rssd_relay_envelopes WHERE "accountId"=$1',user.accountId),[]);
  assert(f.seen.slice(told).includes(user.accountId));assert.equal(await f.devices.sweep(),0);

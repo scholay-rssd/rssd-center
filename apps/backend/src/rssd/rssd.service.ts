@@ -21,6 +21,7 @@ const { SiteDevices } = require('../../../../rssd/site-devices.cjs');
 const { SiteRelay } = require('../../../../rssd/site-relay.cjs');
 const { SiteStorage } = require('../../../../rssd/site-storage.cjs');
 const { SiteEvents } = require('../../../../rssd/site-events.cjs');
+const { SiteRecords } = require('../../../../rssd/site-records.cjs');
 const { createMailer } = require('../../../../rssd/mail.cjs');
 const { RssdLabels } = require('../../../../rssd/labels.cjs');
 const { RssdMinicod } = require('../../../../rssd/minicod.cjs');
@@ -55,6 +56,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly siteRelay: any;
   readonly siteStorage: any;
   readonly siteEvents: any;
+  readonly siteRecords: any;
   readonly labels = new RssdLabels();
   readonly minicod: any;
   readonly community: any;
@@ -92,6 +94,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.siteRelay = new SiteRelay(this.store, this.siteServices, {accounts: this.siteAccounts, devices: this.siteDevices, arrived: changed});
     this.siteStorage = new SiteStorage(this.store, this.siteServices, {accounts: this.siteAccounts, changed, plans: () => plansWith('sync')});
     this.siteEvents = new SiteEvents(this.store, this.siteServices, this.siteAccounts);
+    this.siteRecords = new SiteRecords(this.store, this.siteServices);
     this.siteAi = new SiteAi(this.store, this.siteServices, {log: connectorLog, identify: (context: any, headers: any, cookies: any) => this.siteAccounts.identify(context, headers, cookies)});
     this.media = new RssdMedia(this.store, {directory: process.env.RSSD_MEDIA_DIRECTORY, origin: process.env.FRONTEND_URL});
     this.migration = new RssdMigration(this.store, this.media);
@@ -136,16 +139,19 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
       this.siteDevices.sweep().then(() => this.siteRelay.sweep()).catch(() => console.error('RSSD site devices and relay could not be cleared'));
       // Old tombstones and what former members stored; it looks at most once an hour.
       this.siteStorage.sweep().catch(() => console.error('RSSD site storage could not be cleared'));
+      // What is on record of accounts and callers for longer than the owner's period. Without a period nothing goes.
+      this.siteRecords.sweep().catch(() => console.error('RSSD site records could not be cleared'));
     }, 60000);
     if (process.env.RSSD_DISPATCH_ENABLED === '1') this.timer = setInterval(() => {
       this.publisher.tick().catch(() => console.error('RSSD publisher could not access its queue'));
       this.editorial.actions.tick().catch(() => console.error('RSSD website actions could not access their queue'));
     }, 3000);
   }
-  // What the owner's page shows of every site: its AI service, and beside it the device relay and storage.
+  // What the owner's page shows of every site: its AI service, and beside it the device relay and storage. And, for
+  // all of them, how long records are kept.
   async siteServicesOverview(ctx: any) {
-    const [overview, relay, storage] = await Promise.all([this.siteAi.overview(ctx), this.siteRelay.overview(ctx), this.siteStorage.overview(ctx)]);
-    return {...overview, sites: overview.sites.map((site: any) => ({...site, relay: relay.get(site.siteId) || null, storage: storage.get(site.siteId) || null}))};
+    const [overview, relay, storage, records] = await Promise.all([this.siteAi.overview(ctx), this.siteRelay.overview(ctx), this.siteStorage.overview(ctx), this.siteRecords.overview(ctx)]);
+    return {...overview, records, sites: overview.sites.map((site: any) => ({...site, relay: relay.get(site.siteId) || null, storage: storage.get(site.siteId) || null}))};
   }
   async onModuleDestroy() { this.siteEvents.close(); if (this.opsTimer) clearInterval(this.opsTimer); if (this.coordinationTimer) clearInterval(this.coordinationTimer); if (this.timer) clearInterval(this.timer); this.labels.close(); await this.community.close(); }
 }

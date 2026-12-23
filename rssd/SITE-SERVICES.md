@@ -24,7 +24,8 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 
 | Route | Contract |
 | --- | --- |
-| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone`, its AI service, and its device relay and storage with what each holds now (`relay`: `{workspaceId, enabled, settings, waiting, bytes}`; `storage`: `{workspaceId, enabled, settings, accounts, objects, bytes}`; null for one never saved). No credential or token is ever returned here |
+| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone`, its AI service, and its device relay and storage with what each holds now (`relay`: `{workspaceId, enabled, settings, waiting, bytes}`; `storage`: `{workspaceId, enabled, settings, accounts, objects, bytes}`; null for one never saved). Beside the sites, `records`: how long records are kept and how many there are (see How long records are kept). No credential or token is ever returned here |
+| POST /site-services/records | `days`: how long the organization keeps its records of accounts and callers, or `null` to delete none. See How long records are kept |
 | POST /site-services/:siteId/access | `home` (the site's HTTPS origin), `timezone`. Creating a site returns `token`, its proxy credential, once. `rotate: true` replaces the credential and returns the new one; visitors' cookies stay valid |
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
@@ -33,7 +34,7 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/:siteId/relay | `workspaceId`, `enabled`, `settings` (see The device relay). Omitted fields keep their stored values. Switching it on needs the site's account service (`site_account_required`, 409) |
 | POST /site-services/:siteId/storage | `workspaceId`, `enabled`, `settings` (see Storage). Omitted fields keep their stored values. Switching it on needs the site's account service |
 | GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, `memberships` (who holds one on which site; at most 500 are listed, and `membershipCount` says how many there are) and each registered site's account service |
-| GET /site-accounts/search | `email`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities`, its `memberships` (one per site, those that have run out included; `live` says which have not) and its count of live sessions |
+| GET /site-accounts/search | `email`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities`, its `memberships` (one per site, those that have run out included; `live` says which have not), its `notices` (the versions of each site's notice it agreed to: `{siteId, version, firstAt, lastAt}`) and its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
 | POST /site-accounts/:id/revoke | Ends the account's sessions |
 | POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces every earlier one |
@@ -112,7 +113,7 @@ does not name, and an upstream with no such list are let through.
 | `models`, `defaultModel` | required | A paid request asking for any other model gets the default. These are the names requests are routed by, and callers are never told them: an answer's `model` field carries the caller's own word, so a client can send a fixed name of its own and leave the choice to the site. What an application shows its users about the model is `disclosedModel`, separate text the owner writes |
 | `visionModel` | none | One of `models`, or null. When set, a paid request with a picture (a message part of type `image_url`, `input_image` or `image`) always uses it, and a request without a picture never does: asking for it by name gets the default. When null, the request's own choice stands |
 | `identity` | none | Text of at most 4000 characters, or null. Put first as a system message in every paid request (joined ahead of the caller's own leading system text when that is plain text), so a model asked who it is answers as the site wants instead of naming itself. Never added to own-key requests |
-| `disclosedModel`, `disclosedFiling` | none | The owner's own words for the notice an application owes its users: the name of the model the service runs on, and that model's filing number (模型名称、备案号). Each is one line of at most 100 characters, or null. `GET /api/ai/session` gives them to every caller as `disclosure`, `{"model": …, "filing": …}`, with null for one that is not filled in, so an application shows what the owner wrote and need not be released again when the model changes. They are text for people: no request is routed by them, they need not be among `models`, and nothing checks them against what the upstream runs |
+| `disclosedModel`, `disclosedFiling` | none | The owner's own words for the notice an application owes its users: the name of the model the service runs on, and that model's filing number (模型名称、备案号). Each is one line of at most 100 characters, or null. `GET /api/ai/session` gives them to every caller as `disclosure`, `{"model": …, "filing": …}`, with null for one that is not filled in, so an application shows what the owner wrote and need not be released again when the model changes. They are text for people: no request is routed by them, they need not be among `models`, and nothing checks them against what the upstream runs. Whoever moves the upstream to another provider, or to another vendor's model, changes both with it |
 | `dailySignedIn` | 30 | Requests a day for a signed-in caller without a membership, where `monthlySignedIn` is not set |
 | `dailyMember` | 200 | Requests a day for a signed-in caller whose account holds a membership on this site that entitles to `ai` (see Membership, under Accounts). A member never has less than any other signed-in caller: where this is the smaller number, `dailySignedIn` applies. A site saved before this setting existed has the default. It does not apply where the site has set a member period |
 | `monthlySignedIn` | none | Requests in 30 days for a signed-in caller without a membership: an integer, or null. When set, such a caller is counted over that period alone and `dailySignedIn` no longer applies to it. 0 closes the paid relay to it |
@@ -353,11 +354,11 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`
 | --- | --- | --- |
 | GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities, membership}` or null; `email` is null for an account that has none yet, and `membership` is null for one that is not a member of this site: see Membership), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`) |
 | POST /api/account/email-code | email-code | `email`, `purpose` (`register` or `reset`). Mails a code; see Codes by mail |
-| POST /api/account/register | register | `email`, `password`, and `code` when `emailCodes` is on. Creates the account and signs it in |
-| POST /api/account/sign-in | sign-in | `email`, `password` |
+| POST /api/account/register | register | `email`, `password`, and `code` when `emailCodes` is on. Optionally `notice`; see The notice a visitor agrees to. Creates the account and signs it in |
+| POST /api/account/sign-in | sign-in | `email`, `password`, and optionally `notice` |
 | POST /api/account/sign-out | sign-out | Ends this browser's session |
 | POST /api/account/password | password | `current`, `password`. Ends every session of the account and starts a new one here |
-| GET /api/account/oauth/PLATFORM/start | oauth/PLATFORM/start | Opened by the browser itself. `return`: a path of this site to come back to. Answers 302 to the platform; see Sign-in with a platform |
+| GET /api/account/oauth/PLATFORM/start | oauth/PLATFORM/start | Opened by the browser itself. `return`: a path of this site to come back to. Optionally `notice`. Answers 302 to the platform; see Sign-in with a platform |
 | GET /api/account/oauth/PLATFORM/callback | oauth/PLATFORM/callback | Where the platform sends the browser back. Answers 302 to the site |
 | POST /api/account/credentials | credentials | `email`, `password`, and `code` when `emailCodes` is on. An account that has no address adds one, with a password |
 | POST /api/account/password/reset | password/reset | `code`, `password` with the owner's reset code; or `email`, `code`, `password` with a mailed code. Ends every session; the visitor signs in afterwards |
@@ -442,8 +443,30 @@ creation of a reset code, and granting, changing and ending of a membership
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
 `rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`,
-`rssd_account_memberships`, `rssd_account_devices`,
+`rssd_account_memberships`, `rssd_account_notices`, `rssd_account_devices`,
 `rssd_account_removed_devices`.
+
+### The notice a visitor agrees to
+
+A site may have its visitors agree to a notice before they register or sign in
+(隐私说明; in the rssd repository, `services.account.notice` of the site's
+profile). Its page then sends the version they ticked as `notice`: with
+`register`, with `sign-in`, and in the address of a platform's `start`. The
+version is the site's own name for it, 1 to 64 characters of
+`A-Z a-z 0-9 . _ -`, such as `2` or `2026-12-23`. Anything else is
+`account_invalid_request`.
+
+The Center keeps, for an account on a site, each version with the first and
+the latest time it was ticked there (`rssd_account_notices`, the newest 20).
+The owner sees them with the account, no site and no client is told of them,
+and they go when the account is deleted.
+
+- The Center records what the page says. It does not know which version is the
+  current one and refuses nobody for an old one.
+- A page that sends no version signs its visitors in as before and leaves no
+  record.
+- A sign-in that is refused, linking a platform to an account that is signed
+  in, and a client's own calls record nothing.
 
 ### Sign-in with a platform
 
@@ -467,8 +490,8 @@ to register with the platform is the site's `home` followed by
    optionally with `return`, a path of the site. The Center answers 302 to the
    platform with the client id, the callback address and a random `state`, and
    sets `__Host-rssd-oauth-SITE` (HttpOnly, Secure, SameSite=Lax, ten minutes),
-   which holds the `state` and the return path, signed with the site's secret.
-   Nothing is stored.
+   which holds the `state`, the return path and the `notice`, if the page sent
+   one, signed with the site's secret. Nothing is stored.
 2. The platform sends the browser to `…/callback?code=…&state=…`. The `state`
    must equal the cookie's. The Center trades the code for the user's number
    and name there, in its own call, and keeps no token of the platform's.
@@ -523,16 +546,17 @@ clears the session cookie; a client drops its tokens.
   not only the one where it was deleted. A page says so before the visitor
   agrees.
 - What goes: the account's row (address and password hash), every web session
-  and client sign-in with their used-up tokens, its links to platforms, its memberships, its reset and sign-in codes,
+  and client sign-in with their used-up tokens, its links to platforms, its memberships, the versions of a notice it agreed to, its reset and sign-in codes,
   any code mailed to its address, the conversations the AI relay kept of it
   on every site of the pool, and, on every site of the pool, its devices and
   the ids of those it removed, the envelopes waiting for them or sent by them,
   and everything storage holds for it. The address can then register again, as
   a new account.
 - What stays: `rssd_audit` records `account.delete` with the account's id, as it
-  records everything else, and `rssd_ai_usage` keeps its counts under
-  `account:ID`. Neither holds the address; the id names nobody once the row is
-  gone.
+  records everything else, and `rssd_ai_usage` keeps its counts under each
+  site's hash of that id. Neither holds the address; the id names nobody once
+  the row is gone. They go when the owner's period is over (How long records
+  are kept).
 - A wrong password is `account_wrong_password`. Attempts count with password
   changes, 10 in 15 minutes for one account.
 
@@ -696,6 +720,9 @@ cookie to a client.
   under the same account and against the same allowances.
 - Limits: 60 token calls in 15 minutes from one network address, 20 agreed
   sign-ins an hour for one account.
+- `deviceName`, the client's name for the machine it runs on, is kept with the
+  sign-in and goes when it ends: at once when something ends it, and within a
+  minute when it runs out of time.
 - A sign-in may say which device it runs on, and then takes part in the device
   relay; see Devices.
 
@@ -1132,6 +1159,34 @@ encrypted backups for up to eight weeks (`rssd/backup.py`).
 | `storage_epoch_changed` | 409 | The account's storage was emptied since; `error.epoch` is the epoch now |
 | `storage_cursor_expired` | 410 | Ask again from 0 |
 | `storage_rate_limited` | 429 | |
+
+## How long records are kept
+
+The site services put two things on record that outlive the account they are
+about, and hold neither an address nor any content:
+
+- in `rssd_audit`, the `account.*` and `storage.*` rows: what was done with an
+  account, when, and by whom;
+- in `rssd_ai_usage`, how much a caller asked of the AI relay on a day.
+
+One period holds for both and for all of an organization's sites. The owner
+sets it, `POST /site-services/records` with `days`, 30 to 3650. Until then, and
+after `days: null`, nothing is deleted. The owner's page fills in 190, a little
+over six months, and the owner saves that or another number. The answer, and `records` in
+`GET /site-services`, is `{days, suggested, audit, usage}`: the period or null,
+the number filled in, and for each of the two its `count` and its `oldest`.
+
+What is older than the period is deleted by the backend's timer: within a
+minute of a change to the period, and then once an hour. A usage count goes by
+its day, the site's own calendar day. What is deleted is still in the encrypted
+backups for up to eight weeks (`rssd/backup.py`). Every other row of
+`rssd_audit` is about editorial work and stays.
+
+What the other kinds of data are kept for is said where they are described:
+conversations 127 days (What is stored, under The AI relay), a waiting envelope
+at most seven days, a former member's objects for `keepLapsedDays`.
+
+A site that states these times in its notice states the period set here.
 
 ## A site on this machine
 

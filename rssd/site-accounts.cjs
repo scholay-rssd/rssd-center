@@ -31,7 +31,7 @@ const {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash}=requi
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{LinuxdoConnect}=require('./platform-linuxdo.cjs'),{forget:forgetDevices,ENDED}=require('./site-devices.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
-const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20;
+const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20,NOTICES_KEPT=20;
 const CLIENT_CODE_MS=5*MINUTE,ACCESS_MS=HOUR,REFRESH_MS=90*DAY;
 const EMAIL_CODE_MS=15*MINUTE,EMAIL_CODE_TRIES=5,PURPOSES=['register','reset'];
 // Platforms a site may let its visitors sign in with. Each has a client in `connects` (see the constructor).
@@ -160,6 +160,8 @@ function fields(body,names){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>!names.includes(key)))fail('请求格式不正确',400,'account_invalid_request');
  return body;
 }
+// The site's own name for a version of its notice, such as '2' or '2026-12-23', as its page sends it.
+function noticeVersion(value){if(value!==undefined&&(typeof value!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(value)))fail('请求格式不正确',400,'account_invalid_request');return value;}
 const shown=account=>({email:account.email});
 const cookieName=siteId=>'__Host-rssd-account-'+siteId;
 // Holds a sign-in at a platform together while the browser is away: the `state` and where to return to.
@@ -174,6 +176,9 @@ function returnPath(home,value){
 const IDENTITIES=`COALESCE((SELECT json_agg(json_build_object('platform',i.platform,'label',i.label) ORDER BY i.platform) FROM rssd_account_identities i WHERE i."accountId"=a.id),'[]'::json) AS identities`;
 // An account's memberships, one per site, those that have run out included: the owner sees them all.
 const MEMBERSHIPS=`COALESCE((SELECT json_agg(json_build_object('siteId',m."siteId",'plan',m.plan,'until',m.until,'note',m.note,'grantedAt',m."grantedAt",'updatedAt',m."updatedAt") ORDER BY m."siteId") FROM rssd_account_memberships m WHERE m."accountId"=a.id),'[]'::json) AS memberships`;
+// The versions of each site's notice the account agreed to, the latest first within a site.
+const NOTICES=`COALESCE((SELECT json_agg(json_build_object('siteId',n."siteId",'version',n.version,'firstAt',n."firstAt",'lastAt',n."lastAt") ORDER BY n."siteId",n."lastAt" DESC,n."firstAt" DESC) FROM rssd_account_notices n WHERE n."accountId"=a.id),'[]'::json) AS notices`;
+const noticeRow=row=>({...row,firstAt:iso(row.firstAt),lastAt:iso(row.lastAt)});
 // A membership as the owner reads it. `live`: it has not run out, by the Center's clock.
 const membershipRow=(row,now)=>({...row,until:iso(row.until),grantedAt:iso(row.grantedAt),updatedAt:iso(row.updatedAt),live:!row.until||new Date(row.until).getTime()>now});
 const sealContext=(orgId,siteId,platform)=>'site-account-identity:'+orgId+':'+siteId+':'+platform;
@@ -242,10 +247,10 @@ class SiteAccounts{
  }
  async find(ctx,query){
   admin(ctx);
-  const select=`SELECT a.id,a."poolId",a.email,a.status,a."createdSiteId",a."createdAt",a."lastSignInAt",${IDENTITIES},${MEMBERSHIPS},
+  const select=`SELECT a.id,a."poolId",a.email,a.status,a."createdSiteId",a."createdAt",a."lastSignInAt",${IDENTITIES},${MEMBERSHIPS},${NOTICES},
    (SELECT count(*)::integer FROM rssd_account_sessions s WHERE s."accountId"=a.id AND s."revokedAt" IS NULL AND s.expires>$3) AS sessions
    FROM rssd_accounts a WHERE a."orgId"=$1 AND `;
-  const now=this.services.now(),found=rows=>rows.map(row=>({...row,memberships:row.memberships.map(item=>membershipRow(item,now))}));
+  const now=this.services.now(),found=rows=>rows.map(row=>({...row,memberships:row.memberships.map(item=>membershipRow(item,now)),notices:row.notices.map(noticeRow)}));
   // An account that signs in with a platform may have no address: it is found by its name or its number there.
   if(query?.platform!==undefined){
    if(!IDENTITY_PLATFORMS.includes(query.platform)||typeof query.name!=='string'||!query.name.trim()||query.name.length>100)fail('Invalid identity',400,'invalid_request');
@@ -374,7 +379,7 @@ class SiteAccounts{
  // Starts a session for the account as it was just checked: `passwordHash` is the hash the caller verified or wrote.
  // If the password was changed or the account disabled in between, no session starts, so nothing outlives revokeAll.
  // `via` names the platform whose sign-in started the session; an account without a password has a null hash.
- async open(c,account,passwordHash,via=null){
+ async open(c,account,passwordHash,{via=null,notice}={}){
   const token='rssd_acct_'+randomBytes(32).toString('base64url'),now=this.services.now(),at=new Date(now).toISOString();
   const made=await x(this.db,`INSERT INTO rssd_account_sessions (id,"accountId","siteId",kind,"tokenHash",expires,"createdAt","lastSeenAt",via)
    SELECT $1,a.id,$3,'web',$4,$5,$6::timestamptz,$6::timestamptz,$8::text FROM rssd_accounts a WHERE a.id=$2 AND a."passwordHash" IS NOT DISTINCT FROM $7::text AND a.status='active'`,
@@ -382,7 +387,17 @@ class SiteAccounts{
   if(!made)fail('请重新登录',401,'account_sign_in_failed');
   await this.prune(account.id,now);
   await x(this.db,'UPDATE rssd_accounts SET "lastSignInAt"=$2::timestamptz WHERE id=$1',account.id,at);
+  if(notice!==undefined)await this.agreed(c.siteId,account.id,notice,at);
   return {name:cookieName(c.siteId),value:token,maxAge:SESSION_MS};
+ }
+ // The visitor ticked that they agree to this version of the site's notice. Earlier versions stay on record, so that
+ // it can be told what somebody agreed to and when.
+ async agreed(siteId,accountId,version,at){
+  // FOR KEY SHARE waits for a deletion of the account that is under way, and after it finds no account to write for.
+  await x(this.db,`INSERT INTO rssd_account_notices ("siteId","accountId",version,"firstAt","lastAt") SELECT $1,a.id,$3::text,$4::timestamptz,$4::timestamptz FROM rssd_accounts a WHERE a.id=$2 FOR KEY SHARE
+   ON CONFLICT ("siteId","accountId",version) DO UPDATE SET "lastAt"=EXCLUDED."lastAt"`,siteId,accountId,version,at);
+  await x(this.db,`DELETE FROM rssd_account_notices WHERE "siteId"=$1 AND "accountId"=$2 AND version IN
+   (SELECT version FROM rssd_account_notices WHERE "siteId"=$1 AND "accountId"=$2 ORDER BY "lastAt" DESC,"firstAt" DESC,version OFFSET $3)`,siteId,accountId,NOTICES_KEPT);
  }
  // Every change must come from the site's own pages, with the visitor's token.
  // Sessions that have ended are not kept, but for the sign-in of a removed device, which can be told so until its
@@ -474,7 +489,7 @@ class SiteAccounts{
  async register(siteId,headers,cookies,body){
   const c=await this.context(siteId,headers);this.page(c,headers,cookies);
   if(!c.config.registration)fail('本站暂未开放注册',403,'account_registration_closed');
-  const codes=this.codesOn(c),input=fields(body,codes?['email','password','code']:['email','password']),address=email(input.email),secret=password(input.password);
+  const codes=this.codesOn(c),input=fields(body,['email','password','notice',...(codes?['code']:[])]),address=email(input.email),secret=password(input.password),notice=noticeVersion(input.notice);
   // Each account has its own AI allowance, so one network address makes few of them, confirmed or not.
   const keys=['account:register:'+c.clientIp,'account:register-day:'+c.day+':'+c.clientIp];
   await this.limit(c,keys[0],3,HOUR);await this.limit(c,keys[1],5,2*DAY);
@@ -488,11 +503,11 @@ class SiteAccounts{
    ON CONFLICT ("orgId","poolId",email) DO NOTHING`,id,c.orgId,c.config.pool,address,hash,siteId,codes?new Date(this.services.now()).toISOString():null);
   if(!made)fail('这个邮箱已经注册，请直接登录',409,'account_email_taken');
   await this.audit(c.orgId,'account:'+id,'account.register',{accountId:id,poolId:c.config.pool,siteId,confirmed:codes});
-  return {sessionCookie:await this.open(c,{id},hash),body:{signedIn:true,account:{email:address}}};
+  return {sessionCookie:await this.open(c,{id},hash,{notice}),body:{signedIn:true,account:{email:address}}};
  }
  async signIn(siteId,headers,cookies,body){
   const c=await this.context(siteId,headers);this.page(c,headers,cookies);
-  const input=fields(body,['email','password']),address=email(input.email);
+  const input=fields(body,['email','password','notice']),address=email(input.email),notice=noticeVersion(input.notice);
   if(typeof input.password!=='string'||input.password.length>200)fail('邮箱或密码不正确',401,'account_sign_in_failed');
   // Every attempt from one address counts, right or wrong: checking a password is costly.
   await this.limit(c,'account:sign-in:address:'+c.clientIp,30,15*MINUTE);
@@ -505,7 +520,7 @@ class SiteAccounts{
   // An unknown address, a wrong password and a disabled account are told apart nowhere.
   if(!account||!matches||account.status!=='active')fail('邮箱或密码不正确',401,'account_sign_in_failed');
   await Promise.all(keys.map(key=>this.services.giveBack(pool,key)));
-  const sessionCookie=await this.open(c,account,account.passwordHash);
+  const sessionCookie=await this.open(c,account,account.passwordHash,{notice});
   await this.audit(c.orgId,'account:'+account.id,'account.sign-in',{accountId:account.id,poolId:c.config.pool,siteId});
   return {sessionCookie,body:{signedIn:true,account:shown(account)}};
  }
@@ -615,6 +630,7 @@ class SiteAccounts{
    await x(db,'DELETE FROM rssd_account_identities WHERE "accountId"=$1',account.id);
    // A membership is not carried over to an account made afterwards, even one with the same address.
    await x(db,'DELETE FROM rssd_account_memberships WHERE "accountId"=$1',account.id);
+   await x(db,'DELETE FROM rssd_account_notices WHERE "accountId"=$1',account.id);
    // Its devices on every site of the pool, those it removed, what waits for them or was sent by them, and what storage holds for it.
    await x(db,'DELETE FROM rssd_account_devices WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_account_removed_devices WHERE "accountId"=$1',account.id);
@@ -652,17 +668,20 @@ class SiteAccounts{
  }
  // What the cookie set at the start says, if it is this site's own and still fresh.
  oauthKept(c,platform,value){
-  const [state,back,expires,signature,...rest]=String(value||'').split('.');
-  if(rest.length||!/^[-_A-Za-z0-9]{32}$/.test(state||'')||!/^\d{13}$/.test(expires||'')||!same(signature,c.hash('oauth:'+platform+':'+state+'.'+back+'.'+expires)))return null;
+  // The version of the notice comes last, and only where the page named one.
+  const parts=String(value||'').split('.'),signature=parts.pop(),[state,back,expires,notice,...rest]=parts;
+  if(rest.length||!/^[-_A-Za-z0-9]{32}$/.test(state||'')||!/^\d{13}$/.test(expires||'')||!same(signature,c.hash('oauth:'+platform+':'+parts.join('.'))))return null;
   if(Number(expires)<=this.services.now())return null;
-  return {state,back:returnPath(c.home,Buffer.from(back,'base64url').toString('utf8'))};
+  const text=part=>Buffer.from(part,'base64url').toString('utf8');
+  return {state,back:returnPath(c.home,text(back)),notice:notice===undefined?undefined:text(notice)};
  }
- // Sends the browser to the platform. Nothing is stored: the `state` that ties the answer to this browser, and
- // the path to return to, travel in a signed cookie that lasts ten minutes.
+ // Sends the browser to the platform. Nothing is stored: the `state` that ties the answer to this browser, the path
+ // to return to and the version of the notice the visitor agreed to travel in a signed cookie that lasts ten minutes.
  async oauthStart(siteId,platform,headers,cookies,query){
   const c=await this.context(siteId,headers),{setting,connect,redirectUri}=this.identity(c,platform),back=returnPath(c.home,query?.return);
-  try{await this.limit(c,'account:oauth:start:'+c.clientIp,30,15*MINUTE);}catch(error){return this.oauthFailed(c,back,error);}
-  const state=randomBytes(24).toString('base64url'),body=state+'.'+Buffer.from(back).toString('base64url')+'.'+(this.services.now()+OAUTH_MS);
+  let notice;try{notice=noticeVersion(query?.notice);await this.limit(c,'account:oauth:start:'+c.clientIp,30,15*MINUTE);}catch(error){return this.oauthFailed(c,back,error);}
+  const part=text=>Buffer.from(text).toString('base64url'),state=randomBytes(24).toString('base64url');
+  const body=[state,part(back),this.services.now()+OAUTH_MS,...(notice===undefined?[]:[part(notice)])].join('.');
   return {redirect:connect.authorizeUrl({clientId:setting.clientId,redirectUri,state}),
    oauthCookie:{name:oauthCookieName(siteId),value:body+'.'+c.hash('oauth:'+platform+':'+body),maxAge:OAUTH_MS}};
  }
@@ -677,12 +696,12 @@ class SiteAccounts{
    if(typeof query.code!=='string'||!/^[\x21-\x7e]{1,2000}$/.test(query.code))fail(`${id.connect.name} 登录没有完成`,403,'account_identity_denied');
    const profile=await id.connect.profile({clientId:id.setting.clientId,clientSecret:id.secret(),code:query.code,redirectUri:id.redirectUri});
    if(!profile.active)fail(`这个 ${id.connect.name} 账号还没有激活`,403,'account_identity_inactive');
-   const result=await this.identitySignIn(c,siteId,platform,id,profile,cookies);
+   const result=await this.identitySignIn(c,siteId,platform,id,profile,cookies,kept.notice);
    return {redirect:c.home+back,clearOauth:oauthCookieName(siteId),...result};
   }catch(error){return this.oauthFailed(c,back,error);}
  }
  // Signs the platform's user in, links them to the account already signed in on this browser, or makes their account.
- async identitySignIn(c,siteId,platform,{setting,connect},profile,cookies){
+ async identitySignIn(c,siteId,platform,{setting,connect},profile,cookies,notice){
   const pool=c.config.pool,key=[c.orgId,pool,platform,profile.subject],at=new Date(this.services.now()).toISOString(),told={poolId:pool,siteId,platform};
   const find=()=>one(this.db,`SELECT i."accountId",a.status,a."passwordHash" FROM rssd_account_identities i JOIN rssd_accounts a ON a.id=i."accountId"
    WHERE i."orgId"=$1 AND i."poolId"=$2 AND i.platform=$3 AND i.subject=$4`,...key);
@@ -706,7 +725,7 @@ class SiteAccounts{
    }
    // The same person, again: a new session in place of the old, which shows a sign-in with the platform just now.
    await seen();
-   const sessionCookie=await this.open(c,{id:me.id},mapped.passwordHash,platform);
+   const sessionCookie=await this.open(c,{id:me.id},mapped.passwordHash,{via:platform,notice});
    await x(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1`,me.sessionId);
    await this.audit(c.orgId,'account:'+me.id,'account.identity-sign-in',{accountId:me.id,...told});
    return {sessionCookie};
@@ -714,7 +733,7 @@ class SiteAccounts{
   if(mapped){
    if(mapped.status!=='active')fail('这个账号无法登录',403,'account_sign_in_failed');
    await seen();
-   const sessionCookie=await this.open(c,{id:mapped.accountId},mapped.passwordHash,platform);
+   const sessionCookie=await this.open(c,{id:mapped.accountId},mapped.passwordHash,{via:platform,notice});
    await this.audit(c.orgId,'account:'+mapped.accountId,'account.identity-sign-in',{accountId:mapped.accountId,...told});
    return {sessionCookie};
   }
@@ -732,7 +751,7 @@ class SiteAccounts{
   });
   if(!made){await Promise.all(keys.map(item=>this.services.giveBack(c,item)));fail(`${connect.name} 登录没有完成，请再试一次`,409,'account_identity_failed');}
   await this.audit(c.orgId,'account:'+id,'account.identity-register',{accountId:id,...told});
-  return {sessionCookie:await this.open(c,{id},null,platform)};
+  return {sessionCookie:await this.open(c,{id},null,{via:platform,notice})};
  }
 
  // --- clients ---------------------------------------------------------

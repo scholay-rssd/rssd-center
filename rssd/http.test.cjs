@@ -319,7 +319,7 @@ test('a platform sign-in is two addresses the browser opens: redirects, a short 
  const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');const seen=[];
  const service={siteAccounts:{
   oauthStart:async(site,platform,headers,cookies,query)=>{
-   seen.push(['start',site,platform,headers['x-rssd-site-token'],query.return]);
+   seen.push(['start',site,platform,headers['x-rssd-site-token'],query.return,query.notice]);
    if(platform!=='linuxdo')throw new ProtocolError('Service unavailable',403,'service_unavailable');
    return {redirect:'https://connect.linux.do/oauth2/authorize?state=fixture-state',oauthCookie:{name:'__Host-rssd-oauth-fixture',value:'fixture-state.L2FjY291bnQv.1797912000000.sig',maxAge:600000}};
   },
@@ -334,7 +334,7 @@ test('a platform sign-in is two addresses the browser opens: redirects, a short 
  const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());
  await app.listen(0,'127.0.0.1');t.after(()=>app.close());const base=await app.getUrl()+'/rssd/public/v1/sites/fixture/account';
  const proxy={'x-rssd-site-token':'fixture-token'};
- const start=await fetch(base+'/oauth/linuxdo/start?return=%2Faccount%2Fauthorize%2F',{headers:proxy,redirect:'manual'});
+ const start=await fetch(base+'/oauth/linuxdo/start?return=%2Faccount%2Fauthorize%2F&notice=2',{headers:proxy,redirect:'manual'});
  assert.equal(start.status,302);assert.equal(start.headers.get('location'),'https://connect.linux.do/oauth2/authorize?state=fixture-state');assert.equal(start.headers.get('cache-control'),'no-store');
  const kept=start.headers.get('set-cookie');
  for(const attr of ['__Host-rssd-oauth-fixture=fixture-state.L2FjY291bnQv.1797912000000.sig','HttpOnly','Secure','SameSite=Lax','Path=/','Max-Age=600'])assert(kept.includes(attr),attr);assert(!kept.includes('Domain='));
@@ -350,8 +350,8 @@ test('a platform sign-in is two addresses the browser opens: redirects, a short 
  // Where the platform is not offered the answer is the service's usual refusal, and neither address takes a POST.
  const off=await fetch(base+'/oauth/forum/start',{headers:proxy,redirect:'manual'});assert.equal(off.status,403);assert.deepEqual(await off.json(),{error:{code:'service_unavailable',message:'Service unavailable'}});
  assert.equal((await fetch(base+'/oauth/linuxdo/start',{method:'POST',headers:proxy})).status,404);
- assert.deepEqual(seen,[['start','fixture','linuxdo','fixture-token','/account/authorize/'],['callback','fixture','linuxdo','fixture-state.L2FjY291bnQv.1797912000000.sig','good','fixture-state'],
-  ['callback','fixture','linuxdo','fixture-state.L2FjY291bnQv.1797912000000.sig','bad','fixture-state'],['start','fixture','forum','fixture-token',undefined]]);
+ assert.deepEqual(seen,[['start','fixture','linuxdo','fixture-token','/account/authorize/','2'],['callback','fixture','linuxdo','fixture-state.L2FjY291bnQv.1797912000000.sig','good','fixture-state'],
+  ['callback','fixture','linuxdo','fixture-state.L2FjY291bnQv.1797912000000.sig','bad','fixture-state'],['start','fixture','forum','fixture-token',undefined,undefined]]);
  const added=await fetch(base+'/credentials',{method:'POST',headers:{...proxy,'content-type':'application/json','x-rssd-csrf':'fixture-csrf'},body:JSON.stringify({email:'neo@mail.example',password:'correct horse'})});
  assert.equal(added.status,201);assert.deepEqual(await added.json(),{signedIn:true,account:{email:'neo@mail.example',identities:[{platform:'linuxdo',label:'neo'}]}});
 });
@@ -454,6 +454,7 @@ test('the owner sets a site\'s device relay and storage, and the overview names 
   siteServicesOverview:async()=>({upstream:null,sites:[{siteId:'fixture',ai:null,relay:{workspaceId:'research',enabled:true,settings:{keepDays:7},waiting:2,bytes:300},storage:null}]}),
   siteRelay:{save:async(ctx,siteId,body)=>{saved.push(['relay',siteId,body]);return {siteId,service:'relay',enabled:body.enabled,settings:body.settings};}},
   siteStorage:{save:async(ctx,siteId,body)=>{saved.push(['storage',siteId,body]);return {siteId,service:'storage',enabled:body.enabled,settings:body.settings};}},
+  siteRecords:{save:async(ctx,body)=>{saved.push(['records',body]);return {days:body.days,suggested:190};}},
  };
  const module=await Test.createTestingModule({imports:[ThrottlerModule.forRoot([{ttl:60000,limit:100}])],controllers:[RssdController],providers:[{provide:RssdService,useValue:service}]}).compile();
  const app=module.createNestApplication();app.useLogger(false);await app.listen(0,'127.0.0.1');t.after(()=>app.close());
@@ -464,5 +465,8 @@ test('the owner sets a site\'s device relay and storage, and the overview names 
  assert.equal(relay.headers.get('cache-control'),'no-store');assert.deepEqual(await relay.json(),{siteId:'fixture',service:'relay',enabled:true,settings:{keepDays:3}});
  const storage=await call('/site-services/fixture/storage','POST',{enabled:false,settings:{keepLapsedDays:30}});
  assert.equal(storage.headers.get('cache-control'),'no-store');assert.equal((await storage.json()).service,'storage');
- assert.deepEqual(saved,[['relay','fixture',{workspaceId:'research',enabled:true,settings:{keepDays:3}}],['storage','fixture',{enabled:false,settings:{keepLapsedDays:30}}]]);
+ // How long records are kept is one setting for all the sites.
+ const records=await call('/site-services/records','POST',{days:190});
+ assert.equal(records.headers.get('cache-control'),'no-store');assert.deepEqual(await records.json(),{days:190,suggested:190});
+ assert.deepEqual(saved,[['relay','fixture',{workspaceId:'research',enabled:true,settings:{keepDays:3}}],['storage','fixture',{enabled:false,settings:{keepLapsedDays:30}}],['records',{days:190}]]);
 });

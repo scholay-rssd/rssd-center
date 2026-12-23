@@ -1187,6 +1187,70 @@ test('a refresh whose account cannot be read replaces nothing, and the client as
  await refused(me(first.accessToken),'account_token_invalid',401);
 });
 
+// --- the notice a visitor agrees to ------------------------------------
+const noticeRows=accountId=>db.$queryRawUnsafe('SELECT "siteId",version FROM rssd_account_notices WHERE "accountId"=$1 ORDER BY "lastAt" DESC,version',accountId);
+
+test('the version of the notice a visitor ticked is on record with the account, with the first and the latest time',async()=>{
+ const f=await setup(),site=await f.site(),sister=await f.site(),mail=address(),DAY=86400000,at=days=>new Date(NOW+days*DAY).toISOString();
+ const notices=async()=>(await f.accounts.find(f.owner,{email:mail})).accounts[0].notices,b=await site.browser();
+ await b.register({email:mail,password:PASSWORD,notice:'1'});
+ assert.deepEqual(await notices(),[{siteId:site.siteId,version:'1',firstAt:at(0),lastAt:at(0)}]);
+ // Ticked again at the next sign-in, and then for a new version. The old one stays on record.
+ f.advance(DAY);await b.signIn({email:mail,password:PASSWORD,notice:'1'});
+ f.advance(DAY);await b.signIn({email:mail,password:PASSWORD,notice:'2026-12-16'});
+ const two=[{siteId:site.siteId,version:'2026-12-16',firstAt:at(2),lastAt:at(2)},{siteId:site.siteId,version:'1',firstAt:at(0),lastAt:at(1)}];
+ assert.deepEqual(await notices(),two);
+ // A page that names no version signs its visitors in as before. So nothing is recorded, nor for a sign-in that is refused.
+ f.advance(DAY);assert.equal((await b.signIn({email:mail,password:PASSWORD})).body.signedIn,true);
+ await refused(b.signIn({email:mail,password:'not the password',notice:'3'}),'account_sign_in_failed',401);
+ assert.deepEqual(await notices(),two);
+ for(const notice of ['','a b','第二版','x'.repeat(65),2,null,['1'],{version:'1'}]){
+  await refused(b.signIn({email:mail,password:PASSWORD,notice}),'account_invalid_request',400);
+  await refused(b.register({email:address(),password:PASSWORD,notice}),'account_invalid_request',400);
+ }
+ // Another site of the pool has a notice of its own.
+ const there=await sister.browser();await there.signIn({email:mail,password:PASSWORD,notice:'7'});
+ assert.deepEqual((await notices()).filter(row=>row.siteId===sister.siteId),[{siteId:sister.siteId,version:'7',firstAt:at(3),lastAt:at(3)}]);
+ // What a page sends is bounded: the newest twenty of a site are kept.
+ for(let n=0;n<21;n++){f.advance(3600000);await b.signIn({email:mail,password:PASSWORD,notice:'v'+n});}
+ assert.deepEqual((await notices()).filter(row=>row.siteId===site.siteId).map(row=>row.version),Array.from({length:20},(_,n)=>'v'+(20-n)));
+ assert.equal((await notices()).filter(row=>row.siteId===sister.siteId).length,1);
+ // They go with the account.
+ const id=await accountId(f,mail);await b.deleteAccount({password:PASSWORD});assert.deepEqual(await noticeRows(id),[]);
+});
+
+test('a sign-in with a platform carries the version of the notice there and back',async()=>{
+ const {f,site,through}=await forumSite(),b=await site.browser(),name=oauthCookieName(site.siteId),who={subject:'4321',label:'neo'};
+ const account=async()=>(await f.accounts.find(f.owner,{platform:'linuxdo',name:'neo'})).accounts[0];
+ // The first sign-in makes the account, the next one finds it, and one in a browser that is signed in renews it.
+ await through(b,who,{notice:'1',return:'/account/authorize/'});assert.deepEqual((await account()).notices.map(row=>row.version),['1']);
+ f.advance(1000);await through(await site.browser('203.0.113.60'),who,{notice:'2'});assert.deepEqual((await account()).notices.map(row=>row.version),['2','1']);
+ f.advance(1000);await through(b,who,{notice:'3'});assert.deepEqual((await account()).notices.map(row=>row.version),['3','2','1']);
+ f.advance(1000);await through(b,who);assert.deepEqual((await account()).notices.map(row=>row.version),['3','2','1']);
+ // Without one the cookie is what it always was, so a sign-in under way while the Center is replaced still comes back.
+ const plain=await site.browser('203.0.113.61');await plain.oauthStart();assert.equal(plain.cookies[name].split('.').length,4);
+ // The version is under the cookie's signature like the rest of it.
+ const altered=await site.browser('203.0.113.62'),state=new URL((await altered.oauthStart({notice:'4'})).redirect).searchParams.get('state'),parts=altered.cookies[name].split('.');
+ assert.equal(parts.length,5);altered.cookies[name]=[...parts.slice(0,3),Buffer.from('5').toString('base64url'),parts[4]].join('.');
+ assert.equal(errorOf(await altered.oauthCallback({code:'any',state})),'account_identity_state');
+ altered.cookies[name]=[...parts.slice(0,3),parts[4]].join('.');assert.equal(errorOf(await altered.oauthCallback({code:'any',state})),'account_identity_state');
+ // One that is no version sends the browser back before it goes anywhere.
+ for(const notice of ['','a b',['1','2']]){const back=await altered.oauthStart({notice,return:'/account/authorize/'});assert.equal(new URL(back.redirect).origin,HOME);assert.equal(errorOf(back),'account_invalid_request');}
+ // Linking a platform to an account that is signed in is no sign-in: the page shows no notice there.
+ const mail=address(),linking=await site.browser('203.0.113.63');await linking.register({email:mail,password:PASSWORD});await through(linking,{subject:'99',label:'smith'},{notice:'9'});
+ const [linked]=(await f.accounts.find(f.owner,{email:mail})).accounts;assert.equal(linked.identities.length,1);assert.deepEqual(linked.notices,[]);
+});
+
+test('no version of a notice is left on record for an account deleted at the same moment',async()=>{
+ const f=await setup(),site=await f.site(),mail=address(),b=await site.browser();await b.register({email:mail,password:PASSWORD});
+ const id=await accountId(f,mail),locked=f.accounts.locked.bind(f.accounts);let reached,release;const deleting=new Promise(done=>{reached=done;}),gate=new Promise(done=>{release=done;});
+ // The deletion is held with the account's row still there for everyone else to see.
+ f.accounts.locked=(account,work)=>locked(account,async db=>{const result=await work(db);reached();await gate;return result;});
+ const gone=b.deleteAccount({password:PASSWORD});await Promise.race([deleting,gone]);delete f.accounts.locked;
+ const late=f.accounts.agreed(site.siteId,id,'2',new Date(NOW).toISOString());await new Promise(done=>setTimeout(done,150));release();
+ assert.equal((await gone).body.deleted,true);await late;assert.deepEqual(await noticeRows(id),[]);
+});
+
 test('the owner\'s list of members says how many there are when it is cut short',async()=>{
  const f=await setup(),site=await f.site();
  // 501 members, written straight to the tables.

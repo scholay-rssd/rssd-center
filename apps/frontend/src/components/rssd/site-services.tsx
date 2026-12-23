@@ -1,8 +1,8 @@
 'use client';
 // The "site services" section of settings: the sites that reach the Center
 // through their own domain, the AI upstream they share, each site's AI
-// settings and usage, its accounts, and the device relay and storage its
-// clients use. See rssd/SITE-SERVICES.md.
+// settings and usage, its accounts, the device relay and storage its clients
+// use, and how long all of them keep their records. See rssd/SITE-SERVICES.md.
 import { useCallback, useEffect, useState } from 'react';
 import { Drawer } from './view/center/preview/parts';
 import type { RssdApi } from './api';
@@ -140,7 +140,7 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
         <fieldset><legend>向用户公示的信息</legend>
           <label>模型名称<input name="disclosedModel" maxLength={100} defaultValue={saved.disclosedModel || ''} placeholder="留空表示没有" /></label>
           <label>备案号<input name="disclosedFiling" maxLength={100} defaultValue={saved.disclosedFiling || ''} placeholder="留空表示没有" /></label>
-          <small>这两项是给用户看的文字，由本站的应用显示在自己的界面里。它们和上面实际使用的模型没有关联，Center 不核对，也不会把上面的模型名告诉应用。</small>
+          <small>这两项是给用户看的文字，由本站的应用显示在自己的界面里。它们和上面实际使用的模型没有关联，Center 不核对，也不会把上面的模型名告诉应用。换了模型的提供方，或换成别家的模型，要把这两项一起换掉。</small>
         </fieldset>
         <fieldset><legend>次数和上限</legend>
           {limits.map(([key, label, min]) => <label key={key}>{label}<input name={key} type="number" required min={min} step={1} defaultValue={saved[key]} /></label>)}
@@ -237,8 +237,28 @@ function Upstream({ api, upstream, onSaved }: { api: RssdApi; upstream: Row | nu
   </form>;
 }
 
+/** How long the Center keeps what its site services record of accounts and callers. Until the owner sets a period nothing is deleted. */
+function Records({ api, records, onSaved }: { api: RssdApi; records: Row; onSaved: (notice: string) => Promise<unknown> }) {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), running = records.days !== null;
+  const save = (days: number | null) => {
+    setBusy(true); setError('');
+    api('/site-services/records', 'POST', { days }).then(() => onSaved(days === null ? '记录不再清理' : `记录保存 ${days} 天，更早的会在几分钟内删除`))
+      .catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  const amount = (item: Row, oldest: string) => `${item.count.toLocaleString('zh-CN')} 条${item.count ? '，最早的是 ' + oldest : ''}`;
+  return <form className="ca-form ca-wide" aria-label="记录的保存期限" onSubmit={event => { event.preventDefault(); save(Number(new FormData(event.currentTarget).get('days'))); }}>
+    <h3>记录的保存期限</h3>
+    <p>账号的操作记录（注册、登录、发放会员、添加和移除设备、注销等）和 AI 用量计数。里面没有邮箱，也没有对话内容。账号注销以后它们还在，到期才删。</p>
+    <p className="cp-muted">现有操作记录 {amount(records.audit, records.audit.oldest && new Date(records.audit.oldest).toLocaleDateString('zh-CN'))}；用量计数 {amount(records.usage, records.usage.oldest)}。</p>
+    {!running && <p className="cp-notice">还没有定期限，现在一条都不删。</p>}
+    {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+    <label>保存天数<input name="days" type="number" required min={30} max={3650} step={1} defaultValue={records.days ?? records.suggested} key={String(records.days)} /><small>超过这个天数的永久删除，每小时清理一次。加密备份里的最多再留 8 周。</small></label>
+    <div className="ca-actions">{running && <button type="button" disabled={busy} onClick={() => save(null)}>停止清理</button>}<button className="cp-primary" disabled={busy}>{running ? '保存期限' : '保存并开始清理'}</button></div>
+  </form>;
+}
+
 export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] }) {
-  const [data, setData] = useState<{ upstream: Row | null; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [data, setData] = useState<{ upstream: Row | null; sites: Row[]; records?: Row } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [open, setOpen] = useState<{ kind: 'access' | 'ai' | 'usage' | CloudName; siteId?: string } | null>(null);
   const load = useCallback(() => api('/site-services').then(setData), [api]);
   useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
@@ -286,6 +306,7 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
         </table>
       </div>
     </section>}
+    {data?.records && data.sites.length > 0 && <Records api={api} records={data.records} onSaved={saved} />}
     {open?.kind === 'access' && (!open.siteId || site) && <AccessDrawer api={api} site={site} onClose={() => setOpen(null)} onSaved={load} />}
     {open?.kind === 'ai' && site && data && <AiDrawer api={api} site={site} registry={registry} upstream={data.upstream} onClose={() => setOpen(null)} onSaved={saved} />}
     {open?.kind === 'usage' && site && <UsageDrawer api={api} site={site} onClose={() => setOpen(null)} />}

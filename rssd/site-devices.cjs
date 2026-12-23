@@ -197,9 +197,11 @@ class SiteDevices{
  // The device a sign-in has registered on a site, for the device relay: its id, or null.
  async of(siteId,sessionId,db=this.db){return (await one(db,'SELECT "deviceId" FROM rssd_account_devices WHERE "siteId"=$1 AND "sessionId"=$2',siteId,sessionId))?.deviceId||null;}
 
- // Devices whose sign-in ran out of time. Every other end of a sign-in deletes its device in the same step;
- // for this one there is no request to hang it on, so the backend's timer calls here each minute.
+ // Devices whose sign-in ran out of time. Every other end of a sign-in deletes its device in the same step, and the
+ // name the client gave for it (ENDED). For this one there is no request to hang it on, so the backend's timer calls
+ // here each minute. It takes the names of sign-ins that ended before ENDED cleared them, too.
  async sweep(){
+  await x(this.db,'UPDATE rssd_account_sessions SET "deviceName"=NULL WHERE "deviceName" IS NOT NULL AND ("revokedAt" IS NOT NULL OR expires<=$1)',this.services.now());
   const gone=await q(this.db,`DELETE FROM rssd_account_devices d WHERE NOT EXISTS (SELECT 1 FROM rssd_account_sessions s WHERE s.id=d."sessionId" AND ${LIVE}$1) RETURNING d."accountId"`,this.services.now());
   for(const accountId of new Set(gone.map(row=>row.accountId)))this.changed(accountId);
   return gone.length;
