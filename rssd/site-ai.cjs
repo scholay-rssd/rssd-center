@@ -14,6 +14,11 @@ const LIMITS={dailySignedIn:100000,dailyMember:100000,dailyAnonymous:100000,dail
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const fail=(message,status,code)=>p.fail(message,status,code);
+// An aggregator of the new-api kind books a model that was given no price at this ratio: 75 USD for a
+// million tokens, in and out. A site pointed at such a model spends the Center's budget hundreds of times too fast.
+const UNPRICED_RATIO=37.5;
+// An upstream that refuses for lack of budget says so in words; the status alone (403 from some) does not.
+const budgetWords=detail=>/quota|insufficient|balance|额度|余额/i.test(detail.code+' '+detail.message);
 // Outside platforms whose users may call a site's relay from inside the platform, each by its own
 // route and verifier (platform-linuxdo.cjs is the first). A site lists the ones it lets in.
 const PLATFORMS=['linuxdo'],PLATFORM_DEFAULTS={enabled:false,sandbox:false,daily:100};
@@ -321,9 +326,27 @@ class SiteAi{
   }
   const enabled=input.enabled??previous?.enabled??false;
   if(enabled&&!sealedToken)fail('Give the site its upstream token before switching the service on',409,'ai_upstream_token_required');
-  if(enabled&&!await one(this.db,'SELECT 1 FROM rssd_ai_upstreams WHERE "orgId"=$1',ctx.orgId))fail('Set the AI upstream first',409,'ai_upstream_required');
+  const upstream=enabled?await one(this.db,'SELECT "baseUrl" FROM rssd_ai_upstreams WHERE "orgId"=$1',ctx.orgId):null;
+  if(enabled&&!upstream)fail('Set the AI upstream first',409,'ai_upstream_required');
+  if(enabled){
+   const unpriced=await this.unpriced(upstream.baseUrl,config.models);
+   if(unpriced.length)fail('The upstream has no price for '+unpriced.join(', ')+' and would book each request at 75 USD a million tokens. Give the model a price there first',409,'ai_model_unpriced');
+  }
   const saved=await this.services.save(ctx,siteId,'ai',{workspaceId:input.workspaceId??previous?.workspaceId,enabled,config:{...config,...(sealedToken?{sealedToken}:{})}});
   return {...saved,settings:config,hasUpstreamToken:Boolean(sealedToken)};
+ }
+ // Which of these models the upstream would book at its no-price ratio, read from the price list an
+ // aggregator of the new-api kind publishes. An upstream without that list, or one that does not answer,
+ // names none: the check never stands in the way of an upstream it cannot read.
+ async unpriced(baseUrl,models){
+  try{
+   const response=await this.fetch(new URL(baseUrl).origin+'/api/pricing',{method:'GET',redirect:'error',signal:AbortSignal.timeout(5000),headers:{accept:'application/json'}});
+   if(!response.ok)return [];
+   const rows=JSON.parse(await response.text())?.data;
+   if(!Array.isArray(rows))return [];
+   const bare=new Set(rows.filter(row=>row&&row.quota_type===0&&row.model_ratio===UNPRICED_RATIO).map(row=>row.model_name));
+   return models.filter(model=>bare.has(model));
+  }catch{return [];}
  }
  async overview(ctx){
   admin(ctx);
@@ -438,15 +461,17 @@ class SiteAi{
   }catch{clearTimeout(first);leave();await release();if(!own)void this.log?.failure(c.orgId,'site-ai','模型上游连不上');fail('模型服务暂时连不上，请稍后再试',502,'ai_upstream_unreachable');}
   clearTimeout(first);
   // For the connector list (connectors.cjs): the Center's own upstream failed when it refused the Center or
-  // broke. A request it turned down for its content or the site's budget shows it working. A caller's own key
-  // goes to the caller's own endpoint and says nothing about the Center's.
+  // broke, or when its budget is spent. A request it turned down for its content, or slowed by a rate limit,
+  // shows it working. A caller's own key goes to the caller's own endpoint and says nothing about the Center's.
+  const detail=response.ok?null:await refusal(response),quota=Boolean(detail)&&(response.status===402||budgetWords(detail));
   if(!own){
-   if(response.ok||[400,402,404,413,422,429].includes(response.status))void this.log?.success(c.orgId,'site-ai');
+   // Out of budget is the owner's to act on, and is named as that: every caller is being turned away until it is topped up.
+   if(quota)void this.log?.failure(c.orgId,'site-ai','模型上游的额度已用尽');
+   else if(response.ok||[400,404,413,422,429].includes(response.status))void this.log?.success(c.orgId,'site-ai');
    else void this.log?.failure(c.orgId,'site-ai','模型上游返回 HTTP '+response.status);
   }
   if(!response.ok){
-   const detail=await refusal(response);leave();await release();
-   const quota=/quota|insufficient|balance|额度|余额/i.test(detail.code+' '+detail.message);
+   leave();await release();
    if(own)fail(detail.message||'模型服务拒绝了这次请求',[400,401,403,404,429].includes(response.status)?response.status:502,response.status===401?'ai_own_key_rejected':'ai_upstream_error');
    // The site's upstream token carries the site's budget; the upstream refuses once it is spent.
    if(response.status===402||response.status===429||quota)fail('本站的额度已用尽，请稍后再来',429,'ai_site_budget');

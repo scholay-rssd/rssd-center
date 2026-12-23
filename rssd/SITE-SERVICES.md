@@ -87,6 +87,19 @@ enforces a money budget per token. Each site has its own upstream token, so the
 aggregator's budget for that token is the site's budget. When the upstream
 refuses for lack of budget the visitor gets `ai_site_budget`.
 
+A spent budget is the owner's to act on, so the connector list shows it as a
+failure with its own words (模型上游的额度已用尽), whatever status the upstream
+gave the refusal: 402, or another status with the words quota, balance or 额度
+in its answer. A rate limit (429 without those words) is the upstream working.
+
+An aggregator of the new-api kind books a model that was given no price at a
+fallback of 75 USD a million tokens, which empties a budget hundreds of times
+too fast. Before a site's service is saved switched on, the Center reads the
+aggregator's public price list (`/api/pricing` on the upstream's origin, no
+token) and refuses with `ai_model_unpriced` (409) while one of the site's
+models is on that fallback. A model billed by the request, a model the list
+does not name, and an upstream with no such list are let through.
+
 ### Settings
 
 | Setting | Default | |
