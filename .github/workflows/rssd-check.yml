@@ -42,6 +42,10 @@ jobs:
       # Devices, the device relay, storage and the notification stream. Their timers clear whole tables, and each test
       # keeps a clock of its own: the files run one at a time, apart from the list above.
       - run: node --test --test-concurrency=1 rssd/site-devices.db.test.cjs rssd/site-relay.db.test.cjs rssd/site-storage.db.test.cjs rssd/site-events.db.test.cjs
+      # The site on this machine that client applications are developed against (rssd/local-site): the same modules
+      # over a database in the process. It has an install of its own, of one package.
+      - run: npm ci --prefix rssd/local-site
+      - run: node --test rssd/local-site/serve.test.cjs
       - run: pnpm --filter postiz-backend build
       - run: node --experimental-require-module --test rssd/social-receipts.integration.test.cjs
       - run: node --test rssd/http.test.cjs rssd/body-parsers.test.cjs rssd/existing-site-publish.http.test.cjs rssd/writing-defaults.http.test.cjs rssd/obsidian-plugin-releases.http.test.cjs

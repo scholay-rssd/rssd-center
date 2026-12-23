@@ -1,0 +1,16 @@
+{
+  "name": "rssd-local-site",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A site on this machine for developing a client application: the Center's own site services over an in-process Postgres. See serve.cjs.",
+  "scripts": {
+    "start": "node serve.cjs",
+    "test": "node --test serve.test.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.4"
+  }
+}

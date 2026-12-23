@@ -1089,3 +1089,52 @@ encrypted backups for up to eight weeks (`rssd/backup.py`).
 | `storage_epoch_changed` | 409 | The account's storage was emptied since; `error.epoch` is the epoch now |
 | `storage_cursor_expired` | 410 | Ask again from 0 |
 | `storage_rate_limited` | 429 | |
+
+## A site on this machine
+
+`rssd/local-site/serve.cjs` is a site for developing a client application
+without a Center. It serves the routes above that a client or a page calls,
+under the same paths (`/api/account/*`, `/api/relay/*`, `/api/storage/*`,
+`/api/ai/*`), and what answers them is the Center's own code: the modules of
+this folder, over a Postgres that lives in the process. Nothing leaves the
+machine and nothing is kept: each start is an empty Center with one site, its
+services on, and a model that only says back what it was asked.
+
+```bash
+npm ci --prefix rssd/local-site
+node rssd/local-site/serve.cjs --client xsime=xsime://sign-in
+```
+
+It needs Node 20 or later and this repository's files, not the Center's
+install. It listens on `http://127.0.0.1:8792` (`--port`). `--client` names an
+application and its redirect URIs, and may be repeated.
+
+Where it differs from a site on the internet:
+
+- It speaks plain HTTP, on loopback only. A browser keeps no `Secure` cookie
+  from such an address, so a page's two cookies go out without `Secure` and
+  without the `__Host-` in their names. A client sends no cookie and sees no
+  difference.
+- `/account/authorize/` is a plain page that stands in for the site's own:
+  enough to register, to sign in and to agree to a client's sign-in.
+- Every caller has the machine's own address, so what is counted by network
+  address is reached sooner: registrations, for one.
+- A sign-in with an outside platform is not set up, and no mail is sent.
+- Its database has one connection, so calls are answered one after another:
+  it is not the place to measure speed.
+
+The owner's part is played with the routes under `/local`, which only this
+stand-in has. Each is the call the Center's own page makes:
+
+| Route | Body | |
+| --- | --- | --- |
+| GET /local | | What is set up: the clients, each service's settings, the clock, the routes |
+| POST /local/membership | `email`, `until` | Makes the account a member until that time. `until: null` ends the membership |
+| POST /local/status | `email`, `status` | `disabled` shuts the account and signs it out everywhere; `active` opens it again |
+| POST /local/sign-out | `email` | Signs the account out everywhere |
+| POST /local/settings | `relay`, `storage`, `ai` | Each one given is saved as the owner saves that service, such as `{"relay": {"settings": {"inboxEnvelopes": 2}}}`. Returns the settings of the three |
+| POST /local/clock | `advance` | Seconds. The Center's clock runs that much further ahead, and its timers run at once: tokens, memberships, envelopes and tombstones age by it |
+| POST /local/counts/clear | | Forgets every count: the rate limits and the AI allowances |
+
+`rssd/local-site/serve.test.cjs` calls it the way a page and a client do, and
+is the shortest example of each call.
