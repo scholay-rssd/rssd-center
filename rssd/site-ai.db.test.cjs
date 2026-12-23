@@ -155,6 +155,36 @@ test('the connector log hears how the Center\'s upstream answered, and nothing a
  reply=()=>new Response('{"error":{"message":"messages too long","code":"context_length_exceeded"}}',{status:400});await assert.rejects(b.ask(),{code:'ai_request_rejected'});
  reply=()=>new Response(sse('好',{prompt_tokens:1,completion_tokens:1}),{headers:{'content-type':'text/event-stream'}});await read(await b.ask());
  assert.deepEqual(notes,[['site-ai','模型上游连不上'],['site-ai','模型上游返回 HTTP 500'],['site-ai','模型上游返回 HTTP 401'],['site-ai','ok'],['site-ai','ok']]);
+ // A spent budget is named as that, whatever status the upstream gives it; a rate limit is the upstream working.
+ notes.length=0;
+ for(const response of [()=>new Response('{"error":{"message":"Not enough quota to pre-consume for this request"}}',{status:403}),()=>new Response('{}',{status:402}),()=>new Response('{"error":{"code":"insufficient_user_quota","message":"x"}}',{status:429})]){
+  reply=response;await refused(b.ask(),'ai_site_budget',429);
+ }
+ reply=()=>new Response('{"error":{"message":"slow down"}}',{status:429});await refused(b.ask(),'ai_site_budget',429);
+ assert.deepEqual(notes,[['site-ai','模型上游的额度已用尽'],['site-ai','模型上游的额度已用尽'],['site-ai','模型上游的额度已用尽'],['site-ai','ok']]);
+});
+test('a site is not switched on with a model the upstream has no price for',async()=>{
+ const owner={orgId:randomUUID(),userId:'owner',admin:true,workspaceIds:null},siteId='s'+randomUUID().replace(/-/g,'').slice(0,20);
+ await store.saveWorkspace(owner,{id:'research',name:'Research',sections:[{id:'methods',name:'Methods',policy:{version:1,targets:[]}}]});
+ const asked=[];let list=()=>new Response(JSON.stringify({success:true,data:[{model_name:'fast',quota_type:0,model_ratio:0.1},{model_name:'bare',quota_type:0,model_ratio:37.5},{model_name:'flat',quota_type:1,model_ratio:37.5,model_price:0.02}]}));
+ const services=new SiteServices(store,{secret:SECRET}),ai=new SiteAi(store,services,{fetchImpl:async(url,init)=>{asked.push([url,init.method,init.redirect,init.headers.authorization]);return list();}});
+ await services.saveAccess(owner,siteId,{home:HOME,timezone:'UTC'});
+ await ai.saveUpstream(owner,{baseUrl:'http://aggregator.internal:3000/v1'});
+ const input={workspaceId:'research',enabled:true,upstreamToken:'sk-site-upstream-token',settings:{models:['fast','bare'],defaultModel:'fast'}};
+ await assert.rejects(ai.save(owner,siteId,input),error=>error.code==='ai_model_unpriced'&&error.status===409&&error.message.includes('bare')&&!error.message.includes('fast'));
+ // The price list is public: it is read from the upstream's own origin, without the site's token.
+ assert.deepEqual(asked,[['http://aggregator.internal:3000/api/pricing','GET','error',undefined]]);
+ // Switched off, the same settings are kept: nothing is spent while the service is off.
+ assert.equal((await ai.save(owner,siteId,{...input,enabled:false})).enabled,false);
+ // A model billed by the request, and one the list does not name, are let through.
+ assert.equal((await ai.save(owner,siteId,{...input,settings:{models:['fast','flat','unlisted'],defaultModel:'fast'}})).enabled,true);
+ // A later save of anything else is refused too while an unpriced model is in the list.
+ await ai.save(owner,siteId,{enabled:false,settings:{models:['fast','bare'],defaultModel:'fast'}});
+ await assert.rejects(ai.save(owner,siteId,{enabled:true}),{code:'ai_model_unpriced'});
+ // An upstream with no such list, or one that does not answer, is not held up.
+ for(const answer of [()=>new Response('not found',{status:404}),()=>new Response('<html>'),()=>new Response('{"data":"x"}'),()=>{throw Error('connect refused');}]){
+  list=answer;assert.equal((await ai.save(owner,siteId,{enabled:true})).enabled,true);
+ }
 });
 test('anonymous use can be closed, is capped by address and slowed by the minute',async()=>{
  const closed=await setup({settings:{dailyAnonymous:0}}),visitor=await closed.browser();
