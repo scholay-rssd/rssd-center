@@ -571,7 +571,7 @@ test('a conversation is kept only for a caller whose app says the user agreed, a
  // Only the owner reads them, newest first.
  await read(await other.ask({conversation_consent:'notice-1',messages:[{role:'user',content:'另一个人'}]}));
  const list=await f.ai.conversations(f.owner,f.siteId);
- assert.deepEqual(list.conversations.map(row=>row.question),['另一个人','我想问事业']);assert.equal(list.keptDays,183);
+ assert.deepEqual(list.conversations.map(row=>row.question),['另一个人','我想问事业']);assert.equal(list.keptDays,127);
  assert.equal((await f.ai.conversations(f.owner,f.siteId,{before:list.conversations[0].id})).conversations.length,1);
  await refused(f.ai.conversations({...f.owner,admin:false},f.siteId),'forbidden',403);
  await refused(f.ai.conversations({...f.owner,orgId:randomUUID()},f.siteId),'not_found',404);
@@ -583,11 +583,16 @@ test('a conversation is kept only for a caller whose app says the user agreed, a
  await f.ai.save(f.owner,f.siteId,{workspaceId:'research',enabled:true,settings:{models:['fast','deep'],defaultModel:'fast',dailyAnonymous:20,keepConversations:false}});
  await read(await b.ask({conversation_consent:'notice-1'}));assert.equal((await kept()).length,1);
  await refused(b.ask({conversation_consent:1}),'ai_invalid_request',400);
- // What has been kept for more than 183 days goes.
+ // What has been kept for more than 127 days goes: with the eight weeks a backup holds it, six months at most.
  await f.ai.save(f.owner,f.siteId,{workspaceId:'research',enabled:true,settings:{models:['fast','deep'],defaultModel:'fast',dailyAnonymous:20,keepConversations:true}});
- await db.$executeRawUnsafe(`UPDATE rssd_ai_conversations SET at=$2 WHERE "siteId"=$1`,f.siteId,new Date(NOW-184*86400000));
+ await db.$executeRawUnsafe(`UPDATE rssd_ai_conversations SET at=$2 WHERE "siteId"=$1`,f.siteId,new Date(NOW-128*86400000));
  f.advance(3600001);await read(await other.ask({conversation_consent:'notice-1',messages:[{role:'user',content:'新的'}]}));
  assert.deepEqual((await kept()).map(row=>row.question),['新的']);
+ // It goes without anyone asking anything, too: the backend's timer calls this.
+ await db.$executeRawUnsafe(`UPDATE rssd_ai_conversations SET at=$2 WHERE "siteId"=$1`,f.siteId,new Date(NOW-126*86400000));
+ f.advance(3600001);await f.ai.forgetOld();assert.equal((await kept()).length,1);
+ await db.$executeRawUnsafe(`UPDATE rssd_ai_conversations SET at=$2 WHERE "siteId"=$1`,f.siteId,new Date(NOW-128*86400000));
+ f.advance(3600001);await f.ai.forgetOld();assert.equal((await kept()).length,0);
 });
 
 test('where signing in means agreeing, a signed-in caller\'s conversations are kept without a mark and a visitor\'s are not',async()=>{

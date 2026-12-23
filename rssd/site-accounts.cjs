@@ -574,8 +574,8 @@ class SiteAccounts{
  // The visitor deletes their own account, from the site's page (signed in, with the page's token) or from a
  // client (its access token). Either way the password is asked again; an account that has none must have signed
  // in with its platform within the last ten minutes, on the site's page. The account is gone for every site of
- // its pool: its row, its sessions and client sign-ins, its platform identities, its memberships, its codes and the codes mailed to its address. What
- // the AI relay counted stays, under the account's id, which now names nobody; so does the audit trail.
+ // its pool: its row, its sessions and client sign-ins, its platform identities, its memberships, its codes and the codes mailed to its address, and the
+ // conversations the AI relay kept of it. What the relay counted stays, under the account's id, which now names nobody; so does the audit trail.
  async deleteAccount(siteId,headers,cookies,body){
   const c=await this.context(siteId,headers),fromClient=typeof headers?.authorization==='string'&&/^Bearer /i.test(headers.authorization);
   let account;
@@ -588,8 +588,11 @@ class SiteAccounts{
   if(stored&&!stored.passwordHash){
    if(fromClient||!account.via||this.services.now()-new Date(account.sessionAt).getTime()>REAUTH_MS)fail('请先重新登录一次，再注销账号',403,'account_reauth_required');
   }else if(typeof input.password!=='string'||input.password.length>200||!stored||!await verifyPassword(input.password,stored.passwordHash))fail('密码不正确',403,'account_wrong_password');
+  const sites=await this.services.poolHashers(c.orgId,c.config.pool);
   // Under the account's lock, as revokeAll: no code or sign-in being made at the same moment outlives it.
   await this.locked(account.id,async db=>{
+   // The relay names an account this way (site-ai.cjs, `subject`), hashed by each site for itself.
+   for(const site of sites)await x(db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',site.siteId,site.hash('usage:account:'+account.id));
    await x(db,'DELETE FROM rssd_account_spent_tokens WHERE "sessionId" IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1)',account.id);
    await x(db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1',account.id);

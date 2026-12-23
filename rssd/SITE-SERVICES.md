@@ -196,7 +196,10 @@ version, the text of the caller's last message and the text of the answer, each 
 characters. The system text, earlier turns, pictures, keys and the caller's own identity are not
 in it. This applies to own-key requests too; the key itself is never stored.
 
-- A row is deleted 183 days after it was written.
+- A row is deleted 127 days after it was written, by the backend's own timer. A deleted row is still
+  in the encrypted backups for up to eight weeks (`rssd/backup.py`), so nothing is held longer than the
+  six months a notice may promise. Whoever keeps more weekly backups shortens `KEPT_DAYS` by as much.
+- Deleting the account deletes its rows on every site of its pool.
 - `conversation_consent: "withdrawn"` takes the agreement back: every row of that caller on
   that site is deleted, the model is asked nothing, no allowance is used, and the answer is
   `{"conversations":"deleted"}`. The app sends it once when its user unticks the agreement and
@@ -513,8 +516,9 @@ clears the session cookie; a client drops its tokens.
   agrees.
 - What goes: the account's row (address and password hash), every web session
   and client sign-in with their used-up tokens, its links to platforms, its memberships, its reset and sign-in codes,
-  and any code mailed to its address. The address can then register again, as
-  a new account.
+  any code mailed to its address, and the conversations the AI relay kept of it
+  on every site of the pool. The address can then register again, as a new
+  account.
 - What stays: `rssd_audit` records `account.delete` with the account's id, as it
   records everything else, and `rssd_ai_usage` keeps its counts under
   `account:ID`. Neither holds the address; the id names nobody once the row is
