@@ -238,22 +238,25 @@ function Upstream({ api, upstream, onSaved }: { api: RssdApi; upstream: Row | nu
 }
 
 /** How long the Center keeps what its site services record of accounts and callers. Until the owner sets a period nothing is deleted. */
-function Records({ api, records, onSaved }: { api: RssdApi; records: Row; onSaved: (notice: string) => Promise<unknown> }) {
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false), running = records.days !== null;
+function Records({ api, records, onSaved }: { api: RssdApi; records: Row; onSaved: (notice: string, records: Row) => void }) {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [asked, setAsked] = useState(false), running = records.days !== null;
   const save = (days: number | null) => {
-    setBusy(true); setError('');
-    api('/site-services/records', 'POST', { days }).then(() => onSaved(days === null ? '记录不再清理' : `记录保存 ${days} 天，更早的会在几分钟内删除`))
+    setBusy(true); setError(''); setAsked(false);
+    api('/site-services/records', 'POST', { days }).then(result => onSaved(days === null ? '记录不再清理' : `记录保存 ${days} 天，更早的会在几分钟内删除`, result))
       .catch(e => setError(message(e))).finally(() => setBusy(false));
   };
+  // A first period, or a shorter one, deletes what is older and nothing brings it back: that is said before it is sent.
+  const submit = (days: number) => { if (!asked && (!running || days < records.days)) setAsked(true); else save(days); };
   const amount = (item: Row, oldest: string) => `${item.count.toLocaleString('zh-CN')} 条${item.count ? '，最早的是 ' + oldest : ''}`;
-  return <form className="ca-form ca-wide" aria-label="记录的保存期限" onSubmit={event => { event.preventDefault(); save(Number(new FormData(event.currentTarget).get('days'))); }}>
+  return <form className="ca-form ca-wide" aria-label="记录的保存期限" onSubmit={event => { event.preventDefault(); submit(Number(new FormData(event.currentTarget).get('days'))); }}>
     <h3>记录的保存期限</h3>
     <p>账号的操作记录（注册、登录、发放会员、添加和移除设备、注销等）和 AI 用量计数。里面没有邮箱，也没有对话内容。账号注销以后它们还在，到期才删。</p>
-    <p className="cp-muted">现有操作记录 {amount(records.audit, records.audit.oldest && new Date(records.audit.oldest).toLocaleDateString('zh-CN'))}；用量计数 {amount(records.usage, records.usage.oldest)}。</p>
+    <p className="cp-muted">现有操作记录 {amount(records.audit, records.audit.oldest && new Date(records.audit.oldest).toLocaleDateString('zh-CN'))}；用量计数 {amount(records.usage, records.usage.oldest && new Date(records.usage.oldest + 'T00:00').toLocaleDateString('zh-CN'))}。</p>
     {!running && <p className="cp-notice">还没有定期限，现在一条都不删。</p>}
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
-    <label>保存天数<input name="days" type="number" required min={30} max={3650} step={1} defaultValue={records.days ?? records.suggested} key={String(records.days)} /><small>超过这个天数的永久删除，每小时清理一次。加密备份里的最多再留 8 周。</small></label>
-    <div className="ca-actions">{running && <button type="button" disabled={busy} onClick={() => save(null)}>停止清理</button>}<button className="cp-primary" disabled={busy}>{running ? '保存期限' : '保存并开始清理'}</button></div>
+    <label>保存天数<input name="days" type="number" required min={30} max={3650} step={1} defaultValue={records.days ?? records.suggested} key={String(records.days)} onChange={() => setAsked(false)} /><small>超过这个天数的永久删除，每小时清理一次。加密备份里的最多再留 8 周。</small></label>
+    {asked && <p role="alert" className="cp-notice ca-error">比这个天数更早的操作记录和用量计数，会在几分钟内永久删除，找不回来。</p>}
+    <div className="ca-actions">{running && <button type="button" disabled={busy} onClick={() => save(null)}>停止清理</button>}<button className="cp-primary" disabled={busy}>{asked ? '确认删除更早的记录' : running ? '保存期限' : '保存并开始清理'}</button></div>
   </form>;
 }
 
@@ -306,7 +309,7 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
         </table>
       </div>
     </section>}
-    {data?.records && data.sites.length > 0 && <Records api={api} records={data.records} onSaved={saved} />}
+    {data?.records && data.sites.length > 0 && <Records api={api} records={data.records} onSaved={(text, records) => { setNotice(text); setData(now => now && { ...now, records }); }} />}
     {open?.kind === 'access' && (!open.siteId || site) && <AccessDrawer api={api} site={site} onClose={() => setOpen(null)} onSaved={load} />}
     {open?.kind === 'ai' && site && data && <AiDrawer api={api} site={site} registry={registry} upstream={data.upstream} onClose={() => setOpen(null)} onSaved={saved} />}
     {open?.kind === 'usage' && site && <UsageDrawer api={api} site={site} onClose={() => setOpen(null)} />}

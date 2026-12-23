@@ -222,6 +222,12 @@ class BackupTests(unittest.TestCase):
             self.assertEqual((status['state'], status['error']), ('failed', 'Interrupted'))
             self.assertFalse(list((root / 'state').glob('partial-*')))
 
+    def test_an_expired_snapshot_leaves_drive_for_good(self):
+        drive, commands = backup.Drive({'rcloneConfig': '/private/rclone.conf', 'remote': 'rssd-drive:RSSD-recovery'}), []
+        with patch.object(backup, 'run', side_effect=lambda command, **kwargs: commands.append(command)):
+            drive.remove('snapshots/20261001T033000Z.tar.age')
+        self.assertEqual(commands, [['rclone', '--config', '/private/rclone.conf', '--drive-use-trash=false', 'deletefile', 'rssd-drive:RSSD-recovery/snapshots/20261001T033000Z.tar.age']])
+
     def test_drive_batches_use_one_copy_and_check_every_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory); staging = root / 'objects'; staging.mkdir()

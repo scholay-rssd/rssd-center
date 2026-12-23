@@ -242,13 +242,32 @@ test('how long records are kept is one setting: nothing is deleted before the ow
  expect(form.textContent).toContain(`现有操作记录 1,280 条，最早的是 ${new Date('2026-12-14T04:00:00.000Z').toLocaleDateString('zh-CN')}；用量计数 0 条。`);
  expect(within(form).queryByRole('button',{name:'停止清理'})).toBeNull();expect(calls.filter(([,method])=>method==='POST')).toEqual([]);
  expect(days().min).toBe('30');expect(days().max).toBe('3650');expect(days().required).toBe(true);
- fireEvent.change(days(),{target:{value:'200'}});fireEvent.click(within(form).getByRole('button',{name:'保存并开始清理'}));
- await screen.findByText('记录保存 200 天，更早的会在几分钟内删除');
- expect(calls.filter(([,method])=>method==='POST')).toEqual([['/site-services/records','POST',{days:200}]]);
- expect(within(form).queryByText('还没有定期限，现在一条都不删。')).toBeNull();expect(days().value).toBe('200');
- fireEvent.click(within(form).getByRole('button',{name:'停止清理'}));await screen.findByText('记录不再清理');
- expect(calls.filter(([,method])=>method==='POST').at(-1)).toEqual(['/site-services/records','POST',{days:null}]);
+ // A first period deletes what is older, so it is asked about before it is sent. Another number is asked about anew.
+ const sent=()=>calls.filter(([,method])=>method==='POST').map(([,,body])=>body),press=(name:string)=>fireEvent.click(within(form).getByRole('button',{name})),warning=/永久删除，找不回来/;
+ fireEvent.change(days(),{target:{value:'30'}});press('保存并开始清理');expect(within(form).getByRole('alert').textContent).toMatch(warning);expect(sent()).toEqual([]);
+ fireEvent.change(days(),{target:{value:'200'}});expect(within(form).queryByRole('alert')).toBeNull();
+ press('保存并开始清理');expect(sent()).toEqual([]);press('确认删除更早的记录');
+ await screen.findByText('记录保存 200 天，更早的会在几分钟内删除');expect(sent()).toEqual([{days:200}]);
+ expect(within(form).queryByText('还没有定期限，现在一条都不删。')).toBeNull();expect(within(form).queryByRole('alert')).toBeNull();expect(days().value).toBe('200');
+ // A shorter one is asked about too, a longer one is not.
+ fireEvent.change(days(),{target:{value:'199'}});press('保存期限');expect(within(form).getByRole('alert').textContent).toMatch(warning);expect(sent()).toEqual([{days:200}]);
+ fireEvent.change(days(),{target:{value:'365'}});press('保存期限');await screen.findByText('记录保存 365 天，更早的会在几分钟内删除');expect(sent()).toEqual([{days:200},{days:365}]);
+ press('停止清理');await screen.findByText('记录不再清理');expect(sent().at(-1)).toEqual({days:null});
  expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(days().value).toBe('190');
+ // What the form says comes with the answer to the save. It does not hang on reading the page again.
+ expect(calls.filter(([path])=>path==='/site-services')).toHaveLength(1);
+});
+
+test('a period that could not be saved leaves the form as it was, with the reason',async()=>{
+ const records={days:null,suggested:190,audit:{count:1,oldest:'2026-12-14T04:00:00.000Z'},usage:{count:912,oldest:'2026-12-14'}};
+ const {api}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:null,relay:null,storage:null}],records});
+ render(<SiteServices api={async(path:string,...rest:any[])=>path==='/site-services/records'?Promise.reject(Error('Network down')):(api as any)(path,...rest)} registry={registry}/>);
+ const form=await screen.findByRole('form',{name:'记录的保存期限'});
+ // Both dates in one sentence are written the same way.
+ expect(form.textContent).toContain(`用量计数 912 条，最早的是 ${new Date(2026,11,14).toLocaleDateString('zh-CN')}。`);
+ fireEvent.click(within(form).getByRole('button',{name:'保存并开始清理'}));fireEvent.click(within(form).getByRole('button',{name:'确认删除更早的记录'}));
+ await waitFor(()=>expect(within(form).getByRole('alert').textContent).toBe('Network down'));
+ expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(within(form).getByRole('button',{name:'保存并开始清理'})).toBeTruthy();
 });
 
 test('a refusal to switch storage on is shown in the form, which stays open',async()=>{

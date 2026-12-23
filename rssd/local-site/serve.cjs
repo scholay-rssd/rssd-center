@@ -221,7 +221,8 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
  }
 
  const server=http.createServer(async(request,response)=>{
-  const url=new URL(request.url,'http://local'),route=request.method+' '+url.pathname,service=url.pathname.split('/')[2]||'',format=url.pathname.endsWith('/messages')?'messages':'chat';
+  let url;try{url=new URL('http://local'+request.url);}catch{json(response,400,{statusCode:400,message:'Bad Request'});return;}
+  const route=request.method+' '+url.pathname,service=url.pathname.split('/')[2]||'',format=url.pathname.endsWith('/messages')?'messages':'chat';
   try{
    if(request.method==='GET'&&/^\/account\/authorize\/?$/.test(url.pathname)){response.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});response.end(PAGE);return;}
    if(LOCAL[route]){const body=request.method==='POST'?await bodyOf(request):{};json(response,200,await LOCAL[route](body&&typeof body==='object'?body:{}));return;}

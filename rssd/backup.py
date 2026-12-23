@@ -63,8 +63,8 @@ def run(command, **kwargs):
 
 class Drive:
     def __init__(self, config): self.config = config
-    def command(self, *args):
-        return [self.config.get('rclone', 'rclone'), '--config', self.config['rcloneConfig'], '--drive-use-trash=true', *args]
+    def command(self, *args, trash=True):
+        return [self.config.get('rclone', 'rclone'), '--config', self.config['rcloneConfig'], '--drive-use-trash=' + ('true' if trash else 'false'), *args]
     def path(self, key):
         if key.startswith('/') or '..' in pathlib.PurePosixPath(key).parts: raise ValueError('Invalid remote key')
         return self.config['remote'].rstrip('/') + '/' + key
@@ -92,7 +92,9 @@ class Drive:
             row = rows.get(source.name, {})
             if row.get('Size') != source.stat().st_size or remote_md5(row) != digest(source, 'md5'):
                 raise RuntimeError('Remote backup checksum verification failed')
-    def remove(self, key): run(self.command('deletefile', self.path(key)), stdout=subprocess.DEVNULL)
+    # For good: Drive's trash would hold an expired snapshot another 30 days, past the eight weeks that the sites'
+    # notices and SITE-SERVICES.md give as the longest deleted data stays in a backup.
+    def remove(self, key): run(self.command('deletefile', self.path(key), trash=False), stdout=subprocess.DEVNULL)
     def download(self, key, destination):
         run(self.command('copyto', self.path(key), str(destination)), stdout=subprocess.DEVNULL)
     def download_batch(self, keys, directory):
