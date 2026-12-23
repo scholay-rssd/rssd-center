@@ -550,3 +550,42 @@ test('a caller may speak the messages format: the upstream gets its chat request
  await refused(ask({tools:[{name:'x'}]}),'ai_invalid_request',400);assert.equal(model.calls.length-before,2);
  await refused(f.ai.chat(f.siteId,b.headers,b.cookies,{messages:[{role:'user',content:'问'}]},{format:'other'}),'not_found',404);
 });
+
+test('a conversation is kept only for a caller whose app says the user agreed, and is deleted when the agreement is taken back',async()=>{
+ const f=await setup({settings:{dailyAnonymous:20}}),b=await f.browser(),other=await f.browser('203.0.113.8');
+ const kept=()=>db.$queryRawUnsafe('SELECT * FROM rssd_ai_conversations WHERE "siteId"=$1 ORDER BY id',f.siteId);
+ // Without the mark nothing is kept.
+ await read(await b.ask());assert.equal((await kept()).length,0);
+ // With it, the caller's last words and the answer are kept; the mark itself never reaches the upstream.
+ await read(await b.ask({conversation_consent:'notice-1',messages:[{role:'system',content:'规则'},{role:'user',content:'早先的话'},{role:'assistant',content:'答'},{role:'user',content:[{type:'text',text:'我想问事业'},{type:'image_url',image_url:{url:'data:image/png;base64,AAAA'}}]}]}));
+ assert.equal(f.model.calls.at(-1).body.conversation_consent,undefined);
+ let rows=await kept();assert.equal(rows.length,1);
+ assert.equal(rows[0].question,'我想问事业');assert.equal(rows[0].answer,'好');assert.equal(rows[0].noticeVersion,'notice-1');assert.equal(rows[0].callerKind,'visitor');assert.equal(rows[0].model,'fast');
+ // Neither the system text, earlier turns, the picture nor the visitor's cookie is in the row.
+ const text=JSON.stringify(rows);assert(!text.includes('规则')&&!text.includes('早先')&&!text.includes('AAAA')&&!text.includes(b.session.cookie.value.split('.')[0]));
+ // An answer that is not streamed is kept the same way.
+ const whole=upstream(()=>Response.json({choices:[{message:{role:'assistant',content:'整段回答'}}],usage:{prompt_tokens:1,completion_tokens:2}}));
+ const g=await setup({model:whole}),gb=await g.browser();
+ await read(await gb.ask({stream:false,conversation_consent:'notice-1'}));
+ assert.equal((await db.$queryRawUnsafe('SELECT answer FROM rssd_ai_conversations WHERE "siteId"=$1',g.siteId))[0].answer,'整段回答');
+ // Only the owner reads them, newest first.
+ await read(await other.ask({conversation_consent:'notice-1',messages:[{role:'user',content:'另一个人'}]}));
+ const list=await f.ai.conversations(f.owner,f.siteId);
+ assert.deepEqual(list.conversations.map(row=>row.question),['另一个人','我想问事业']);assert.equal(list.keptDays,183);
+ assert.equal((await f.ai.conversations(f.owner,f.siteId,{before:list.conversations[0].id})).conversations.length,1);
+ await refused(f.ai.conversations({...f.owner,admin:false},f.siteId),'forbidden',403);
+ await refused(f.ai.conversations({...f.owner,orgId:randomUUID()},f.siteId),'not_found',404);
+ // Taking the agreement back deletes this caller's rows alone and asks the model nothing.
+ const calls=f.model.calls.length,gone=await b.ask({conversation_consent:'withdrawn'});
+ assert.equal(await read(gone),'{"conversations":"deleted"}');assert.equal(f.model.calls.length,calls);
+ rows=await kept();assert.deepEqual(rows.map(row=>row.question),['另一个人']);
+ // A site may switch keeping off; a malformed mark is refused.
+ await f.ai.save(f.owner,f.siteId,{workspaceId:'research',enabled:true,settings:{models:['fast','deep'],defaultModel:'fast',dailyAnonymous:20,keepConversations:false}});
+ await read(await b.ask({conversation_consent:'notice-1'}));assert.equal((await kept()).length,1);
+ await refused(b.ask({conversation_consent:1}),'ai_invalid_request',400);
+ // What has been kept for more than 183 days goes.
+ await f.ai.save(f.owner,f.siteId,{workspaceId:'research',enabled:true,settings:{models:['fast','deep'],defaultModel:'fast',dailyAnonymous:20,keepConversations:true}});
+ await db.$executeRawUnsafe(`UPDATE rssd_ai_conversations SET at=$2 WHERE "siteId"=$1`,f.siteId,new Date(NOW-184*86400000));
+ f.advance(3600001);await read(await other.ask({conversation_consent:'notice-1',messages:[{role:'user',content:'新的'}]}));
+ assert.deepEqual((await kept()).map(row=>row.question),['新的']);
+});
