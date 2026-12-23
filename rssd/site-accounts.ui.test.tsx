@@ -1,12 +1,19 @@
 import React from 'react';
 import {render,screen,fireEvent,cleanup,within,waitFor} from '@testing-library/react';
 import {SiteAccounts} from '../apps/frontend/src/components/rssd/site-accounts';
+import {addDays,dayKey} from '../apps/frontend/src/components/rssd/view/center/preview/model';
 afterEach(cleanup);
 beforeAll(()=>{HTMLDialogElement.prototype.showModal??=function(this:HTMLDialogElement){this.open=true;};HTMLDialogElement.prototype.close??=function(this:HTMLDialogElement){this.open=false;};});
 const registry=[{id:'research',name:'Research'}];
 const reader={id:'a1',poolId:'readers',email:'reader@mail.example',status:'active',createdSiteId:'fixture',createdAt:'2026-12-14T02:00:00.000Z',lastSignInAt:'2026-12-14T03:00:00.000Z',sessions:2};
-function center(start:{pools:any[];recent:any[];sites:any[]},accounts:any[]=[]){
+// Times are shown and picked by the clock of the browser, so what a test expects is worked out the same way.
+const when=(value:string)=>new Date(value).toLocaleString('zh-CN',{hour12:false});
+const dayFromNow=(days:number)=>addDays(dayKey(new Date()),days),endOf=(day:string)=>new Date(day+'T23:59:59').toISOString();
+// `unlisted`: memberships the Center holds beyond the ones it lists.
+function center(start:{pools:any[];recent:any[];sites:any[]},accounts:any[]=[],unlisted=0){
  const state=JSON.parse(JSON.stringify(start)),people=JSON.parse(JSON.stringify(accounts)),calls:any[]=[];
+ // As the Center does: the list of members is read from the accounts' own records, and every write has its own time.
+ let writes=0;const listed=()=>{state.memberships=people.flatMap((a:any)=>(a.memberships||[]).map((m:any)=>({...m,accountId:a.id,poolId:a.poolId,email:a.email,status:a.status,identities:a.identities||[]})));state.membershipCount=state.memberships.length+unlisted;};listed();
  const api=async(path:string,method='GET',body?:any)=>{
   calls.push([path,method,body]);
   if(path==='/site-accounts')return JSON.parse(JSON.stringify(state));
@@ -25,6 +32,14 @@ function center(start:{pools:any[];recent:any[];sites:any[]},accounts:any[]=[]){
   const [,id,action]=path.match(/^\/site-accounts\/([^/]+)\/(.+)$/)!,account=people.find((a:any)=>a.id===id);
   if(action==='status'){account.status=body.status;if(body.status==='disabled')account.sessions=0;return {id,status:body.status};}
   if(action==='revoke'){const revoked=account.sessions;account.sessions=0;return {id,revoked};}
+  if(action==='membership'||action==='membership/end'){
+   const held=(account.memberships||[]).find((m:any)=>m.siteId===body.siteId),old=held?.live?held:null,rest=(account.memberships||[]).filter((m:any)=>m.siteId!==body.siteId);
+   if(action==='membership/end'){account.memberships=rest;listed();return {id,siteId:body.siteId,ended:Boolean(held)};}
+   if(!old&&!('until' in body))throw Error('Say when the membership runs out: until is a time, or null for never');
+   const time=new Date(Date.parse('2026-12-14T04:00:00Z')+ ++writes*60000).toISOString();
+   const next={siteId:body.siteId,plan:'member',until:'until' in body?body.until:old.until,note:'note' in body?body.note:old?.note??null,grantedAt:old?old.grantedAt:time,updatedAt:time,live:true};
+   account.memberships=[...rest,next];listed();return {id,...next};
+  }
   return {id,email:account.email,code:'rssd_reset_fixture-code',expiresAt:'2026-12-15T04:00:00.000Z'};
  };
  return {api,calls,state};
@@ -132,4 +147,106 @@ test('an account with no address is listed and found by its name on the platform
  expect(within(card).getByText(/没有邮箱和密码/)).toBeTruthy();expect((within(card).getByRole('button',{name:'生成重置码'}) as HTMLButtonElement).disabled).toBe(true);
  // What the owner may still do names the account by who it is there.
  fireEvent.click(within(card).getByRole('button',{name:'退出所有会话'}));await screen.findByText('LINUX DO：neo 的 1 个会话已退出');
+});
+
+const twoSites=()=>({pools:[{id:'readers',accounts:2,disabled:0,sites:['ime','oracle']}],recent:[],
+ sites:['ime','oracle'].map(siteId=>({siteId,account:{workspaceId:'research',enabled:true,settings:{pool:'readers',registration:true}}}))});
+const card=(name:string)=>screen.getByRole('group',{name:name+'（readers）'}),membershipOf=(name:string,site:string)=>within(card(name)).getByRole('group',{name:site+' 的会员'});
+const members=()=>screen.getByRole('heading',{name:'会员'}).nextElementSibling as HTMLElement;
+
+test('the owner grants a membership on one site of the pool, changes when it runs out and ends it',async()=>{
+ const {api,calls}=center(twoSites(),[reader]);
+ render(<SiteAccounts api={api} registry={registry}/>);
+ expect(await screen.findByRole('heading',{name:'还没有会员'})).toBeTruthy();expect(screen.getByText(/找到账号后/)).toBeTruthy();
+ const form=screen.getByRole('form',{name:'查找账号'}),posted=()=>{const [path,,body]=calls.filter(([,method])=>method==='POST').at(-1);return [path,body];};
+ fireEvent.change(within(form).getByLabelText('按邮箱查找账号'),{target:{value:'reader@mail.example'}});fireEvent.click(within(form).getByRole('button',{name:'查找'}));
+ await screen.findByRole('group',{name:'reader@mail.example（readers）'});
+ const ime=()=>membershipOf('reader@mail.example','ime'),oracle=()=>membershipOf('reader@mail.example','oracle');
+ // Each site of the pool has its own membership, and the account holds none yet.
+ expect(within(ime()).getByText('不是会员')).toBeTruthy();expect(within(oracle()).getByText('不是会员')).toBeTruthy();
+ expect(within(ime()).queryByRole('button',{name:'结束会员'})).toBeNull();
+ // Nothing is granted without the day it runs to, or the word that it does not run out.
+ expect((within(ime()).getByRole('button',{name:'发放会员'}) as HTMLButtonElement).disabled).toBe(true);
+ const until=dayFromNow(30);
+ fireEvent.change(within(ime()).getByLabelText(/^到期日/),{target:{value:until}});fireEvent.change(within(ime()).getByLabelText(/^备注/),{target:{value:' 内测用户 '}});
+ fireEvent.click(within(ime()).getByRole('button',{name:'发放会员'}));
+ await screen.findByText('reader@mail.example 在 ime 的会员已发放');
+ // The day the owner picked, to its end, for the site the owner picked.
+ expect(posted()).toEqual(['/site-accounts/a1/membership',{siteId:'ime',until:endOf(until),note:'内测用户'}]);
+ expect(within(ime()).getByText(`会员，到 ${when(endOf(until))} 为止`)).toBeTruthy();expect((within(ime()).getByLabelText(/^到期日/) as HTMLInputElement).value).toBe(until);
+ // The other site of the pool is as it was, and the list of members has the one line.
+ expect(within(oracle()).getByText('不是会员')).toBeTruthy();
+ expect(within(members()).getAllByRole('row').slice(1).map(row=>within(row).getAllByRole('cell').slice(0,4).map(cell=>cell.textContent))).toEqual([['reader@mail.example','ime',when(endOf(until)),'内测用户']]);expect(screen.queryByText(/只列出前/)).toBeNull();
+ // Saved as it stands, nothing would be sent. A new day is sent by itself, and the note stays.
+ expect((within(ime()).getByRole('button',{name:'保存更改'}) as HTMLButtonElement).disabled).toBe(true);
+ const longer=dayFromNow(60);
+ fireEvent.change(within(ime()).getByLabelText(/^到期日/),{target:{value:longer}});fireEvent.click(within(ime()).getByRole('button',{name:'保存更改'}));
+ await screen.findByText('reader@mail.example 在 ime 的会员已更新');
+ expect(posted()).toEqual(['/site-accounts/a1/membership',{siteId:'ime',until:endOf(longer)}]);
+ await waitFor(()=>expect(within(ime()).getByText(`会员，到 ${when(endOf(longer))} 为止`)).toBeTruthy());expect((within(ime()).getByLabelText(/^备注/) as HTMLInputElement).value).toBe('内测用户');
+ // One that does not run out has no day.
+ fireEvent.click(within(ime()).getByLabelText('长期有效'));expect((within(ime()).getByLabelText(/^到期日/) as HTMLInputElement).disabled).toBe(true);
+ fireEvent.click(within(ime()).getByRole('button',{name:'保存更改'}));
+ await waitFor(()=>expect(within(ime()).getByText('会员，长期有效')).toBeTruthy());
+ expect(posted()).toEqual(['/site-accounts/a1/membership',{siteId:'ime',until:null}]);expect(within(members()).getByText('长期有效')).toBeTruthy();
+ // The note alone, cleared.
+ fireEvent.change(within(ime()).getByLabelText(/^备注/),{target:{value:' '}});fireEvent.click(within(ime()).getByRole('button',{name:'保存更改'}));
+ await waitFor(()=>expect(posted()).toEqual(['/site-accounts/a1/membership',{siteId:'ime',note:null}]));
+ await waitFor(()=>expect((within(ime()).getByLabelText(/^备注/) as HTMLInputElement).value).toBe(''));
+ // Ended: the site is named again, and the account is no member anywhere.
+ fireEvent.click(within(ime()).getByRole('button',{name:'结束会员'}));
+ await screen.findByText('reader@mail.example 在 ime 的会员已结束');
+ expect(posted()).toEqual(['/site-accounts/a1/membership/end',{siteId:'ime'}]);
+ expect(within(ime()).getByText('不是会员')).toBeTruthy();expect(within(ime()).queryByRole('button',{name:'结束会员'})).toBeNull();expect(screen.getByText(/^还没有会员/)).toBeTruthy();
+ // Nothing here asks for money or offers a trial: a membership is handed out, and that is all.
+ expect(document.body.textContent).not.toMatch(/购买|付费|支付|价格|试用|升级|订阅/);
+});
+
+test('the list of members leads to the account, and a membership that has run out is granted anew or cleared',async()=>{
+ const over={plan:'member',until:'2026-11-30T15:59:59.999Z',grantedAt:'2026-11-01T02:00:00.000Z',updatedAt:'2026-11-01T02:00:00.000Z',live:false};
+ const neo={id:'a2',poolId:'readers',email:null,status:'active',createdSiteId:'ime',createdAt:'2026-12-14T02:00:00.000Z',lastSignInAt:'2026-12-14T03:00:00.000Z',sessions:1,identities:[{platform:'linuxdo',label:'neo'}],
+  memberships:[{...over,siteId:'ime',note:'老用户'},{...over,siteId:'oracle',note:null}]};
+ const member={...reader,memberships:[{siteId:'oracle',plan:'member',until:null,note:null,grantedAt:'2026-12-01T02:00:00.000Z',updatedAt:'2026-12-01T02:00:00.000Z',live:true}]};
+ const {api,calls}=center(twoSites(),[neo,member]);
+ render(<SiteAccounts api={api} registry={registry}/>);
+ await screen.findByRole('heading',{name:'会员'});
+ // Who is a member of which site, those whose membership has run out marked so, an account with no address by who it is on its platform.
+ expect(within(members()).getAllByRole('row').slice(1).map(row=>within(row).getAllByRole('cell').map(cell=>cell.textContent))).toEqual([
+  ['（没有邮箱）LINUX DO：neo','ime',when(over.until)+'已到期','老用户',when(over.grantedAt)],['（没有邮箱）LINUX DO：neo','oracle',when(over.until)+'已到期','—',when(over.grantedAt)],
+  ['reader@mail.example','oracle','长期有效','—',when('2026-12-01T02:00:00.000Z')]]);
+ // From a line to the account itself, looked up as the owner would have typed it.
+ fireEvent.click(within(members()).getAllByRole('button',{name:'（没有邮箱）'})[0]);
+ await screen.findByRole('group',{name:'LINUX DO：neo（readers）'});
+ expect(calls.at(-1)[0]).toBe('/site-accounts/search?platform=linuxdo&name=neo');
+ const form=screen.getByRole('form',{name:'查找账号'});
+ expect((within(form).getByLabelText('查找方式') as HTMLSelectElement).value).toBe('linuxdo');expect((within(form).getByLabelText(/^按 LINUX DO 用户名查找账号/) as HTMLInputElement).value).toBe('neo');
+ const ime=()=>membershipOf('LINUX DO：neo','ime'),oracle=()=>membershipOf('LINUX DO：neo','oracle'),posted=()=>{const [path,,body]=calls.filter(([,method])=>method==='POST').at(-1);return [path,body];};
+ // One that has run out says so, starts with no day, and keeps the note the owner wrote.
+ expect(within(ime()).getByText(`会员已于 ${when(over.until)} 到期`)).toBeTruthy();
+ expect((within(ime()).getByLabelText(/^到期日/) as HTMLInputElement).value).toBe('');expect((within(ime()).getByLabelText(/^备注/) as HTMLInputElement).value).toBe('老用户');
+ // Granted anew, with no end this time.
+ fireEvent.click(within(ime()).getByLabelText('长期有效'));fireEvent.click(within(ime()).getByRole('button',{name:'发放会员'}));
+ await screen.findByText('LINUX DO：neo 在 ime 的会员已发放');
+ expect(posted()).toEqual(['/site-accounts/a2/membership',{siteId:'ime',until:null,note:'老用户'}]);
+ expect(within(ime()).getByText('会员，长期有效')).toBeTruthy();expect(within(ime()).getByRole('button',{name:'结束会员'})).toBeTruthy();
+ // The other one is only tidied away.
+ fireEvent.click(within(oracle()).getByRole('button',{name:'清除记录'}));
+ await screen.findByText('LINUX DO：neo 在 oracle 的会员记录已清除');
+ expect(posted()).toEqual(['/site-accounts/a2/membership/end',{siteId:'oracle'}]);expect(within(oracle()).getByText('不是会员')).toBeTruthy();
+ expect(within(members()).getAllByRole('row').slice(1).map(row=>within(row).getAllByRole('cell').slice(0,3).map(cell=>cell.textContent))).toEqual([['（没有邮箱）LINUX DO：neo','ime','长期有效'],['reader@mail.example','oracle','长期有效']]);
+ // The other member is found by address from the same list.
+ fireEvent.click(within(members()).getByRole('button',{name:'reader@mail.example'}));
+ await screen.findByRole('group',{name:'reader@mail.example（readers）'});
+ expect(calls.at(-1)[0]).toBe('/site-accounts/search?email=reader%40mail.example');expect(within(membershipOf('reader@mail.example','oracle')).getByText('会员，长期有效')).toBeTruthy();
+});
+
+test('a long list of members is read a page at a time, and one the Center cut short says so',async()=>{
+ const many=Array.from({length:60},(_,n)=>({...reader,id:'m'+n,email:`member-${String(n).padStart(2,'0')}@mail.example`,memberships:[{siteId:'ime',plan:'member',until:null,note:null,grantedAt:'2026-12-01T02:00:00.000Z',updatedAt:'2026-12-01T02:00:00.000Z',live:true}]}));
+ const {api}=center(twoSites(),many,441);
+ render(<SiteAccounts api={api} registry={registry}/>);
+ await screen.findByRole('button',{name:'member-00@mail.example'});
+ expect(screen.getByText('共有 501 条会员记录，这里只列出前 60 条。其余的请在下面按账号查找。')).toBeTruthy();
+ expect(within(members()).getAllByRole('row')).toHaveLength(51);expect(screen.queryByRole('button',{name:'member-50@mail.example'})).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+ expect(within(members()).getAllByRole('row')).toHaveLength(11);expect(screen.getByRole('button',{name:'member-59@mail.example'})).toBeTruthy();
 });

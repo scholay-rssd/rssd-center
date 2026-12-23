@@ -9,6 +9,9 @@ const refused=(fn,code,status)=>assert.throws(fn,error=>error.code===code&&(!sta
 test('settings fill in the defaults and refuse what a site may not set',()=>{
  assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:null,...DEFAULTS,maxOutputTokens:1000,platforms:{}});
  assert.equal(settings({dailyAnonymous:0},config).dailyAnonymous,0);
+ // A member's allowance is a setting like the signed-in one: 200 unless the owner says otherwise, and 0 is allowed.
+ assert.equal(config.dailyMember,200);assert.equal(settings({dailyMember:0},config).dailyMember,0);assert.equal(settings({dailyMember:100000},config).dailyMember,100000);
+ for(const dailyMember of [-1,1.5,100001,'200',null])assert.throws(()=>settings({dailyMember},config),JSON.stringify(dailyMember));
  assert.deepEqual(settings({},config),config);
  for(const input of [{models:[]},{models:['a','a'],defaultModel:'a'},{models:['a'],defaultModel:'b'},{models:['a'],defaultModel:'a',perMinute:0},
   {models:['a'],defaultModel:'a',dailyAnonymous:-1},{models:['a'],defaultModel:'a',maxBodyBytes:5*1024*1024},{models:['a'],defaultModel:'a',ownKey:'yes'},

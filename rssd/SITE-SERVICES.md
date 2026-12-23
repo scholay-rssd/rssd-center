@@ -27,11 +27,13 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
 | GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, `callerKind` (`visitor`, `account` or `platform:ID`; `signedIn` is still given), own key or not |
 | POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`, `emailCodes`, `mailName`, `identities`), `identitySecrets`. Omitted fields keep their stored values. A site keeps the pool it started with. A platform's client secret is stored encrypted and never read back: the answer says only `hasIdentitySecret` |
-| GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, and each registered site's account service |
-| GET /site-accounts/search | `email`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities` and its count of live sessions |
+| GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, `memberships` (who holds one on which site; at most 500 are listed, and `membershipCount` says how many there are) and each registered site's account service |
+| GET /site-accounts/search | `email`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities`, its `memberships` (one per site, those that have run out included; `live` says which have not) and its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
 | POST /site-accounts/:id/revoke | Ends the account's sessions |
 | POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces every earlier one |
+| POST /site-accounts/:id/membership | `siteId`, and `until`, `note`, `plan`. Grants the account a membership on that site, or changes the one it holds there; see Membership, under Accounts. `until`: an ISO 8601 time with its zone, still ahead, or `null` for one that does not run out. A grant must give it; left out of a change, it stays. `note`: the owner's own line, at most 200 characters, `null` to clear it; left out, it stays. It is never given to the site. `plan`: `member` when left out. Returns `{id, siteId, plan, until, note, grantedAt, updatedAt, live}` |
+| POST /site-accounts/:id/membership/end | `siteId`. Ends the account's membership on that site at once and removes its record; `rssd_audit` keeps what it was. Returns `{id, siteId, ended}`, with `ended` false when there was none |
 
 A site ID is lowercase letters, digits and hyphens. A site belongs to the
 organization that registered it.
@@ -93,6 +95,7 @@ refuses for lack of budget the visitor gets `ai_site_budget`.
 | `visionModel` | none | One of `models`, or null. When set, a paid request with a picture (a message part of type `image_url`, `input_image` or `image`) always uses it, and a request without a picture never does: asking for it by name gets the default. When null, the request's own choice stands |
 | `identity` | none | Text of at most 4000 characters, or null. Put first as a system message in every paid request (joined ahead of the caller's own leading system text when that is plain text), so a model asked who it is answers as the site wants instead of naming itself. Never added to own-key requests |
 | `dailySignedIn` | 30 | Requests a day for a signed-in caller |
+| `dailyMember` | 200 | Requests a day for a signed-in caller whose account holds a membership on this site that entitles to `ai` (see Membership, under Accounts). A member never has less than any other signed-in caller: where this is the smaller number, `dailySignedIn` applies. A site saved before this setting existed has the default |
 | `dailyAnonymous` | 3 | Requests a day for a visitor; 0 closes anonymous use |
 | `dailyAnonymousPerAddress` | 30 | All visitors from one address, so clearing cookies does not reset the allowance |
 | `perMinute` | 10 | Requests a minute for one caller |
@@ -145,7 +148,11 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 
 The account service tells the relay who a caller is: a request that carries a
 live account session of the same site counts against `dailySignedIn`, by
-account, on whatever browser. Where the site's account service is off, every
+account, on whatever browser. An account that holds a membership on this site
+has `dailyMember` as its limit instead, and `session` answers with that `limit`
+and the `remaining` that follows from it. The count is the same one either way:
+a membership granted or ended in the middle of a day changes the limit, not
+what was used. Where the site's account service is off, every
 caller is anonymous. A browser request still needs the visitor cookie, the
 site's `Origin` and the CSRF value. A client that presents its user's access
 token (see Clients, under Accounts) is not a browser page and needs neither.
@@ -247,7 +254,7 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities}` or null; `email` is null for an account that has none yet), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`) |
+| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities, membership}` or null; `email` is null for an account that has none yet, and `membership` is null for one that is not a member of this site: see Membership), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`) |
 | POST /api/account/email-code | email-code | `email`, `purpose` (`register` or `reset`). Mails a code; see Codes by mail |
 | POST /api/account/register | register | `email`, `password`, and `code` when `emailCodes` is on. Creates the account and signs it in |
 | POST /api/account/sign-in | sign-in | `email`, `password` |
@@ -303,8 +310,9 @@ confirmed), sign-in, a sign-in with a platform, an account made that way, a
 platform linked to an account and an address added to one (each with the
 platform's id, never the user's name or number there), password change and reset, deletion of an account, a
 visitor's agreeing to a client's sign-in, a client's sign-in and a replayed
-client token, and the owner's disabling, enabling, ending of sessions and
-creation of a reset code.
+client token, and the owner's disabling, enabling, ending of sessions,
+creation of a reset code, and granting, changing and ending of a membership
+(with the site, the plan and when it runs out; never the owner's note).
 
 | Code | Status | |
 | --- | --- | --- |
@@ -334,7 +342,8 @@ creation of a reset code.
 | `account_rate_limited` | 429 | |
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
-`rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`.
+`rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`,
+`rssd_account_memberships`.
 
 ### Sign-in with a platform
 
@@ -414,7 +423,7 @@ clears the session cookie; a client drops its tokens.
   not only the one where it was deleted. A page says so before the visitor
   agrees.
 - What goes: the account's row (address and password hash), every web session
-  and client sign-in with their used-up tokens, its links to platforms, its reset and sign-in codes,
+  and client sign-in with their used-up tokens, its links to platforms, its memberships, its reset and sign-in codes,
   and any code mailed to its address. The address can then register again, as
   a new account.
 - What stays: `rssd_audit` records `account.delete` with the account's id, as it
@@ -453,6 +462,60 @@ Center's. Without it the mail names the site's host.
 - The mail is plain text and HTML: the code, how long it lasts, the site's name
   and address, and nothing else to click.
 
+### Membership
+
+The owner may hand an account a membership on one site: a plan, the time it
+runs out, and what it entitles to there. The site's pages and clients read it,
+and the Center's own services act on it.
+
+- Only the owner grants one, by hand, in the Center's settings or with the two
+  owner routes named below. The Center takes no payment, and no route lets a
+  visitor, a page or a client get, extend or upgrade a membership. So a site
+  may tell a visitor whether they are a member and what that gives. It must
+  not offer one for sale, a trial or an upgrade: nothing here would honor it.
+- A membership is one site's. Sites of one pool share the account and not the
+  membership: the same person signed in at another site of the pool is not a
+  member there unless the owner grants that too.
+- An account with no address can hold one. The owner finds it by its name or
+  number on its platform.
+- One that has run out gives nothing from that moment: `membership` is null
+  and the allowance is the ordinary one. Its record stays for the owner to
+  see until it is ended or granted anew.
+- Deleting the account deletes its memberships. An account made afterwards,
+  even with the same address, is not a member. Disabling an account leaves
+  its membership as it is.
+
+`account` in `GET /api/account/session`, in both answers of
+`POST /api/account/token` and in `GET /api/account/me` (whose answer is
+`{account, client: {id}}`) carries `membership`, for the site the request
+came through. It is `null`, or:
+
+```json
+{"plan": "member", "until": "2027-06-30T15:59:59.000Z", "entitlements": ["ai"]}
+```
+
+| Field | |
+| --- | --- |
+| `plan` | `member`, the only plan |
+| `until` | When it runs out: ISO 8601 in UTC, always written as above (`YYYY-MM-DDTHH:MM:SS.sssZ`), or `null` for one that does not |
+| `entitlements` | What the plan gives on this site. `ai`: the larger daily allowance at the AI relay (`dailyMember`). More will follow (`relay`, `sync`), and a plan's list may grow without anyone being granted again |
+
+A page or a client acts on the entitlements it knows, ignores the others and
+reads nothing into `plan`. It learns of a change at its next `session`, `me`
+or token refresh; the AI relay applies one to the next request. The other
+answers that name an account (`register`, `sign-in`, `password`,
+`credentials`, `authorize/check`) are unchanged and say nothing of a
+membership.
+
+The owner grants, changes and ends one in the Center's settings, or with
+`POST /site-accounts/:id/membership` and
+`POST /site-accounts/:id/membership/end` (Registering a site says what they
+take). `siteId` is always given: it must be a site of the organization whose
+account service draws on the account's pool, or the answer is
+`account_membership_site` (409). A time that has passed is refused; to stop a
+membership the owner ends it. A grant to an account whose earlier membership
+there has run out starts a new one, with a new `grantedAt`.
+
 ### Clients
 
 A client is an application that is not a page of the site: an input method, a
@@ -475,9 +538,18 @@ is not one. PKCE is what ties a code to the client that asked for it.
 | 2 | Site page | POST /api/account/authorize/check with `clientId`, `redirectUri`, `codeChallenge`, `codeChallengeMethod`, `state`. Returns `client` (`{id,name}`), `signedIn`, `account`. The page has the visitor sign in if needed and shows who is asking |
 | 3 | Site page | When the visitor agrees: POST /api/account/authorize with the same five fields. Returns `callback`, the redirect URI with `code` and `state` added; the page sends the browser there |
 | 4 | Client | Checks `state`, then POST /api/account/token with `grantType: "authorization_code"`, `code`, `codeVerifier`, `clientId`, `redirectUri` and optionally `deviceName`. Returns `tokenType` (`Bearer`), `accessToken`, `expiresIn` (seconds), `refreshToken`, `account` |
-| 5 | Client | Calls `/api/ai/session`, `/api/ai/chat` and `GET /api/account/me` with `Authorization: Bearer ACCESS` |
+| 5 | Client | Calls `/api/ai/session`, `/api/ai/chat` and `GET /api/account/me` with `Authorization: Bearer ACCESS`. `me` returns `{account, client: {id}}`: the account as it is now, and the client the token was issued to |
 | 6 | Client | Before the access token ends, or on `account_token_invalid`: POST /api/account/token with `grantType: "refresh_token"`, `refreshToken`, `clientId`. Returns the same shape with new tokens |
 | 7 | Client | To sign out: POST /api/account/token/revoke with `refreshToken` |
+
+`account` in steps 4, 5 and 6 is what `GET /api/account/session` gives the
+site's page, `{email, identities, membership}`:
+
+| Field | |
+| --- | --- |
+| `email` | The account's address, or `null` for an account that has none yet |
+| `identities` | The platforms the account is linked to, each `{platform, label}`, such as `[{"platform": "linuxdo", "label": "neo"}]`. `label` is the person's name on the platform as of their last sign-in with it, or their number there where the platform gives no name. Empty for an account with none. An account with no address is named by these |
+| `membership` | What the account holds on this site, or `null`; see Membership |
 
 Steps 2 and 3 are page calls: visitor cookie, `Origin` and `X-RSSD-CSRF` as for
 the other account routes, and step 3 needs a signed-in visitor. Steps 4 to 7
@@ -509,8 +581,9 @@ cookie to a client.
 - A request with an `Authorization: Bearer` header is judged by that token
   alone, whatever cookies it carries. One whose token is not good is refused with
   `account_token_invalid`, at the AI relay too; it is never served as an
-  anonymous visitor. A signed-in client is counted against `dailySignedIn`
-  like a signed-in browser, under the same account.
+  anonymous visitor. A signed-in client is counted against `dailySignedIn`,
+  or `dailyMember` for a member, like a signed-in browser, under the same
+  account.
 - Limits: 60 token calls in 15 minutes from one network address, 20 agreed
   sign-ins an hour for one account.
 

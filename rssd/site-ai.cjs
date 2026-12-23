@@ -9,8 +9,8 @@ const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{randomBytes}=r
 const {LinuxdoPlatform}=require('./platform-linuxdo.cjs');
 
 const MINUTE=60000,DAY=86400000;
-const DEFAULTS={dailySignedIn:30,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false};
-const LIMITS={dailySignedIn:100000,dailyAnonymous:100000,dailyAnonymousPerAddress:100000,perMinute:600,maxOutputTokens:1000000,maxBodyBytes:4194304,maxConcurrent:1000};
+const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false};
+const LIMITS={dailySignedIn:100000,dailyMember:100000,dailyAnonymous:100000,dailyAnonymousPerAddress:100000,perMinute:600,maxOutputTokens:1000000,maxBodyBytes:4194304,maxConcurrent:1000};
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const fail=(message,status,code)=>p.fail(message,status,code);
@@ -291,9 +291,10 @@ const FORMATS={
 const errorBody=(format,status,code,message)=>(FORMATS[format]||FORMATS.chat).error(status,code,message);
 
 class SiteAi{
- // identify(context,headers,cookies) names a signed-in caller as {id, client}; the account service provides it.
+ // identify(context,headers,cookies) names a signed-in caller as {id, client, entitlements}; the account service provides it.
+ // entitlements: what the account's membership on this site gives it, `ai` being the larger allowance here.
  // platforms maps a platform id to its verifier. bound(context,platform,subject) names the site account an
- // outside identity belongs to, as {id}; nothing binds one yet, so every platform user counts as themselves.
+ // outside identity belongs to, as {id, entitlements}; nothing binds one yet, so every platform user counts as themselves.
  constructor(store,services,{fetchImpl=fetch,identify=async()=>null,platforms={linuxdo:new LinuxdoPlatform()},bound=async()=>null,log=null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
   this.store=store;this.db=store.db;this.services=services;this.fetch=fetchImpl;this.identify=identify;this.platforms=platforms;this.bound=bound;this.log=log;
   this.maxStreams=maxStreams;this.firstByteMs=firstByteMs;this.idleMs=idleMs;this.totalMs=totalMs;this.active=0;this.bySite=new Map();
@@ -343,10 +344,13 @@ class SiteAi{
   return {siteId,days:span,usage:rows.map(row=>({...row,inputTokens:Number(row.inputTokens),outputTokens:Number(row.outputTokens)}))};
  }
 
+ // A signed-in caller's daily allowance: `dailyMember` for an account whose membership on this site entitles it to
+ // `ai`, and never less than any other signed-in caller has. A site saved before that setting existed has its default.
+ signedInLimit(c,account){return account.entitlements?.includes('ai')?Math.max(c.config.dailyMember??DEFAULTS.dailyMember,c.config.dailySignedIn):c.config.dailySignedIn;}
  // Who is asking, and against which daily allowance.
  async caller(c,headers,cookies){
   const account=await this.identify(c,headers,cookies),visitor=this.services.visitor(c,cookies);
-  if(account)return {account,visitor,kind:'account',subject:'account:'+account.id,limit:c.config.dailySignedIn};
+  if(account)return {account,visitor,kind:'account',subject:'account:'+account.id,limit:this.signedInLimit(c,account)};
   return {account:null,visitor,kind:'visitor',subject:visitor?'visitor:'+visitor:null,limit:c.config.dailyAnonymous};
  }
  async session(siteId,headers,cookies){
@@ -389,7 +393,7 @@ class SiteAi{
   try{if(query)refuse();identity=await verifier.identify({authorization:headers.authorization,home:c.home,path,method:'POST',settings:setting});}
   catch(error){if(error?.code==='platform_auth_failed')await this.services.take(c,failures,1000,MINUTE,{message:'请求过于频繁，请稍后重试',code:'ai_rate_limited'});throw error;}
   const account=await this.bound(c,identity.platform,identity.subject);
-  const who=account?{account,visitor:null,kind:'account',subject:'account:'+account.id,limit:c.config.dailySignedIn}
+  const who=account?{account,visitor:null,kind:'account',subject:'account:'+account.id,limit:this.signedInLimit(c,account)}
    :{account:null,visitor:null,kind:'platform:'+identity.platform,subject:'platform:'+identity.platform+':'+identity.subject,limit:setting.daily};
   return this.relay(c,who,body,{signal,shape:FORMATS.chat,format:'chat'});
  }

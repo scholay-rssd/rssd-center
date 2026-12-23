@@ -11,13 +11,13 @@ type Row = Record<string, any>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const lines = (text: string) => text.split(/[\n,]/).map(line => line.trim()).filter(Boolean);
 const limits: [string, string, number][] = [
-  ['dailySignedIn', '登录用户每天', 0], ['dailyAnonymous', '匿名访客每天', 0], ['dailyAnonymousPerAddress', '同一地址的匿名访客每天合计', 0],
+  ['dailySignedIn', '登录用户每天', 0], ['dailyMember', '会员每天', 0], ['dailyAnonymous', '匿名访客每天', 0], ['dailyAnonymousPerAddress', '同一地址的匿名访客每天合计', 0],
   ['perMinute', '每人每分钟', 1], ['maxOutputTokens', '单次回答最多 token', 1], ['maxConcurrent', '本站同时进行的回答', 1],
 ];
 // Who a count of requests belongs to. A row from before callers had a kind says only whether an account asked.
 const callers: Row = { visitor: '匿名访客', account: '登录用户', 'platform:linuxdo': 'LINUX DO 微应用用户' };
 const callerOf = (row: Row) => (row.ownKey ? '自带密钥 · ' : '') + (callers[row.callerKind || (row.signedIn ? 'account' : 'visitor')] || row.callerKind);
-const defaults: Row = { dailySignedIn: 30, dailyAnonymous: 3, dailyAnonymousPerAddress: 30, perMinute: 10, maxOutputTokens: 8192, maxConcurrent: 10, ownKey: false };
+const defaults: Row = { dailySignedIn: 30, dailyMember: 200, dailyAnonymous: 3, dailyAnonymousPerAddress: 30, perMinute: 10, maxOutputTokens: 8192, maxConcurrent: 10, ownKey: false };
 
 /** A credential the Center shows once: the owner copies it to where it is used. */
 function Credential({ token, onDone }: { token: string; onDone: () => void }) {
@@ -85,6 +85,7 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
         <fieldset><legend>次数和上限</legend>
           {limits.map(([key, label, min]) => <label key={key}>{label}<input name={key} type="number" required min={min} step={1} defaultValue={saved[key]} /></label>)}
           <small>匿名访客每天填 0 表示必须登录后才能使用。</small>
+          <small>会员在“账号”里按站点手动发放。会员每天的次数不会比登录用户少：填得比登录用户小，就按登录用户的算。</small>
           <small>“次”指一次模型请求，不是一个问题。会调用工具的智能体应用回答一个问题要发好几次请求，这类站点要把每天和每分钟的次数设宽。</small>
         </fieldset>
         <fieldset><legend>LINUX DO 微应用</legend>
@@ -162,7 +163,7 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
           <td><strong>{row.siteId}</strong><small>{row.home} · {row.timezone}</small></td>
           <td><span className="cp-state">{!row.ai ? '未设置' : row.ai.enabled ? '已开通' : '未开通'}</span>{row.ai && <small>{spaceName(row.ai.workspaceId)}</small>}</td>
           <td>{row.ai ? <>{row.ai.settings.defaultModel}{row.ai.settings.visionModel ? <small>识图 {row.ai.settings.visionModel}</small> : row.ai.settings.models.length > 1 && <small>共 {row.ai.settings.models.length} 个</small>}</> : '—'}</td>
-          <td>{row.ai ? `登录 ${row.ai.settings.dailySignedIn} · 匿名 ${row.ai.settings.dailyAnonymous}` : '—'}</td>
+          <td>{row.ai ? `登录 ${row.ai.settings.dailySignedIn} · 会员 ${Math.max(row.ai.settings.dailyMember ?? defaults.dailyMember, row.ai.settings.dailySignedIn)} · 匿名 ${row.ai.settings.dailyAnonymous}` : '—'}</td>
           <td><span className="ca-row-actions">
             <button className="cp-text-button" onClick={() => { setNotice(''); setOpen({ kind: 'ai', siteId: row.siteId }); }}>AI 设置</button>
             {row.ai && <button className="cp-text-button" onClick={() => setOpen({ kind: 'usage', siteId: row.siteId })}>用量</button>}
