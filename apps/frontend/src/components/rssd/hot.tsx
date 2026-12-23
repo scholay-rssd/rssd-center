@@ -4,6 +4,7 @@
 // nothing here asks NewsNow or the sites for anything.
 import { useEffect, useState } from 'react';
 import { Loading } from './view/center/preview/parts';
+import { PlatformMark } from './view/center/preview/PreviewIcons';
 import './center-admin.css';
 
 type Row = Record<string, any>;
@@ -64,7 +65,7 @@ export function CenterHot({ api }: { api: (path: string, method?: string, data?:
         {cards.map(card => {
           const expanded = narrowed || open[card.id], rows = expanded ? card.rows : card.rows.slice(0, TOP);
           return <article key={card.id} className="ca-hot-card" aria-label={card.name}>
-            <header><h3>{card.name}</h3><span className={'cp-state' + (card.state === 'ready' ? ' cp-claimed' : card.state === 'failed' ? ' cp-blocked' : '')}>{states[card.state] || card.state}</span>
+            <header><PlatformMark id={card.id} name={card.name} size={22} /><h3>{card.name}</h3><span className={'cp-state' + (card.state === 'ready' ? ' cp-claimed' : card.state === 'failed' ? ' cp-blocked' : '')}>{states[card.state] || card.state}</span>
               <time title="中心最近一次读到这个榜单的时间">{when(card.lastSuccessAt)}</time></header>
             {card.error && <p className="ca-note ca-error">{reason(card.error)}{card.all.length ? '，下面是上一次读到的榜单。' : ''}</p>}
             {!card.all.length && !card.error && <p className="ca-note">{card.state === 'waiting' ? '等待第一次读取。' : '这个榜单还没有内容。'}</p>}

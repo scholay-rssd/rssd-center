@@ -107,8 +107,11 @@ Widths and spacing are decided in three places, not block by block:
   rows stays a table (the task pool, the works library, the sources).
 - **Marks and icons.** Everything with a name carries a mark: a workspace its
   site image (`WorkspaceIcon`; pass `name` so one without an image gets a
-  one-letter tile), a destination its platform image (`DestinationIcon`), and
-  a service, platform or persona a `LetterTile`. Lines of detail (time, mode,
+  one-letter tile), a destination its platform image (`DestinationIcon`), a
+  platform or service its logo (`PlatformMark`: the files under
+  `/rssd-ui/platforms`, a letter tile for the rest), and a persona the picture
+  the owner gave it (`PersonaMark`, else a letter tile). Persona pictures are
+  the owner's data on the Center and never files in this repository. Lines of detail (time, mode,
   version, state) start with an icon from `view/components/Icon.tsx`. A page's
   own rules go in a `cards-*.css` file beside it.
 

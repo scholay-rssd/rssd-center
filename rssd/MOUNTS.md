@@ -12,7 +12,11 @@ All endpoints extend `/api/rssd/v1`.
 | GET /mounts/personas/usage | owner | For the persona board: `days` (30) and `usage`, one row per persona that was given a work: `id`, `completed`, `writing`, `recent` (works of the last `days` days), `lastUsedAt`. Counted from the decision frozen with each claim. Not an MCP tool |
 | POST /mounts/personas | owner | `personas`: up to 30 of `{snapshot, founderName}`. Each is reported as `created` or `existing`. A stored revision with other content, or another founder name, is refused with `mount_conflict` |
 | POST /mounts/personas/:id/retire | owner | `retired` (default true). A retired persona is not picked for new works |
+| GET /mounts/personas/avatars | signed in | Every persona picture of this Center as `{id, hash, dataUrl}` |
+| PUT /mounts/personas/:id/avatar | owner | `dataUrl`: a PNG, JPEG or WebP of at most 64 KB as a data URL, or null to remove it |
 | POST /claims/voice | the claiming device | `demandId`, `claimToken`, and either `personaId` with a one-sentence `reason`, or neither to decline. Returns `{demandId, voiceDecision, mounts?}` |
+
+A picture is for the Center's own pages only. It is kept in `rssd_persona_avatars`, beside the library: no revision carries it, no writer is handed it, and it has no MCP tool. The owner supplies it on the persona's card.
 
 The same four are MCP tools: `rssd_personas`, `rssd_save_personas`, `rssd_retire_persona` for the owner and `rssd_choose_voice` for a device.
 

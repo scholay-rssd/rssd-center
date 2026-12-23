@@ -1,7 +1,7 @@
 'use client';
 import {useEffect,useState} from 'react';
 import Icon,{type IconName} from './view/components/Icon';
-import {LetterTile} from './view/center/preview/PreviewIcons';
+import {PlatformMark} from './view/center/preview/PreviewIcons';
 import './center-admin.css';
 import './cards-devices.css';
 type Row=Record<string,any>;
@@ -24,7 +24,7 @@ function Connectors({rows}:{rows:Row[]}){
  return <section aria-label="外部连接"><h3 className="ca-subheading">外部连接</h3>
   <ul className="ca-cards cd-connectors" aria-label="连接器">
    {sorted.map(row=>{const attention=needsAttention(row);return <li className={'ca-item'+(attention?' cd-attention':'')} key={row.id}>
-    <header className="ca-item-head"><LetterTile name={row.service||row.name} size={34}/>
+    <header className="ca-item-head"><PlatformMark id={row.service} name={row.service||row.name} size={34}/>
      <div><h3>{row.name}</h3><small>{row.service}{row.detail?' · '+row.detail:''}</small></div>
      <span className={'cp-state'+(attention?' ca-state-attention':'')}>{connectorStates[row.state]||row.state}</span></header>
     <div className="cd-lines">

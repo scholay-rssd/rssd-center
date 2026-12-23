@@ -11,18 +11,20 @@ const persona=(n:number,active=true)=>({id:'P000'+n,revision:'p000'+n+'.v1',revi
 const library=[persona(1),persona(2),persona(3,false)];
 const workspace=(policy:Record<string,unknown>={})=>({id:'research',name:'Research',revision:4,sections:[{id:'methods',name:'Methods',policy:{version:2,instructions:'Rules',brand:{},targets:[],...policy}}]});
 function center(personas=library){
- const calls:any[]=[];
+ const calls:any[]=[],pictures=new Map<string,string>(),avatarCalls:any[]=[];
  const api=async(path:string,method='GET',body?:any)=>{
   calls.push([path,method,body]);
   if(path==='/destinations')return [];
   if(path==='/mounts/personas'&&method==='GET')return {personas};
+  if(path==='/mounts/personas/avatars')return {avatars:[...pictures].map(([id,dataUrl])=>({id,hash:'h',dataUrl}))};
+  if(/^\/mounts\/personas\/[^/]+\/avatar$/.test(path)&&method==='PUT'){const id=path.split('/')[3];avatarCalls.push({id,body});if(body.dataUrl)pictures.set(id,body.dataUrl);else pictures.delete(id);return {id,avatar:body.dataUrl?'h':null};}
   if(path==='/mounts/personas/usage')return {days:30,usage:[{id:'P0001',completed:4,writing:1,recent:3,lastUsedAt:'2026-12-03T02:00:00.000Z'},{id:'P0003',completed:2,writing:0,recent:0,lastUsedAt:'2026-10-01T02:00:00.000Z'}]};
   if(path==='/mounts/personas'&&method==='POST')return {personas:body.personas.map((p:any)=>({id:p.snapshot.preset.id,revision:p.snapshot.preset.revision,status:p.snapshot.preset.id==='P0001'?'existing':'created'}))};
   if(path.endsWith('/retire'))return {id:path.split('/')[3],retired:body.retired};
   if(path==='/workspaces')return {};
   throw Error('unexpected '+path);
  };
- return {api,calls,saved:()=>calls.filter(([path,method])=>path==='/workspaces'&&method==='POST').map(([,,body])=>body)};
+ return {api,calls,saved:()=>calls.filter(([path,method])=>path==='/workspaces'&&method==='POST').map(([,,body])=>body),pictures,avatarCalls};
 }
 const saveRules=()=>fireEvent.click(screen.getByRole('button',{name:'保存栏目规则'}));
 const voiceGroup=()=>within(screen.getByRole('group',{name:'Methods的人格'}));
@@ -33,8 +35,7 @@ test('a section can be given a fixed persona that signs, and saving sends exactl
  expect((group.getByLabelText('人格') as HTMLSelectElement).value).toBe('none');
  expect(group.queryByRole('option',{name:'只署名（旧设置）'})).toBeNull();
  fireEvent.change(group.getByLabelText('人格'),{target:{value:'fixed'}});
- await waitFor(()=>expect(group.getByRole('option',{name:'P0002'})).toBeTruthy());
- expect(group.queryByRole('option',{name:/Founder/})).toBeNull();
+ await waitFor(()=>expect(group.getByRole('option',{name:'Founder2 · P0002'})).toBeTruthy());
  saveRules();
  await screen.findByText(/选一位固定的人格/);expect(f.saved()).toHaveLength(0);
  fireEvent.change(group.getByLabelText('固定的人格'),{target:{value:'P0002'}});
@@ -51,8 +52,8 @@ test('a range, a fallback and the site byline; choosing none removes the voice',
  fireEvent.change(group.getByLabelText('人格'),{target:{value:'choose'}});
  fireEvent.click(group.getByLabelText('只用下面勾选的'));
  saveRules();await screen.findByText(/至少选一位人格/);
- await waitFor(()=>expect(group.getByLabelText('P0001')).toBeTruthy());
- fireEvent.click(group.getByLabelText('P0001'));fireEvent.click(group.getByLabelText('P0002'));
+ await waitFor(()=>expect(group.getByLabelText(/Founder1 · P0001$/)).toBeTruthy());
+ fireEvent.click(group.getByLabelText(/Founder1 · P0001$/));fireEvent.click(group.getByLabelText(/Founder2 · P0002$/));
  fireEvent.change(group.getByLabelText('兜底人格'),{target:{value:'P0002'}});
  fireEvent.change(group.getByLabelText('署名'),{target:{value:'site'}});
  saveRules();await screen.findByText(/栏目规则已保存/);
@@ -65,8 +66,8 @@ test('a range, a fallback and the site byline; choosing none removes the voice',
 test('a persona the section names but the library no longer offers stays visible, and an empty library is said plainly',async()=>{
  const f=center([persona(1)]);render(<WorkspacePolicy workspace={workspace({voice:{mode:'balanced',range:['P0001','P0009'],byline:'persona'}})} api={f.api} onSaved={async()=>{}}/>);
  const group=voiceGroup();
- await waitFor(()=>expect(group.getByLabelText('P0009（库里没有）')).toBeTruthy());
- expect((group.getByLabelText('P0009（库里没有）') as HTMLInputElement).checked).toBe(true);
+ await waitFor(()=>expect(group.getByLabelText(/P0009（库里没有）$/)).toBeTruthy());
+ expect((group.getByLabelText(/P0009（库里没有）$/) as HTMLInputElement).checked).toBe(true);
  cleanup();
  const empty=center([]);render(<WorkspacePolicy workspace={workspace({voice:{mode:'fixed',persona:'P0001',byline:'site'}})} api={empty.api} onSaved={async()=>{}}/>);
  await screen.findByText(/人格库里没有在用的人格/);
@@ -153,4 +154,26 @@ test('upload batches stay under the count and the size of one request',()=>{
  expect(uploadBatches(Array.from({length:61},()=>item(10))).map(b=>b.length)).toEqual([30,30,1]);
  expect(uploadBatches([item(50000),item(50000),item(10)]).map(b=>b.length)).toEqual([1,2]);
  expect(uploadBatches([])).toEqual([]);
+});
+
+test('a persona shows its picture where it has one, and the owner sets and removes it on its card',async()=>{
+ const f=center();f.pictures.set('P0002','data:image/png;base64,AAAA');
+ render(<PersonaLibrary api={f.api} registry={[]}/>);
+ const card=(id:string)=>screen.getByRole('article',{name:id});
+ await waitFor(()=>expect(card('P0002').querySelector('.ca-item-head img.pv-avatar')?.getAttribute('src')).toBe('data:image/png;base64,AAAA'));
+ // No picture: the letter tile, and the card offers to add one.
+ expect(card('P0001').querySelector('.ca-item-head img')).toBeNull();
+ expect(card('P0001').querySelector('.ca-item-head .cp-brand-letter')?.textContent).toBe('F');
+ expect(within(card('P0001')).queryByRole('button',{name:'移除头像'})).toBeNull();
+ // jsdom draws nothing, so the file goes as it is.
+ fireEvent.change(within(card('P0001')).getByLabelText('选择 Founder1 的头像'),{target:{files:[new File([new Uint8Array([1,2,3])],'a.png',{type:'image/png'})]}});
+ await waitFor(()=>expect(f.avatarCalls).toEqual([{id:'P0001',body:{dataUrl:'data:image/png;base64,AQID'}}]));
+ await waitFor(()=>expect(card('P0001').querySelector('img.pv-avatar')).toBeTruthy());
+ expect(screen.getByText('Founder1 的头像已保存。')).toBeTruthy();
+ // Not a picture: refused before anything is sent.
+ fireEvent.change(within(card('P0003')).getByLabelText('选择 Founder3 的头像'),{target:{files:[new File(['x'],'a.svg',{type:'image/svg+xml'})]}});
+ await screen.findByText('请选择 PNG、JPEG 或 WebP 图片。');expect(f.avatarCalls).toHaveLength(1);
+ fireEvent.click(within(card('P0002')).getByRole('button',{name:'移除头像'}));
+ await waitFor(()=>expect(f.avatarCalls[1]).toEqual({id:'P0002',body:{dataUrl:null}}));
+ await waitFor(()=>expect(card('P0002').querySelector('img.pv-avatar')).toBeNull());
 });

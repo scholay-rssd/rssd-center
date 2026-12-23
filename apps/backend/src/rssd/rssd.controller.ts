@@ -126,6 +126,8 @@ export class RssdController {
   @Get('/mounts/personas') personas(@Req() req: any) { return this.rssd.mounts.personas(req.rssd); }
   @Get('/mounts/personas/usage') personaUsage(@Req() req: any) { return this.rssd.mounts.personaUsage(req.rssd); }
   @Post('/mounts/personas') async savePersonas(@Req() req: any, @Body() body: any, @Res() res: any) { res.status(201).json(await this.rssd.mounts.savePersonas(req.rssd, body)); }
+  @Get('/mounts/personas/avatars') personaAvatars(@Req() req: any) { return this.rssd.mounts.personaAvatars(req.rssd); }
+  @Put('/mounts/personas/:id/avatar') savePersonaAvatar(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.mounts.savePersonaAvatar(req.rssd, id, body); }
   @Post('/mounts/personas/:id/retire') retirePersona(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.mounts.retirePersona(req.rssd, id, body); }
   @Get('/works') works(@Req() req: any, @Query() query: any) { return this.rssd.store.works(req.rssd, query); }
   @Get('/works/:id') work(@Req() req: any, @Param('id') id: string) { return this.rssd.store.work(req.rssd, id); }
