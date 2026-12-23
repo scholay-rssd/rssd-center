@@ -14,18 +14,21 @@
 //   page's two cookies go out without `Secure` and without the `__Host-` in their names. A client sends none.
 // - /account/authorize/ is a plain page that stands in for the site's own: enough to register, sign in and agree.
 // - Every caller has this machine's address, so the limits counted by network address are reached sooner.
+// - The model refuses a question for its content when it is told to: "#refuse-input" in a question turns it down before
+//   any answer, "#refuse-output" stops the answer after the first words. The site keeps compliance records, as a public one may.
 // - What the owner does on the Center's pages is done here with POST /local/*, which only this stand-in has:
 //     /local/membership   {"email", "until"}     until: a time, or null to end the membership
 //     /local/status       {"email", "status"}    "disabled" or "active"
 //     /local/sign-out     {"email"}              signs the account out everywhere
-//     /local/settings     {"relay"?, "storage"?, "ai"?}   each as the owner saves it, such as {"relay": {"settings": {"inboxEnvelopes": 2}}}
+//     /local/settings     {"relay"?, "storage"?, "ai"?, "compliance"?}   each as the owner saves it, such as {"relay": {"settings": {"inboxEnvelopes": 2}}}; compliance: true or false
 //     /local/clock        {"advance": seconds}   the Center's clock runs that much further ahead
 //     /local/counts/clear                        forgets every count: rate limits and AI allowances
-//   GET /local says what is set up.
+//   GET /local says what is set up, and GET /local/records what the AI relay has on record.
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),{randomUUID,randomBytes}=require('node:crypto');
 const CENTER=path.join(__dirname,'..'),from=name=>require(path.join(CENTER,name));
 const {ProtocolError}=from('protocol.cjs'),{RssdStore}=from('store.cjs'),{SiteServices}=from('site-services.cjs'),{SiteAccounts,plansWith}=from('site-accounts.cjs');
 const {SiteDevices}=from('site-devices.cjs'),{SiteRelay}=from('site-relay.cjs'),{SiteStorage}=from('site-storage.cjs'),{SiteEvents}=from('site-events.cjs'),{SiteAi,errorBody}=from('site-ai.cjs');
+const {SiteRecords}=from('site-records.cjs'),{SiteCompliance}=from('site-compliance.cjs');
 
 const SITE='local-site',HOME='https://local-site.invalid',POOL='local',WORKSPACE='local',MAX_BODY=4*1024*1024;
 // What xsime.com tells its visitors of the model behind its AI, so that a client can be seen with the real words.
@@ -34,7 +37,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 // The routes a client or a page calls, as the Center's controllers answer them (apps/backend/src/rssd/rssd.site-*.controller.ts):
 // the module, its method, and what it is given after the site and the request's headers. The event stream and
-// the three AI routes are answered further down. A sign-in with an outside platform is not set up here.
+// the AI routes are answered further down. A sign-in with an outside platform is not set up here.
 const ROUTES={
  'GET /api/account/session':['accounts','session','cookies'],
  'POST /api/account/register':['accounts','register','cookies','body'],
@@ -44,6 +47,7 @@ const ROUTES={
  'POST /api/account/email-code':['accounts','emailCode','cookies','body'],
  'POST /api/account/password/reset':['accounts','resetPassword','cookies','body'],
  'POST /api/account/credentials':['accounts','credentials','cookies','body'],
+ 'POST /api/account/improve':['accounts','improve','cookies','body'],
  'POST /api/account/delete':['accounts','deleteAccount','cookies','body'],
  'POST /api/account/authorize/check':['accounts','authorizeCheck','cookies','body'],
  'POST /api/account/authorize':['accounts','authorize','cookies','body'],
@@ -62,6 +66,8 @@ const ROUTES={
  'POST /api/storage/reset':['storage','reset','body'],
 };
 const STREAMED=['GET /api/account/events','GET /api/ai/session','POST /api/ai/chat','POST /api/ai/messages'];
+// Where a ready-made client of either format asks. A site's proxy sends these to the Center's two routes.
+const ALIASES={'POST /api/ai/v1/chat/completions':'POST /api/ai/chat','POST /api/ai/v1/messages':'POST /api/ai/messages'};
 
 // The database: Postgres in this process, behind the three calls the Center's modules make.
 async function database(){
@@ -74,22 +80,25 @@ async function database(){
  return {db,close:()=>pg.close()};
 }
 
-// The model behind the site's AI: the same few words and the question, in pieces when a stream is asked for.
+// The model behind the site's AI: the same few words and the question, in pieces when a stream is asked for. It turns a
+// question down for its content when the question says so, in the words of the service behind xsime.com.
 function model({delay=25}={}){
  const encoder=new TextEncoder(),line=value=>encoder.encode('data: '+(typeof value==='string'?value:JSON.stringify(value))+'\n\n');
+ const inspected=side=>({error:{message:side+' data may contain inappropriate content.',type:'data_inspection_failed',param:'None',code:'data_inspection_failed'},id:'chatcmpl-local'});
  return async(url,init)=>{
   if(!String(url).endsWith('/chat/completions'))return new Response('{}',{status:404});
   const asked=JSON.parse(init.body),last=[...(asked.messages||[])].reverse().find(message=>message?.role==='user')?.content;
   const question=typeof last==='string'?last:Array.isArray(last)?last.map(part=>typeof part?.text==='string'?part.text:'').join(''):'';
   const answer='这是本机联调的固定回答。你说的是：'+question.slice(0,200),usage={prompt_tokens:question.length+8,completion_tokens:answer.length,total_tokens:question.length+8+answer.length};
-  const head={id:'chatcmpl-local',created:Math.floor(Date.now()/1000),model:asked.model};
+  const head={id:'chatcmpl-local',created:Math.floor(Date.now()/1000),model:asked.model},stopped=question.includes('#refuse-output');
+  if(question.includes('#refuse-input')||stopped&&!asked.stream)return new Response(JSON.stringify(inspected(stopped?'Output':'Input')),{status:400,headers:{'content-type':'application/json'}});
   if(!asked.stream)return new Response(JSON.stringify({...head,object:'chat.completion',choices:[{index:0,message:{role:'assistant',content:answer},finish_reason:'stop'}],usage}),{headers:{'content-type':'application/json'}});
   const pieces=Array.from(answer).reduce((list,letter,index)=>{if(index%6===0)list.push('');list[list.length-1]+=letter;return list;},[]);
   const chunk=(delta,finish=null)=>line({...head,object:'chat.completion.chunk',choices:[{index:0,delta,finish_reason:finish}]});
   return new Response(new ReadableStream({async start(controller){
    try{
-    for(const piece of pieces){if(init.signal?.aborted)break;controller.enqueue(chunk({content:piece}));await sleep(delay);}
-    controller.enqueue(chunk({},'stop'));controller.enqueue(line({...head,object:'chat.completion.chunk',choices:[],usage}));controller.enqueue(line('[DONE]'));
+    for(const piece of stopped?pieces.slice(0,2):pieces){if(init.signal?.aborted)break;controller.enqueue(chunk({content:piece}));await sleep(delay);}
+    controller.enqueue(stopped?line(inspected('Output')):chunk({},'stop'));controller.enqueue(line({...head,object:'chat.completion.chunk',choices:[],usage}));controller.enqueue(line('[DONE]'));
    }finally{controller.close();}
   }}),{headers:{'content-type':'text/event-stream'}});
  };
@@ -135,7 +144,8 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
  const accounts=new SiteAccounts(store,services,{changed}),devices=new SiteDevices(store,services,accounts,{changed});
  const relay=new SiteRelay(store,services,{accounts,devices,arrived:changed}),storage=new SiteStorage(store,services,{accounts,changed,plans:()=>plansWith('sync')});
  events=new SiteEvents(store,services,accounts,heartbeatMs?{heartbeatMs}:{});
- const ai=new SiteAi(store,services,{fetchImpl:model({delay}),identify:(context,headers,cookies)=>accounts.identify(context,headers,cookies)});
+ const records=new SiteRecords(store,services),compliance=new SiteCompliance(store,services);
+ const ai=new SiteAi(store,services,{fetchImpl:model({delay}),compliance,identify:(context,headers,cookies)=>accounts.identify(context,headers,cookies)});
  const modules={accounts,devices,relay,storage};
 
  await store.saveWorkspace(owner,{id:WORKSPACE,name:'Local',sections:[{id:'notes',name:'Notes',policy:{version:1,targets:[]}}]});
@@ -144,10 +154,11 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
  const set={account:await accounts.save(owner,SITE,{...on,settings:{pool:POOL,registration:true,clients}})};
  set.relay=await relay.save(owner,SITE,{...on,settings:{}});set.storage=await storage.save(owner,SITE,{...on,settings:{}});
  await ai.saveUpstream(owner,{baseUrl:'http://model.local-site.invalid/v1'});
- set.ai=await ai.save(owner,SITE,{...on,upstreamToken:'sk-local-site-model',settings:{models:['local'],defaultModel:'local',...DISCLOSED}});
+ set.ai=await ai.save(owner,SITE,{...on,upstreamToken:'sk-local-site-model',settings:{models:['local'],defaultModel:'local',keepSignedIn:true,...DISCLOSED}});
+ await records.save(owner,{days:190});set.compliance=(await compliance.save(owner,SITE,{enabled:true})).compliance;
 
  // What the Center does once a minute, and here also when its clock is moved.
- const sweep=async()=>{await devices.sweep();await relay.sweep();await storage.sweep();await ai.forgetOld();};
+ const sweep=async()=>{await devices.sweep();await relay.sweep();await storage.sweep();await ai.forgetOld();await records.sweep();await compliance.sweep();};
  const timer=setInterval(()=>sweep().catch(log),60000);timer.unref();
 
  const accountOf=async email=>{
@@ -162,7 +173,12 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
   'POST /local/sign-out':async body=>accounts.revoke(owner,await accountOf(body.email)),
   'POST /local/settings':async body=>{
    for(const [name,module] of [['relay',relay],['storage',storage],['ai',ai]])if(body[name]!==undefined)set[name]=await module.save(owner,SITE,body[name]);
-   return {relay:set.relay.settings,storage:set.storage.settings,ai:set.ai.settings};
+   if(body.compliance!==undefined)set.compliance=(await compliance.save(owner,SITE,{enabled:body.compliance})).compliance;
+   return {relay:set.relay.settings,storage:set.storage.settings,ai:set.ai.settings,compliance:set.compliance};
+  },
+  'GET /local/records':async()=>{
+   const read=async(name,words)=>{const {items}=await compliance.list(owner,SITE,name),out=[];for(const item of items)out.push(words?(await compliance.open(owner,SITE,name,item.id)).item:item);return out;};
+   return {conversations:(await ai.conversations(owner,SITE)).conversations,reviews:await read('reviews',true),refusals:await read('refusals',true),calls:await read('calls',false)};
   },
   'POST /local/clock':async body=>{
    if(!Number.isFinite(body.advance)||body.advance<0)throw new ProtocolError('advance is a number of seconds, not below 0',400,'invalid_request');
@@ -171,12 +187,12 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
   },
   'POST /local/counts/clear':async()=>({cleared:await db.$executeRawUnsafe('DELETE FROM rssd_service_guard')}),
   'GET /local':async()=>({site:SITE,pool:POOL,clients,now:new Date(now()).toISOString(),ahead:ahead/1000,
-   services:{account:set.account.settings,relay:set.relay.settings,storage:set.storage.settings,ai:set.ai.settings},routes:[...Object.keys(ROUTES),...STREAMED,...Object.keys(LOCAL)]}),
+   services:{account:set.account.settings,relay:set.relay.settings,storage:set.storage.settings,ai:set.ai.settings},compliance:set.compliance,routes:[...Object.keys(ROUTES),...STREAMED,...Object.keys(ALIASES),...Object.keys(LOCAL)]}),
  };
 
  // The part of the site's proxy: it alone holds the site's credential and says where the caller is.
  const headersOf=request=>{
-  const headers={...request.headers,'x-rssd-site-token':access.token,'x-rssd-client-ip':String(request.socket.remoteAddress||'127.0.0.1').replace(/^::ffff:/,'')};
+  const headers={...request.headers,'x-rssd-site-token':access.token,'x-rssd-client-ip':String(request.socket.remoteAddress||'127.0.0.1').replace(/^::ffff:/,''),'x-rssd-client-port':String(request.socket.remotePort||'')};
   // This site's pages come from the address the caller used. The Center knows the site by its HTTPS name.
   if(headers.origin==='http://'+request.headers.host)headers.origin=HOME;
   return headers;
@@ -222,7 +238,7 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
 
  const server=http.createServer(async(request,response)=>{
   let url;try{url=new URL('http://local'+request.url);}catch{json(response,400,{statusCode:400,message:'Bad Request'});return;}
-  const route=request.method+' '+url.pathname,service=url.pathname.split('/')[2]||'',format=url.pathname.endsWith('/messages')?'messages':'chat';
+  const asked=request.method+' '+url.pathname,route=ALIASES[asked]||asked,service=url.pathname.split('/')[2]||'',format=route.endsWith('/messages')?'messages':'chat';
   try{
    if(request.method==='GET'&&/^\/account\/authorize\/?$/.test(url.pathname)){response.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});response.end(PAGE);return;}
    if(LOCAL[route]){const body=request.method==='POST'?await bodyOf(request):{};json(response,200,await LOCAL[route](body&&typeof body==='object'?body:{}));return;}
@@ -273,10 +289,10 @@ if(require.main===module)(async()=>{
   routes   /api/account/*  /api/relay/*  /api/storage/*  /api/ai/*   (rssd/SITE-SERVICES.md)
   clients  ${clients.length?clients.map(client=>client.id+' → '+client.redirectUris.join(', ')).join('; '):'none: give --client <id>=<redirect-uri> to let an application sign in'}
   sign-in  ${address}/account/authorize/   (a stand-in for the site's page)
-  owner    GET ${address}/local   POST /local/membership | status | sign-out | settings | clock | counts/clear
+  owner    GET ${address}/local | /local/records   POST /local/membership | status | sign-out | settings | clock | counts/clear
 Nothing is kept: stopping it forgets every account.`);
  });
  for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>site.close().finally(()=>process.exit(0)));
 })().catch(error=>{console.error(error.message||error);process.exit(1);});
 
-module.exports={createLocalSite,options,ROUTES,STREAMED};
+module.exports={createLocalSite,options,ROUTES,STREAMED,ALIASES};

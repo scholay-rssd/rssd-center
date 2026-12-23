@@ -2,7 +2,7 @@
 // The site on this machine (serve.cjs), called over HTTP the way a page and a client application call a site.
 // Needs its one dependency: npm ci --prefix rssd/local-site
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path'),{randomBytes}=require('node:crypto');
-const {createLocalSite,options,ROUTES,STREAMED}=require('./serve.cjs'),{challengeOf}=require('../site-accounts.cjs'),{device,bytes,messageId}=require('../site-clients.test.fixture.cjs');
+const {createLocalSite,options,ROUTES,STREAMED,ALIASES}=require('./serve.cjs'),{challengeOf}=require('../site-accounts.cjs'),{device,bytes,messageId}=require('../site-clients.test.fixture.cjs');
 
 const CLIENT={id:'ime',name:'输入法',redirectUris:['xsime://sign-in']},PASSWORD='correct horse battery';
 let site,base;
@@ -75,6 +75,8 @@ test('it answers the routes the Center\'s controllers answer, and no others',()=
  // A sign-in with an outside platform, and a platform's own callers, are not set up on this site.
  const here=declared.filter(route=>!route.includes(':platform')).sort();
  assert.deepEqual([...Object.keys(ROUTES),...STREAMED].sort(),here);
+ // The addresses of ready-made clients lead to routes there are.
+ for(const route of Object.values(ALIASES))assert(STREAMED.includes(route));
  assert.deepEqual(declared.filter(route=>route.includes(':platform')).sort(),['GET /api/account/oauth/:platform/callback','GET /api/account/oauth/:platform/start','POST /api/ai/platform/:platform/chat']);
 });
 
@@ -95,8 +97,8 @@ test('a page signs its visitor in over plain HTTP, and a client trades the page\
 
  const client=await signIn(page),tokens=client.tokens();
  assert.equal(tokens.tokenType,'Bearer');assert.match(tokens.accessToken,/^rssd_at_/);assert.match(tokens.refreshToken,/^rssd_rt_/);assert.equal(tokens.expiresIn,3600);
- assert.deepEqual(tokens.account,{email,identities:[],membership:null});
- const me=await client.get('/api/account/me');assert.equal(me.status,200);assert.equal(me.headers.get('cache-control'),'no-store');assert.deepEqual(me.body,{account:{email,identities:[],membership:null},client:{id:'ime'}});
+ assert.deepEqual(tokens.account,{email,identities:[],membership:null,improve:true});
+ const me=await client.get('/api/account/me');assert.equal(me.status,200);assert.equal(me.headers.get('cache-control'),'no-store');assert.deepEqual(me.body,{account:{email,identities:[],membership:null,improve:true},client:{id:'ime'}});
  const none=await client.get('/api/account/me','rssd_at_'+'x'.repeat(43));assert.equal(none.status,401);assert.equal(none.body.error.code,'account_token_invalid');
  // Signing out on the page clears its cookie, and leaves the client signed in.
  const out=await page.call('sign-out',{});assert.equal(out.status,201);assert.match(out.cookies[0],/^rssd-account-local-site=; Max-Age=0; /);assert.equal(page.jar.has('rssd-account-local-site'),false);
@@ -222,6 +224,39 @@ test('the owner\'s part: limits, the clock, counts, and an account that is shut'
  assert.equal((await phone.refresh()).body.error.code,'account_grant_invalid');
  assert.equal((await owner('/status',{email,status:'gone'})).body.error.code,'invalid_request');
  const told=await owner('');assert.equal(told.status,200);assert.equal(told.body.site,'local-site');assert.equal(told.body.services.relay.inboxEnvelopes,1);assert(told.body.routes.includes('POST /api/relay/send'));
+});
+
+test('the AI under the addresses of ready-made clients, a refused question, and what is on record of it all',async()=>{
+ await owner('/counts/clear',{});
+ const {email,page}=await reader(),mac=await signIn(page),now=new Date(site.now()).toISOString().slice(0,10);
+ const ask=(route,body)=>fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+mac.tokens().accessToken},body:JSON.stringify(body)});
+ const say=(content,extra={})=>({model:'xsime-ai',max_tokens:100,messages:[{role:'user',content}],...extra});
+ const chat=await ask('/api/ai/v1/chat/completions',say('一'));assert.equal(chat.status,200);assert.equal((await chat.json()).choices[0].message.content,'这是本机联调的固定回答。你说的是：一');
+ const messages=await ask('/api/ai/v1/messages',say('二'));assert.equal(messages.status,200);const whole=await messages.json();assert.equal(whole.type,'message');assert.equal(whole.model,'xsime-ai');
+ // Turned down before an answer, and stopped in the middle of one, in both formats.
+ for(const [route,body,shape] of [['/api/ai/v1/chat/completions',say('#refuse-input'),answer=>answer.error.code],['/api/ai/v1/messages',say('#refuse-output'),answer=>answer.error.code]]){
+  const answer=await ask(route,body);assert.equal(answer.status,400);assert.equal(shape(await answer.json()),'ai_content_refused');
+ }
+ const stopped=await (await ask('/api/ai/v1/chat/completions',say('#refuse-output',{stream:true}))).text();
+ assert.match(stopped,/"content":"这是本机联调"/);assert.match(stopped,/^data: \{"error":\{"code":"ai_content_refused","message":"[^"]+"\}\}$/m);assert(!stopped.includes('inappropriate'));
+ assert.match(await (await ask('/api/ai/v1/messages',say('#refuse-output',{stream:true}))).text(),/^event: error\ndata: \{.*"code":"ai_content_refused"/m);
+ // Sent while the user types: answered, and no word of it kept.
+ assert.equal((await ask('/api/ai/chat',say('三',{request_source:'typing'}))).status,200);
+ // The accounts of the other tests are on record too, before these.
+ let {body:kept}=await owner('/records');const mine=list=>list.map(item=>item.question).filter(question=>['一','二','三','四'].includes(question));
+ assert.deepEqual([mine(kept.conversations),mine(kept.reviews)],[['二','一'],['二','一']]);
+ assert.deepEqual(kept.refusals.map(item=>[item.stage,item.question,item.answer,item.account.email]),[['output','#refuse-output','这是本机联调的固定回答。',email],['output','#refuse-output','这是本机联调的固定回答。',email],['output','#refuse-output','',email],['input','#refuse-input','',email]]);
+ assert.deepEqual(kept.calls.slice(0,7).map(item=>[item.outcome,item.source,Number.isInteger(item.port)]),[['answered','typing',true],...Array(4).fill(['refused',null,true]),['answered',null,true],['answered',null,true]]);
+ assert.equal(kept.calls[0].at.slice(0,10),now);
+ // Improving turned off by the client: what was kept for it goes, and the copies for review stay.
+ const off=await mac.post('/api/account/improve',{agree:false,notice:'2'});assert.equal(off.status,201);assert.deepEqual(off.body,{improve:false});assert.equal((await mac.get('/api/account/me')).body.account.improve,false);
+ await ask('/api/ai/chat',say('四'));({body:kept}=await owner('/records'));assert.deepEqual([mine(kept.conversations),mine(kept.reviews)],[[],['四','二','一']]);
+ // A month on, the copies are gone. The rest stays for its 190 days.
+ await owner('/clock',{advance:31*86400});({body:kept}=await owner('/records'));assert.deepEqual(kept.reviews,[]);assert.equal(kept.refusals.length,4);
+ // As at a site that keeps none of this.
+ assert.equal((await owner('/settings',{compliance:false})).body.compliance,false);assert.equal((await mac.refresh()).status,201);
+ const plain=await ask('/api/ai/chat',say('#refuse-input'));assert.equal(plain.status,400);assert.equal((await plain.json()).error.code,'ai_request_rejected');
+ assert.equal((await owner('/records')).body.refusals.length,4);assert.equal((await owner('/settings',{compliance:true})).body.compliance,true);
 });
 
 test('what a site refuses before the Center is asked, and the options of the command',async()=>{
