@@ -192,4 +192,8 @@
 .rssd-desktop .ca-plugin-releases th:first-child,.rssd-desktop .ca-plugin-devices th:first-child{width:auto}
 .rssd-desktop .ca-plugin-releases td .cp-state,.rssd-desktop .ca-plugin-devices td .cp-state{margin-left:8px}
 .rssd-desktop .ca-plugin-devices td .ca-state-attention{color:var(--cp-accent)}
+/* 设置 → 运行状况: the connector list (health.tsx). */
+.rssd-desktop .ca-connectors{min-width:640px}
+.rssd-desktop .ca-connectors td small{display:block;margin:2px 0 0;font-size:11.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.rssd-desktop .ca-connectors td .ca-state-attention{color:var(--cp-accent)}
 .rssd-desktop .ca-plugin-releases code,.rssd-desktop .ca-plugin-devices code{font:12px var(--mono)}
