@@ -2,8 +2,11 @@
 
 A site may ask the Center for more than its works. The guestbook was the first
 such service and keeps its own tables (`GUESTBOOK.md`). The services added here
-share one registration per site: the AI relay and accounts. Per-user storage
-follows. The design is `docs/app-sites.md` in the rssd repository.
+share one registration per site: the AI relay; accounts, with the devices an
+account's clients run on and a stream that tells them something waits; the
+device relay, which passes sealed envelopes between one account's devices; and
+storage, where a client keeps encrypted objects for its account. The design is
+`docs/app-sites.md` in the rssd repository.
 
 Three rules hold for every service:
 
@@ -21,12 +24,14 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 
 | Route | Contract |
 | --- | --- |
-| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone` and its AI service. No credential or token is ever returned here |
+| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone`, its AI service, and its device relay and storage with what each holds now (`relay`: `{enabled, settings, waiting, bytes}`; `storage`: `{enabled, settings, accounts, objects, bytes}`; null for one never saved). No credential or token is ever returned here |
 | POST /site-services/:siteId/access | `home` (the site's HTTPS origin), `timezone`. Creating a site returns `token`, its proxy credential, once. `rotate: true` replaces the credential and returns the new one; visitors' cookies stay valid |
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
 | GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, `callerKind` (`visitor`, `account` or `platform:ID`; `signedIn` is still given), own key or not |
 | POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`, `emailCodes`, `mailName`, `identities`), `identitySecrets`. Omitted fields keep their stored values. A site keeps the pool it started with. A platform's client secret is stored encrypted and never read back: the answer says only `hasIdentitySecret` |
+| POST /site-services/:siteId/relay | `workspaceId`, `enabled`, `settings` (see The device relay). Omitted fields keep their stored values. Switching it on needs the site's account service (`site_account_required`, 409) |
+| POST /site-services/:siteId/storage | `workspaceId`, `enabled`, `settings` (see Storage). Omitted fields keep their stored values. Switching it on needs the site's account service |
 | GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, `memberships` (who holds one on which site; at most 500 are listed, and `membershipCount` says how many there are) and each registered site's account service |
 | GET /site-accounts/search | `email`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities`, its `memberships` (one per site, those that have run out included; `live` says which have not) and its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
@@ -44,7 +49,7 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/ai/`; a s
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `windows`, `ownKey` (see Allowances). The site's models are not named |
+| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `windows`, `ownKey` (see Allowances) and `disclosure` (see Settings). The models the site routes to are not named |
 | POST /api/ai/chat | chat | An OpenAI-compatible chat completions body. The answer is the upstream's, streamed as it arrives, except that on a paid request its `model` field carries the name the caller asked for (or `default`) instead of the site's model |
 | POST /api/ai/messages | messages | The same relay for callers that speak the messages format: a `system` field, and content as text or a list of `text` and `image` blocks. The Center turns it into a chat request, sends that upstream, and turns the answer back into that format's answer or events, naming the model the caller asked for. Refusals take that format's shape: `{type: "error", error: {type, code, message}}` |
 
@@ -104,9 +109,10 @@ does not name, and an upstream with no such list are let through.
 
 | Setting | Default | |
 | --- | --- | --- |
-| `models`, `defaultModel` | required | A paid request asking for any other model gets the default. Callers are never told these names, so a client can send a fixed name of its own and leave the choice to the site |
+| `models`, `defaultModel` | required | A paid request asking for any other model gets the default. These are the names requests are routed by, and callers are never told them: an answer's `model` field carries the caller's own word, so a client can send a fixed name of its own and leave the choice to the site. What an application shows its users about the model is `disclosedModel`, separate text the owner writes |
 | `visionModel` | none | One of `models`, or null. When set, a paid request with a picture (a message part of type `image_url`, `input_image` or `image`) always uses it, and a request without a picture never does: asking for it by name gets the default. When null, the request's own choice stands |
 | `identity` | none | Text of at most 4000 characters, or null. Put first as a system message in every paid request (joined ahead of the caller's own leading system text when that is plain text), so a model asked who it is answers as the site wants instead of naming itself. Never added to own-key requests |
+| `disclosedModel`, `disclosedFiling` | none | The owner's own words for the notice an application owes its users: the name of the model the service runs on, and that model's filing number (模型名称、备案号). Each is one line of at most 100 characters, or null. `GET /api/ai/session` gives them to every caller as `disclosure`, `{"model": …, "filing": …}`, with null for one that is not filled in, so an application shows what the owner wrote and need not be released again when the model changes. They are text for people: no request is routed by them, they need not be among `models`, and nothing checks them against what the upstream runs |
 | `dailySignedIn` | 30 | Requests a day for a signed-in caller without a membership, where `monthlySignedIn` is not set |
 | `dailyMember` | 200 | Requests a day for a signed-in caller whose account holds a membership on this site that entitles to `ai` (see Membership, under Accounts). A member never has less than any other signed-in caller: where this is the smaller number, `dailySignedIn` applies. A site saved before this setting existed has the default. It does not apply where the site has set a member period |
 | `monthlySignedIn` | none | Requests in 30 days for a signed-in caller without a membership: an integer, or null. When set, such a caller is counted over that period alone and `dailySignedIn` no longer applies to it. 0 closes the paid relay to it |
@@ -402,7 +408,8 @@ confirmed), sign-in, a sign-in with a platform, an account made that way, a
 platform linked to an account and an address added to one (each with the
 platform's id, never the user's name or number there), password change and reset, deletion of an account, a
 visitor's agreeing to a client's sign-in, a client's sign-in and a replayed
-client token, and the owner's disabling, enabling, ending of sessions,
+client token, a device registered, taken over and removed (with its id and
+platform; never its record or its name), and the owner's disabling, enabling, ending of sessions,
 creation of a reset code, and granting, changing and ending of a membership
 (with the site, the plan and when it runs out; never the owner's note).
 
@@ -435,7 +442,7 @@ creation of a reset code, and granting, changing and ending of a membership
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
 `rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`,
-`rssd_account_memberships`.
+`rssd_account_memberships`, `rssd_account_devices`.
 
 ### Sign-in with a platform
 
@@ -516,8 +523,9 @@ clears the session cookie; a client drops its tokens.
   agrees.
 - What goes: the account's row (address and password hash), every web session
   and client sign-in with their used-up tokens, its links to platforms, its memberships, its reset and sign-in codes,
-  any code mailed to its address, and the conversations the AI relay kept of it
-  on every site of the pool. The address can then register again, as a new
+  any code mailed to its address, the conversations the AI relay kept of it
+  on every site of the pool, and, on every site of the pool, its devices, the
+  envelopes waiting for them or sent by them, and everything storage holds for it. The address can then register again, as a new
   account.
 - What stays: `rssd_audit` records `account.delete` with the account's id, as it
   records everything else, and `rssd_ai_usage` keeps its counts under
@@ -591,7 +599,7 @@ came through. It is `null`, or:
 | --- | --- |
 | `plan` | `member`, the only plan |
 | `until` | When it runs out: ISO 8601 in UTC, always written as above (`YYYY-MM-DDTHH:MM:SS.sssZ`), or `null` for one that does not |
-| `entitlements` | What the plan gives on this site. `ai`: the member allowances at the AI relay (`dailyMember`, or the member periods where the site has set them; see Allowances). More will follow (`relay`, `sync`), and a plan's list may grow without anyone being granted again |
+| `entitlements` | What the plan gives on this site. `ai`: the member allowances at the AI relay (`dailyMember`, or the member periods where the site has set them; see Allowances). `relay`: sending through the device relay. `sync`: writing to storage. The last two are listed only where the site has that service switched on. A plan's list may grow without anyone being granted again |
 
 A page or a client acts on the entitlements it knows, ignores the others and
 reads nothing into `plan`. It learns of a change at its next `session`, `me`
@@ -678,9 +686,375 @@ cookie to a client.
   under the same account and against the same allowances.
 - Limits: 60 token calls in 15 minutes from one network address, 20 agreed
   sign-ins an hour for one account.
+- A sign-in may say which device it runs on, and then takes part in the device
+  relay; see Devices.
 
 | Code | Status | |
 | --- | --- | --- |
 | `account_client_unknown` | 400 | The client or its redirect URI is not in the site's list |
 | `account_grant_invalid` | 400 | The code or refresh token is not good: start the sign-in again |
 | `account_token_invalid` | 401 | No access token, or one that is not good: refresh it |
+
+### Devices
+
+A client's sign-in may say which device it runs on: one sign-in, one device.
+What it registers is the device's record, in the client's own format and
+signed with the device's own key. For the input method that is device record
+v1 of `docs/protocols/identity.md` in its repository (`scholay-xsime/xsime`),
+the only format there is. The Center checks a record, keeps it and gives it to
+the account's other devices on the site. The list is for showing and for
+delivery (The device relay). The Center vouches for nothing in it: two devices
+trust each other only by what they have checked between themselves.
+
+| Site route | Center route | |
+| --- | --- | --- |
+| POST /api/account/device | device | `signedRecord`. Registers the device of the calling sign-in, or replaces its record. Returns `{device}` |
+| GET /api/account/devices | devices | Returns `{devices}`: the account's devices on this site, the calling one first, then the one seen last |
+| POST /api/account/devices/remove | devices/remove | `deviceId`. Removes that device, the caller's own or another of the account's. Returns `{removed}`, false when the account has no such device here |
+| GET /api/account/events | events | The notification stream; see Notifications |
+
+All four are a client's calls: `Authorization: Bearer ACCESS`, and no cookie,
+`Origin` or CSRF value. A device in an answer:
+
+```json
+{"deviceId": "kzdvvj2umnduyauf35o36k6kw4", "signedRecord": "AQOhB7_zzhC-…",
+ "platform": "ios", "name": "测试 iPhone", "registeredAt": "2026-12-23T09:00:00.000Z",
+ "lastSeenAt": "2026-12-23T09:41:07.000Z", "current": true}
+```
+
+| Field | |
+| --- | --- |
+| `deviceId` | Worked out by the Center from the record's signing key, never stated by the client: the first 16 bytes of the key's SHA-256 in base32 (RFC 4648), lowercase, without padding |
+| `signedRecord` | The record as it was registered, byte for byte: base64url without padding |
+| `platform`, `name` | Read from the record |
+| `registeredAt` | When the account first had this device here; a device that was gone and comes back starts anew |
+| `lastSeenAt` | When its sign-in last refreshed its tokens, called a route of this section, of the device relay or of storage, or held the notification stream; to within five minutes |
+| `current` | Whether it is the device of the calling sign-in |
+
+`signedRecord` is the record's canonical encoding followed by its 64-byte
+signature. A record that is not exactly the following is refused
+(`account_device_invalid`):
+
+- version `1`; a 32-byte Ed25519 signing key and a 32-byte X25519 key; `seq`,
+  eight bytes, at most 2^63−1; `platform`, one of `macos`, `ios`, `android`,
+  `windows`, `linux`; `name`, 1 to 128 bytes of UTF-8 with no control
+  character; `inbox_relay`, empty or an `https://` or `wss://` address of at
+  most 512 bytes with a host and no user name; and nothing after it;
+- signed by the record's own signing key over `xsime-device-record-v1`, a zero
+  byte and the encoding.
+
+`seq` only grows:
+
+- A device the account does not have on this site is registered whatever its
+  `seq`.
+- The sign-in that holds a device replaces its record with one whose `seq` is
+  higher. The same `seq` again is accepted for the same encoding only (a call
+  repeated; a signature made anew makes no difference) and changes nothing.
+- A sign-in that registers a device another sign-in of the account holds takes
+  it over, and must show a `seq` above the stored one: a record signed after
+  the one that is stored, which a copy of that one cannot be. The earlier
+  sign-in ends; the envelopes waiting for the device stay. A device that
+  signed in again without having signed out (it lost its tokens) is the case.
+  So a client signs a new record, with a higher `seq`, whenever it registers
+  under a new sign-in.
+- Anything else is `account_device_stale` (409). The answer's `error.seq` is
+  the stored `seq` as a decimal string, so a client that lost count signs one
+  above it and tries again.
+
+A sign-in keeps the device it registered: a record with another signing key is
+`account_device_bound` (409). Another key is another device, and that one signs
+in for itself.
+
+A device lasts as long as its sign-in. Its record and every envelope waiting
+for it are deleted when:
+
+- it is removed with `devices/remove`, by itself or from another device of the
+  account. That ends its sign-in: its tokens are dead at once;
+- its client signs out (`token/revoke`);
+- the account's password is changed or reset, the owner signs the account out
+  everywhere or disables it, or the account is deleted;
+- its sign-in ends in any other way: a refresh token shown twice, a client
+  taken off the site's list, 90 days without a refresh, more than 20 sessions
+  on the account.
+
+From the moment its sign-in ends a device is not listed, cannot be sent to,
+and nothing is fetched for it. Its rows are deleted in the same step, except
+where a sign-in merely runs out of time: there is no request to hang that on,
+so the backend's timer deletes them within a minute.
+
+Limits: 60 registrations an hour for one sign-in, 30 removals an hour for one
+account.
+
+| Code | Status | |
+| --- | --- | --- |
+| `account_device_invalid` | 400 | The record is not well formed, or its signature does not match |
+| `account_device_stale` | 409 | `seq` is not above what the Center has; `error.seq` says what that is |
+| `account_device_bound` | 409 | This sign-in already has another device |
+
+### Notifications
+
+`GET /api/account/events` is a stream that a signed-in client holds open to
+learn that something waits for it. It carries no content. An envelope, an
+object and a device record are always fetched with their own routes, and a
+client that was not listening misses nothing: at every connection it is told
+where things stand, and it fetches what it lacks.
+
+The answer is `text/event-stream`. Each event is an `event:` line with its
+name, one `data:` line of JSON and an empty line:
+
+| Event | Data | |
+| --- | --- | --- |
+| `ready` | `{"relay": {"waiting": true}, "storage": {"epoch": 1, "cursor": 42}, "heartbeat": 25}` | First, once: where things stand. `relay` is null for a sign-in with no device, and where the site has no device relay; `storage` is null where the site has no storage. `heartbeat`: seconds between two `ping`s |
+| `relay` | `{"waiting": true}` | An envelope arrived for this device: fetch `inbox` |
+| `storage` | `{"epoch": 1, "cursor": 43}` | The account's objects changed, or its storage was emptied: fetch `changes` unless that is where the client already stands. A device hears of its own writes too |
+| `devices` | `{}` | The account's devices changed: one was registered, replaced its record or is gone. Fetch `devices` |
+| `ping` | `{}` | Every 25 seconds, so that either end notices a dead connection |
+| `end` | `{"reason": "signed_out"}` | Last; the Center then closes. `signed_out`: the sign-in ended, in any of the ways named under Devices or by running out; `replaced`: the same sign-in opened another stream |
+
+A client ignores an event it does not know.
+
+- The stream belongs to the sign-in, not to the access token that opened it.
+  It stays open across token refreshes and ends when the sign-in does; the
+  Center looks at every heartbeat, and at once when a device is removed. An
+  access token lasts an hour: closing with it would make every client connect
+  anew each hour to learn nothing.
+- One stream for one sign-in: a second one ends the first (`replaced`).
+- A notice follows the change within a second. The Center also compares where
+  things stand at every heartbeat, so one that was lost is made up for within
+  25 seconds.
+- After a stream breaks a client connects again, waiting 1 second, then 2, 4
+  and so on up to a minute, with some randomness. After `end` with
+  `signed_out` it stays away until its user is signed in again.
+- A client that cannot hold a stream (a keyboard extension; an application in
+  the background) asks `inbox` and `changes` instead when it runs.
+- `RSSD_EVENTS_MAX_STREAMS` (300) caps the streams open on the whole Center,
+  counted apart from the AI relay's answers in progress. Beyond it the answer
+  is `account_events_busy` (503): try again in a minute. One sign-in opens at
+  most 20 streams a minute.
+
+Proxy configuration for this route: pass `Authorization` through, switch
+response buffering off, and allow a read timeout above the heartbeat (60
+seconds or more). The answer is never cached.
+
+| Code | Status | |
+| --- | --- | --- |
+| `account_events_busy` | 503 | The Center is at its limit of open streams |
+
+## The device relay
+
+One account's devices pass sealed envelopes to each other through the Center:
+text typed on one device, for another that is not on the same network. The
+Center keeps an envelope until its device fetches it and cannot read it. An
+envelope is bytes that the sending device sealed for the receiving one; the
+Center is told only what it needs to deliver it.
+
+The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/relay/`.
+Each is a client's call with its access token, as under Devices, and comes
+from a sign-in that has registered its device: `relay_device_required` (409)
+otherwise.
+
+| Site route | Center route | |
+| --- | --- | --- |
+| POST /api/relay/send | send | `to`, `id`, `expiresAt`, `ciphertext`. Stores an envelope for the device `to`. Returns `{id, stored, expiresAt}` |
+| GET /api/relay/inbox | inbox | `limit` (20, at most 50). The envelopes waiting for the calling device, oldest first: `{envelopes, more}` |
+| POST /api/relay/ack | ack | `receipts`, at most 200. Deletes those envelopes of the calling device. Returns `{deleted}` |
+
+What `send` takes:
+
+| Field | |
+| --- | --- |
+| `to` | The `deviceId` of a device the same account has on this site; `relay_recipient_unknown` (404) for any other |
+| `id` | The message's own number, the sender's choice: 16 to 64 characters of `A-Z a-z 0-9 - _`. While an envelope with this `id` from this device waits, a repeat stores nothing and answers `stored: false`, whatever else it says |
+| `expiresAt` | When the envelope is no longer worth delivering: an ISO 8601 time with its zone. It is brought down to `keepDays` from now, which is also what it is when left out. One that has passed is refused (`relay_invalid_request`) |
+| `ciphertext` | The envelope's bytes, as base64url without padding: at least one byte, at most `maxEnvelopeBytes`, or `relay_too_large` (413) |
+
+The sender is the device of the calling sign-in. A client cannot name another.
+The answer's `expiresAt` is the time the Center keeps the envelope to.
+
+An envelope in `inbox`:
+
+```json
+{"receipt": "1842", "id": "Zm9vYmFyYmF6cXV4MTIzNA", "from": "kzdvvj2umnduyauf35o36k6kw4",
+ "sentAt": "2026-12-23T09:41:07.000Z", "expiresAt": "2026-12-30T09:41:07.000Z", "ciphertext": "…"}
+```
+
+- `receipt` is what `ack` takes: a string the client hands back as it is.
+  `from` is the sending device. `sentAt` is when the Center stored it.
+- An answer holds at most `limit` envelopes and about 1 MiB of them; `more`
+  says that others wait.
+- An envelope stays until it is acknowledged, so asking again returns it
+  again. The receiving client drops what it has already seen by the message's
+  own number, as its protocol requires.
+- `ack` deletes at once. A receipt that is not the caller's, or is gone, is
+  passed over.
+- An envelope nobody fetched is not handed out after `expiresAt`, and the
+  backend's timer deletes it within a minute.
+- `send` is counted once for one `id`: a repeat while the first waits changes
+  nothing. Once the first was acknowledged the Center no longer knows the
+  number, and a late repeat is a new envelope, which the receiver drops as
+  above. Nothing is kept of a delivered envelope to tell them apart.
+
+Sending needs a membership on this site that entitles to `relay`
+(`relay_membership_required`, 403). Fetching and acknowledging do not: a
+device whose account is no longer a member still receives what was stored for
+it, until that expires.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `maxEnvelopeBytes` | 98304 | The largest envelope, in bytes before base64url; at most 262144 |
+| `inboxEnvelopes` | 200 | Envelopes waiting for one device |
+| `inboxBytes` | 8388608 | Their bytes together. A `send` that would pass either number is `relay_inbox_full` (409): the receiver has to fetch first |
+| `keepDays` | 7 | The longest an envelope waits, 1 to 7 |
+| `sendsPerMinute` | 60 | For one account |
+| `sendsPerDay` | 2000 | For one account, over the site's day |
+
+A device fetches and acknowledges at most 120 times a minute each.
+
+`rssd_relay_envelopes` holds a waiting envelope: the site, the account, the two
+device ids, the message's number, its size, the two times and the bytes. No
+log and no `rssd_audit` row is written for an envelope, and the bytes are
+never logged. A deleted envelope is still in the encrypted backups for up to
+eight weeks (`rssd/backup.py`).
+
+| Code | Status | |
+| --- | --- | --- |
+| `service_unavailable` | 403 | Service off, wrong site credential, or no trusted client address |
+| `account_token_invalid` | 401 | No access token, or one that is not good: refresh it |
+| `relay_invalid_request` | 400 | |
+| `relay_device_required` | 409 | This sign-in has registered no device |
+| `relay_membership_required` | 403 | Sending needs a membership with `relay` |
+| `relay_recipient_unknown` | 404 | `to` is not a device of this account on this site |
+| `relay_too_large` | 413 | |
+| `relay_inbox_full` | 409 | The receiving device has too much waiting |
+| `relay_rate_limited` | 429 | |
+
+## Storage
+
+A client keeps objects at the Center for its account, so that the account's
+other devices have them: settings, phrases. An object is bytes the client has
+encrypted with a key the Center never sees. The Center stores them, orders
+their changes and hands them out; it reads nothing in them.
+
+- An object is found by `collection` and `id`, names of the client's own.
+  `collection`: 1 to 64 characters of `a-z 0-9 . _ -`, the first a letter or a
+  digit. `id`: 1 to 128 characters of `A-Z a-z 0-9 . _ ~ -`. Both are stored as
+  they are, so a client that wants them unreadable uses names that say nothing.
+- An object has a `version`: 1 when it is first written, one more with every
+  write that is accepted. A write says which version it was made from (`base`;
+  0 for an object that is not there) and is accepted only while that is still
+  the current one. Its bytes then have version `base + 1`: the client knows
+  that number before it sends them and can bind them to it.
+- Deleting leaves a tombstone: the next version, no bytes. It is kept 90 days,
+  so that a device which was away learns of the deletion instead of bringing
+  the object back. Writing over a tombstone takes its version as `base`.
+- Every accepted write gets the account's next change number. `cursor` is such
+  a number: what a client has seen up to.
+- The account's storage on a site has an `epoch`, 1 at first. `reset` empties
+  it and moves the epoch on. A client keeps the epoch with its cursor. When the
+  Center names another, what the client knew of the server is void, and so are
+  the keys it wrote with: the objects it holds are still its own and are not
+  to be taken for deleted.
+
+The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/storage/`.
+Each is a client's call with its access token. Pages do not call them yet.
+
+| Site route | Center route | |
+| --- | --- | --- |
+| GET /api/storage/status | status | `{epoch, cursor, objects, bytes, writable, deleteAt, limits}` |
+| GET /api/storage/changes | changes | `after` (0), `limit` (100, at most 200), `collection`, `epoch`. What changed after that cursor, oldest change first: `{epoch, cursor, more, changes}` |
+| POST /api/storage/write | write | `epoch`, `writes` (1 to 100). Returns `{epoch, cursor, results}` |
+| POST /api/storage/reset | reset | `epoch`. Deletes everything the account has stored here. Returns `{epoch, cursor}` |
+
+`status`: `objects` and `bytes` count the objects that are not deleted and
+their bytes. `writable` says whether the account may write now. `deleteAt` is
+null, or the time after which what is stored will be deleted (see below).
+`limits` is `{objects, bytes, objectBytes}`, the site's settings.
+
+An object in `changes`:
+
+```json
+{"collection": "phrases", "id": "p-7f3a", "version": 4, "deleted": false,
+ "ciphertext": "…", "updatedAt": "2026-12-23T09:41:07.000Z"}
+```
+
+- A tombstone has `deleted: true` and `ciphertext: null`.
+- `after`: the `cursor` of the last answer; 0 lists everything, tombstones
+  included. An object changed several times since appears once, as it is now.
+- An answer holds at most `limit` objects and about 2 MiB of them. `more` says
+  that there is more: ask again with the answer's `cursor`. When `more` is
+  false the cursor is where the account stands.
+- `collection` narrows the answer to one collection. A client that asks by
+  collection keeps one cursor for each.
+- `epoch`, when given, is the one the client holds. If the Center's is another
+  the answer is `storage_epoch_changed` (409) with `error.epoch`.
+- A cursor older than a tombstone that has been cleared away is
+  `storage_cursor_expired` (410): the client may have missed deletions. It
+  asks again from 0, and takes an object it holds unchanged since its last
+  sync, and that the full list does not have, as deleted.
+
+`write` takes `epoch`, which must be the Center's (`storage_epoch_changed`
+otherwise), and a list. Each entry is `{collection, id, base, ciphertext}` to
+write an object or `{collection, id, base, deleted: true}` to delete one. The
+entries are taken in order, each on its own: one that is refused does not hold
+back the others. `results` has one entry for each, in the same order:
+
+```json
+{"collection": "phrases", "id": "p-7f3a", "version": 5}
+{"collection": "phrases", "id": "p-9c21", "error": "storage_conflict",
+ "current": {"version": 3, "deleted": false, "ciphertext": "…", "updatedAt": "…"}}
+```
+
+| `error` in a result | |
+| --- | --- |
+| `storage_conflict` | `base` is not the current version. `current` is the object as it is now (`{version: 0, deleted: false, ciphertext: null, updatedAt: null}` when there is none): the client merges and writes again from that version |
+| `storage_too_large` | The bytes pass `maxObjectBytes` |
+| `storage_full` | The account would pass `maxObjects` or `maxBytes`. Deleting is never refused for this |
+| `storage_invalid` | The entry is not well formed |
+
+`ciphertext` is base64url without padding and at least one byte. A request
+body is at most 4 MiB, so a client with much to write sends several requests.
+
+`reset` is for a user who lost the key (every device gone) or wants the server
+emptied. Objects and tombstones are deleted, the epoch moves on and old
+cursors stop working. The account's other devices learn of it by `storage` on
+the stream and by `storage_epoch_changed`; they keep what they hold and wait
+for the new key. `epoch` must be the Center's, so two devices do not reset one
+after the other by mistake.
+
+Writing needs a membership on this site that entitles to `sync`
+(`storage_membership_required`, 403). `status`, `changes` and `reset` do not.
+An account that is no longer such a member keeps what it stored for
+`keepLapsedDays` from when the Center first sees it so, at a call of its own
+or within the hour: it reads as before and writes nothing, and `deleteAt`
+names the time. After it the backend's timer empties the account's storage as
+`reset` does. An account that is a member again before then loses nothing, and
+`deleteAt` is null again.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `maxObjectBytes` | 262144 | The largest object, in bytes before base64url; at most 2097152 |
+| `maxObjects` | 5000 | Objects of one account that are not deleted. An account keeps at most as many tombstones as well: beyond that the oldest go before their 90 days, which costs a device that was away a full fetch and nothing else |
+| `maxBytes` | 33554432 | Their bytes together |
+| `keepLapsedDays` | 90 | How long what a former member stored is kept; 0 deletes it within the hour |
+| `writesPerMinute` | 60 | `write` calls for one account |
+
+One sign-in asks `status` and `changes` at most 120 times a minute together.
+
+`rssd_storage_accounts` holds, for an account on a site, its epoch, its change
+number, its totals and since when it may no longer write.
+`rssd_storage_objects` holds an object: the site, the account, the two names,
+the version, the change number, the size, the time and the bytes. Nothing of
+an object is logged. `rssd_audit` records a `reset` (`storage.reset`, with the
+account and how many objects and bytes went) and the timer's emptying of a
+former member's storage (`storage.lapsed`). A deleted object is still in the
+encrypted backups for up to eight weeks (`rssd/backup.py`).
+
+| Code | Status | |
+| --- | --- | --- |
+| `service_unavailable` | 403 | Service off, wrong site credential, or no trusted client address |
+| `account_token_invalid` | 401 | No access token, or one that is not good: refresh it |
+| `storage_invalid_request` | 400 | |
+| `storage_membership_required` | 403 | Writing needs a membership with `sync` |
+| `storage_epoch_changed` | 409 | The account's storage was emptied since; `error.epoch` is the epoch now |
+| `storage_cursor_expired` | 410 | Ask again from 0 |
+| `storage_rate_limited` | 429 | |
