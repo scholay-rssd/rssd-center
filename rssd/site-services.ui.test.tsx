@@ -53,9 +53,10 @@ test('registering a site shows its credential once, and the AI service is set up
  fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('fixture 的 AI 服务已开通');
  expect(calls.find(([path])=>path==='/site-services/fixture/ai')[2]).toEqual({workspaceId:'research',enabled:true,upstreamToken:'sk-fixture-key',
-  settings:{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:'你是犀术AI。',dailySignedIn:30,dailyMember:200,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,ownKey:false}});
+  settings:{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:'你是犀术AI。',dailySignedIn:30,dailyMember:200,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,
+   monthlySignedIn:null,memberFiveHours:null,memberWeekly:null,memberMonthly:null,ownKey:false}});
  const saved=screen.getAllByText('fixture')[0].closest('tr')!;
- expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('登录 30 · 会员 200 · 匿名 5')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
+ expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('登录 30/天 · 会员 200/天 · 匿名 5/天')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
 });
 
 test('a saved key is never shown or resent, a credential is replaced only when asked, and usage is totalled',async()=>{
@@ -64,7 +65,7 @@ test('a saved key is never shown or resent, a credential is replaced only when a
  const row=(await screen.findAllByText('fixture'))[0].closest('tr')!;
  expect((within(screen.getByRole('form',{name:'AI 上游'})).getByLabelText(/^访客自带密钥/) as HTMLTextAreaElement).value).toBe('https://own.example/v1');
  // A site saved before members had an allowance of their own is shown the default, and saving writes it down.
- expect(within(row).getByText('登录 30 · 会员 200 · 匿名 3')).toBeTruthy();
+ expect(within(row).getByText('登录 30/天 · 会员 200/天 · 匿名 3/天')).toBeTruthy();
  fireEvent.click(within(row).getByRole('button',{name:'AI 设置'}));
  expect((screen.getByLabelText('会员每天') as HTMLInputElement).value).toBe('200');
  const key=screen.getByLabelText(/^本站的上游令牌/) as HTMLInputElement;expect(key.value).toBe('');expect(key.required).toBe(false);
@@ -88,6 +89,36 @@ test('a saved key is never shown or resent, a credential is replaced only when a
  fireEvent.click(within(screen.getAllByText('fixture')[0].closest('tr')!).getByRole('button',{name:'用量'}));
  await screen.findByText('共 14 次请求，输入 4,000、输出 10,600 token。');
  expect(screen.getByText('匿名访客')).toBeTruthy();expect(screen.getByText('登录用户')).toBeTruthy();
+});
+
+test('the periods are set with the other allowances: an empty one is out of use, and a member\'s lie one inside the other',async()=>{
+ const {api,calls}=center({upstream:{baseUrl:'https://models.example/v1',ownKeyEndpoints:[]},sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',
+  ai:{workspaceId:'research',enabled:true,settings:{...settings,dailyMember:200,monthlySignedIn:50,memberFiveHours:null,memberWeekly:null,memberMonthly:40},hasUpstreamToken:true}}]});
+ render(<SiteServices api={api} registry={registry}/>);
+ const row=(await screen.findAllByText('fixture'))[0].closest('tr')!;
+ // The list says how each kind of caller is counted. A member's month is never below another signed-in caller's.
+ expect(within(row).getByText('登录 50/月 · 会员 50/月 · 匿名 3/天')).toBeTruthy();
+ fireEvent.click(within(row).getByRole('button',{name:'AI 设置'}));
+ const field=(name:string)=>screen.getByLabelText(name) as HTMLInputElement,memberFields=()=>['会员每 5 小时','会员每周（7 天）','会员每月（30 天）'].map(field);
+ expect([field('登录用户每月（30 天）').value,field('会员每 5 小时').value,field('会员每周（7 天）').value,field('会员每月（30 天）').value]).toEqual(['50','','','40']);
+ expect(field('会员每周（7 天）').required).toBe(false);expect(field('登录用户每天').required).toBe(true);
+ // A shorter period may not allow more than a longer one: the field that allows too little is marked as it is typed, and the form is not sent.
+ const type=(name:string,value:string)=>fireEvent.input(field(name),{target:{value}});
+ type('会员每 5 小时','100');type('会员每周（7 天）','1000');type('会员每月（30 天）','900');
+ expect(field('会员每月（30 天）').validationMessage).toMatch(/^会员的三个周期一层套一层/);expect(field('会员每周（7 天）').validity.valid).toBe(true);
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ expect(calls.some(([path,method])=>path==='/site-services/fixture/ai'&&method==='POST')).toBe(false);
+ // Two periods apart are held to the same order, and an empty one is left out of it.
+ type('会员每周（7 天）','');type('会员每月（30 天）','90');expect(field('会员每月（30 天）').validity.valid).toBe(false);
+ type('会员每周（7 天）','1000');
+ // Emptied, a period is sent as null and the callers it counted go back to the day.
+ type('会员每月（30 天）','3000');type('登录用户每月（30 天）','');
+ expect(memberFields().every(input=>input.validity.valid)).toBe(true);
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await screen.findByText('fixture 的 AI 服务已开通');
+ const sent=calls.find(([path,method])=>path==='/site-services/fixture/ai'&&method==='POST')[2].settings;
+ expect([sent.monthlySignedIn,sent.memberFiveHours,sent.memberWeekly,sent.memberMonthly,sent.dailySignedIn,sent.dailyMember]).toEqual([null,100,1000,3000,30,200]);
+ expect(within(screen.getAllByText('fixture')[0].closest('tr')!).getByText('登录 30/天 · 会员 100/5 小时 1000/周 3000/月 · 匿名 3/天')).toBeTruthy();
 });
 
 test('a refusal from the Center is shown where the owner is working',async()=>{

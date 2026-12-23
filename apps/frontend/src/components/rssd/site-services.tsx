@@ -18,6 +18,21 @@ const limits: [string, string, number][] = [
 const callers: Row = { visitor: '匿名访客', account: '登录用户', 'platform:linuxdo': 'LINUX DO 微应用用户' };
 const callerOf = (row: Row) => (row.ownKey ? '自带密钥 · ' : '') + (callers[row.callerKind || (row.signedIn ? 'account' : 'visitor')] || row.callerKind);
 const defaults: Row = { dailySignedIn: 30, dailyMember: 200, dailyAnonymous: 3, dailyAnonymousPerAddress: 30, perMinute: 10, maxOutputTokens: 8192, maxConcurrent: 10, ownKey: false };
+// Allowances counted over a period of the caller's own instead of over the site's day. Left empty, one is not in use.
+const periods: [string, string][] = [['monthlySignedIn', '登录用户每月（30 天）'], ['memberFiveHours', '会员每 5 小时'], ['memberWeekly', '会员每周（7 天）'], ['memberMonthly', '会员每月（30 天）']];
+const memberPeriods: [string, string][] = [['memberFiveHours', '5 小时'], ['memberWeekly', '周'], ['memberMonthly', '月']];
+const nesting = '会员的三个周期一层套一层：每 5 小时的次数不能比每周的多，每周的不能比每月的多。';
+// Marks a member period that allows less than a shorter one does, as the owner types, so the browser refuses the form at that field.
+const checkPeriods = (form: HTMLFormElement) => {
+  const fields = memberPeriods.map(([key]) => form.elements.namedItem(key) as HTMLInputElement), set = fields.filter(field => field.value.trim() !== '');
+  fields.forEach(field => field.setCustomValidity(set.slice(0, Math.max(0, set.indexOf(field))).some(shorter => Number(shorter.value) > Number(field.value)) ? nesting : ''));
+};
+// How a site counts its callers, as the list says it: the periods in use, else the day.
+const allowance = (s: Row) => {
+  const set = (key: string) => s[key] ?? null, monthly = set('monthlySignedIn');
+  const member = memberPeriods.filter(([key]) => set(key) !== null).map(([key, unit]) => `${key === 'memberMonthly' && monthly !== null ? Math.max(set(key), monthly) : set(key)}/${unit}`);
+  return `登录 ${monthly === null ? s.dailySignedIn + '/天' : monthly + '/月'} · 会员 ${member.length ? member.join(' ') : Math.max(s.dailyMember ?? defaults.dailyMember, s.dailySignedIn) + '/天'} · 匿名 ${s.dailyAnonymous}/天`;
+};
 
 /** A credential the Center shows once: the owner copies it to where it is used. */
 function Credential({ token, onDone }: { token: string; onDone: () => void }) {
@@ -60,7 +75,9 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
   const list = [...new Set(lines(models))];
   const submit = (values: FormData) => {
     const token = String(values.get('upstreamToken') || '');
-    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: String(values.get('identity') || '').trim() || null, ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ownKey: values.get('ownKey') === 'on' } as Row;
+    // A period left empty is sent as null: the site does not use it.
+    const given = Object.fromEntries(periods.map(([key]) => { const text = String(values.get(key) ?? '').trim(); return [key, text === '' ? null : Number(text)]; })) as Row;
+    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: String(values.get('identity') || '').trim() || null, ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ...given, ownKey: values.get('ownKey') === 'on' } as Row;
     // The platform is sent once the owner has given its application ID; until then the site has none.
     const appId = String(values.get('linuxdoAppId') || '').trim().toLowerCase();
     if (appId) settings.platforms = { linuxdo: { enabled: values.get('linuxdoEnabled') === 'on', appId, sandbox: values.get('linuxdoSandbox') === 'on', daily: Number(values.get('linuxdoDaily')) } };
@@ -87,6 +104,13 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
           <small>匿名访客每天填 0 表示必须登录后才能使用。</small>
           <small>会员在“账号”里按站点手动发放。会员每天的次数不会比登录用户少：填得比登录用户小，就按登录用户的算。</small>
           <small>“次”指一次模型请求，不是一个问题。会调用工具的智能体应用回答一个问题要发好几次请求，这类站点要把每天和每分钟的次数设宽。</small>
+        </fieldset>
+        <fieldset onInput={event => checkPeriods(event.currentTarget.form!)}><legend>按周期计的次数</legend>
+          {periods.map(([key, label]) => <label key={key}>{label}<input name={key} type="number" min={0} step={1} defaultValue={saved[key] ?? ''} placeholder="留空表示不用" /></label>)}
+          <small>周期从这个人在周期里的第一次请求算起；时间到了，下一次请求开始新的周期。不按自然周、自然月。</small>
+          <small>填了“登录用户每月”，没有会员的登录用户只按月计，不再按天。</small>
+          <small>{nesting}一次请求要每个周期都有余量才放行。三个里填了任何一个，会员就只按填了的周期计，不再按天。会员每月的次数不会比登录用户每月的少。</small>
+          <small>匿名访客始终按天计。</small>
         </fieldset>
         <fieldset><legend>LINUX DO 微应用</legend>
           <label className="ca-check"><input type="checkbox" name="linuxdoEnabled" defaultChecked={Boolean(linuxdo.enabled)} />接受本站在 LINUX DO 上的微应用调用</label>
@@ -158,12 +182,12 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>站点</th><th className="cp-fit">AI</th><th>模型</th><th className="cp-fit">每日次数</th><th className="cp-fit">操作</th></tr></thead>
+        <thead><tr><th>站点</th><th className="cp-fit">AI</th><th>模型</th><th className="cp-fit">次数</th><th className="cp-fit">操作</th></tr></thead>
         <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
           <td><strong>{row.siteId}</strong><small>{row.home} · {row.timezone}</small></td>
           <td><span className="cp-state">{!row.ai ? '未设置' : row.ai.enabled ? '已开通' : '未开通'}</span>{row.ai && <small>{spaceName(row.ai.workspaceId)}</small>}</td>
           <td>{row.ai ? <>{row.ai.settings.defaultModel}{row.ai.settings.visionModel ? <small>识图 {row.ai.settings.visionModel}</small> : row.ai.settings.models.length > 1 && <small>共 {row.ai.settings.models.length} 个</small>}</> : '—'}</td>
-          <td>{row.ai ? `登录 ${row.ai.settings.dailySignedIn} · 会员 ${Math.max(row.ai.settings.dailyMember ?? defaults.dailyMember, row.ai.settings.dailySignedIn)} · 匿名 ${row.ai.settings.dailyAnonymous}` : '—'}</td>
+          <td>{row.ai ? allowance(row.ai.settings) : '—'}</td>
           <td><span className="ca-row-actions">
             <button className="cp-text-button" onClick={() => { setNotice(''); setOpen({ kind: 'ai', siteId: row.siteId }); }}>AI 设置</button>
             {row.ai && <button className="cp-text-button" onClick={() => setOpen({ kind: 'usage', siteId: row.siteId })}>用量</button>}

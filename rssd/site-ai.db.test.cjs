@@ -84,7 +84,7 @@ test('a service is switched on only once it can work',async()=>{
 test('only the site\'s proxy reaches the service, and only the site\'s pages may ask',async()=>{
  const f=await setup(),b=await f.browser();
  assert.equal(b.session.cookie.name,'__Host-rssd-visitor-'+f.siteId);
- assert.deepEqual({...b.session.body,csrf:undefined},{csrf:undefined,signedIn:false,day:'2026-12-14',limit:3,remaining:3,ownKey:false});
+ assert.deepEqual({...b.session.body,csrf:undefined},{csrf:undefined,signedIn:false,day:'2026-12-14',limit:3,remaining:3,windows:[{period:'day',limit:3,remaining:3,resetsAt:null}],ownKey:false});
  // The site's models are not named to its visitors.
  assert(!JSON.stringify(b.session.body).includes('fast')&&!JSON.stringify(b.session.body).includes('deep'));
  await refused(f.ai.session(f.siteId,{'x-rssd-site-token':'wrong','x-rssd-client-ip':'203.0.113.7'},{}),'service_unavailable',403);
@@ -111,6 +111,8 @@ test('an anonymous visitor gets the site\'s model, a streamed answer and three r
  await refused(b.ask(),'ai_daily_limit',429);await refused(b.ask(),'ai_daily_limit',429);
  assert.equal(f.model.calls.length,3);
  assert.equal((await f.ai.session(f.siteId,b.headers,b.cookies)).body.remaining,0);
+ // The session lists the one allowance a visitor has, and when the site's day ends: midnight in Shanghai.
+ assert.deepEqual((await f.ai.session(f.siteId,b.headers,b.cookies)).body.windows,[{period:'day',limit:3,remaining:0,resetsAt:'2026-12-14T16:00:00.000Z'}]);
  const usage=(await f.ai.usage(f.owner,f.siteId)).usage;
  assert.deepEqual(usage,[{day:'2026-12-14',model:'deep',callerKind:'visitor',signedIn:false,ownKey:false,requests:1,callers:1,inputTokens:10,outputTokens:20},{day:'2026-12-14',model:'fast',callerKind:'visitor',signedIn:false,ownKey:false,requests:2,callers:1,inputTokens:20,outputTokens:40}]);
  // Counts only: neither the question nor the answer nor the visitor is stored.
@@ -359,6 +361,142 @@ test('a member has the member allowance, never less than a signed-in caller\'s, 
  // An outside identity bound to a member's account has the member's allowance as well.
  const b=await forumSetup({platform:{daily:0},settings:{dailySignedIn:1,dailyMember:2},bound:async()=>({id:'account-9',entitlements:['ai']})});
  await read(await b.ask());await read(await b.ask());await refused(b.ask(),'ai_daily_limit',429);
+});
+
+const HOUR=3600000,DAYS=86400000,at=ms=>new Date(NOW+ms).toISOString();
+// A site whose signed-in callers a header names, as the account service would: `id`, and whether its membership entitles it to `ai`.
+async function accounts(settings,model){
+ const identify=async(context,headers)=>headers['x-test-account']?{id:headers['x-test-account'],client:true,entitlements:headers['x-test-member']?['ai']:[]}:null;
+ const f=await setup({settings:{dailyAnonymous:0,perMinute:100,...settings},identify,model});
+ const as=(id,member)=>({...f.proxy(),'x-test-account':id,...(member?{'x-test-member':'1'}:{})});
+ const session=async(id,member)=>(await f.ai.session(f.siteId,as(id,member),{})).body;
+ // What `session` says of each allowance: [period, limit, remaining, when it starts again].
+ const standing=async(id,member)=>(await session(id,member)).windows.map(w=>[w.period,w.limit,w.remaining,w.resetsAt]);
+ const ask=async(id,member)=>read(await f.ai.chat(f.siteId,as(id,member),{},{messages:[{role:'user',content:'问'}],stream:true}));
+ return {...f,session,standing,ask};
+}
+
+test('a member is counted over five hours, a week and a month at once, each from its first request',async()=>{
+ const f=await accounts({dailySignedIn:1,dailyMember:1,memberFiveHours:2,memberWeekly:3,memberMonthly:4});
+ // Nothing is counted yet, so no period is running. `limit` and `remaining` are those of the period that runs out first.
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',2,2,null],['week',3,3,null],['month',4,4,null]]);
+ let s=await f.session('m1',true);assert.deepEqual([s.signedIn,s.day,s.limit,s.remaining],[true,'2026-12-14',2,2]);
+ // The day's allowances no longer apply to a member: two requests, where the day would allow one.
+ await f.ask('m1',true);await f.ask('m1',true);
+ await refused(f.ask('m1',true),'ai_five_hour_limit',429);
+ // Every period began with the first request, and the refused request is counted in none.
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',2,0,at(5*HOUR)],['week',3,1,at(7*DAYS)],['month',4,2,at(30*DAYS)]]);
+ s=await f.session('m1',true);assert.deepEqual([s.limit,s.remaining],[2,0]);
+ // Five hours on, the short period is over. The next request starts a new one, inside the same week and month.
+ f.advance(5*HOUR);
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',2,2,null],['week',3,1,at(7*DAYS)],['month',4,2,at(30*DAYS)]]);
+ await f.ask('m1',true);
+ await refused(f.ask('m1',true),'ai_weekly_limit',429);
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',2,1,at(10*HOUR)],['week',3,0,at(7*DAYS)],['month',4,1,at(30*DAYS)]]);
+ s=await f.session('m1',true);assert.deepEqual([s.limit,s.remaining],[3,0]);
+ // A week after the first request the week is over; the month has one request left.
+ f.advance(7*DAYS-5*HOUR);
+ await f.ask('m1',true);
+ await refused(f.ask('m1',true),'ai_monthly_limit',429);
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',2,1,at(7*DAYS+5*HOUR)],['week',3,2,at(14*DAYS)],['month',4,0,at(30*DAYS)]]);
+ // Thirty days after the first request the month is over as well.
+ f.advance(23*DAYS);
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',2,2,null],['week',3,3,null],['month',4,4,null]]);
+ await f.ask('m1',true);
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',2,1,at(30*DAYS+5*HOUR)],['week',3,2,at(37*DAYS)],['month',4,3,at(60*DAYS)]]);
+ // The periods are each account's own, and the upstream was asked only for the requests that were let through.
+ assert.deepEqual(await f.standing('m2',true),[['fiveHours',2,2,null],['week',3,3,null],['month',4,4,null]]);assert.equal(f.model.calls.length,5);
+ // Usage is still recorded by the site's day.
+ assert.deepEqual((await f.ai.usage(f.owner,f.siteId,{days:60})).usage.map(row=>[row.day,row.callerKind,row.requests]),[['2027-01-13','account',1],['2026-12-21','account',1],['2026-12-14','account',3]]);
+});
+
+test('a caller who is out of more than one period hears of the longest, and a request that gets no answer is given back in every period',async()=>{
+ let reply=()=>{throw Error('connection refused');};
+ const good=()=>new Response(sse('好'),{headers:{'content-type':'text/event-stream'}});
+ const f=await accounts({memberFiveHours:1,memberWeekly:1,memberMonthly:1},upstream(call=>reply(call)));
+ await refused(f.ask('m1',true),'ai_upstream_unreachable',502);
+ reply=()=>new Response('{"error":{"message":"server on fire"}}',{status:500});await refused(f.ask('m1',true),'ai_upstream_error',502);
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',1,1,null],['week',1,1,null],['month',1,1,null]]);
+ reply=good;await f.ask('m1',true);
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',1,0,at(5*HOUR)],['week',1,0,at(7*DAYS)],['month',1,0,at(30*DAYS)]]);
+ await refused(f.ask('m1',true),'ai_monthly_limit',429);
+ f.advance(5*HOUR);await refused(f.ask('m1',true),'ai_monthly_limit',429);
+ // Raising the month leaves the week as the longest period that is used up.
+ await f.ai.save(f.owner,f.siteId,{settings:{memberMonthly:2}});await refused(f.ask('m1',true),'ai_weekly_limit',429);
+ // A refusal takes nothing from the longer periods it had already passed.
+ assert.deepEqual((await f.standing('m1',true)).map(w=>w.slice(0,3)),[['fiveHours',1,1],['week',1,0],['month',2,1]]);
+ // A period set to 0 is closed, and the caller hears of the longest closed one.
+ await f.ai.save(f.owner,f.siteId,{settings:{memberFiveHours:0,memberWeekly:0}});await refused(f.ask('m2',true),'ai_weekly_limit',429);
+ assert.equal(f.model.calls.length,3);assert.equal(f.ai.active,0);
+});
+
+test('where a site counts signed-in callers by the month, an account without a membership has that allowance and no daily one',async()=>{
+ const f=await accounts({dailySignedIn:1,monthlySignedIn:3});
+ assert.deepEqual(await f.standing('a1'),[['month',3,3,null]]);
+ // Three requests in one day, where the day's allowance would stop at one.
+ for(let n=0;n<3;n++)await f.ask('a1');
+ await refused(f.ask('a1'),'ai_monthly_limit',429);
+ assert.deepEqual(await f.standing('a1'),[['month',3,0,at(30*DAYS)]]);
+ const s=await f.session('a1');assert.deepEqual([s.signedIn,s.limit,s.remaining],[true,3,0]);
+ // A new day brings nothing. The thirtieth day after the first request does.
+ f.advance(DAYS);await refused(f.ask('a1'),'ai_monthly_limit',429);
+ f.advance(29*DAYS);await f.ask('a1');
+ assert.deepEqual(await f.standing('a1'),[['month',3,2,at(60*DAYS)]]);
+ // No member period is set here, so a member is still counted by the day, against the member allowance.
+ assert.deepEqual((await f.standing('m1',true)).map(w=>w.slice(0,3)),[['day',200,200]]);
+ // 0 closes the paid relay to accounts without a membership; cleared, they are counted by the day again.
+ await f.ai.save(f.owner,f.siteId,{settings:{monthlySignedIn:0}});await refused(f.ask('a2'),'ai_monthly_limit',429);
+ await f.ai.save(f.owner,f.siteId,{settings:{monthlySignedIn:null}});
+ assert.deepEqual((await f.standing('a2')).map(w=>w.slice(0,3)),[['day',1,1]]);
+ await f.ask('a2');await refused(f.ask('a2'),'ai_daily_limit',429);
+ assert.deepEqual(await f.standing('a2'),[['day',1,0,at(30*DAYS+12*HOUR)]]);
+});
+
+test('a member\'s periods are the ones the site has set, the count stays the account\'s own, and a site saved before the settings is counted by the day',async()=>{
+ const f=await accounts({dailySignedIn:1,dailyMember:2,monthlySignedIn:3,memberFiveHours:1});
+ // Only the five hours are set for members: a member has that period and no other.
+ assert.deepEqual(await f.standing('m1',true),[['fiveHours',1,1,null]]);
+ await f.ask('m1',true);await refused(f.ask('m1',true),'ai_five_hour_limit',429);
+ // A member never has less in a month than another signed-in caller: 3 where the member month is set to 2.
+ await f.ai.save(f.owner,f.siteId,{settings:{memberFiveHours:null,memberMonthly:2}});
+ assert.deepEqual((await f.standing('m1',true)).map(w=>w.slice(0,3)),[['month',3,3]]);
+ await f.ai.save(f.owner,f.siteId,{settings:{memberMonthly:10}});
+ assert.deepEqual((await f.standing('m1',true)).map(w=>w.slice(0,3)),[['month',10,10]]);
+ // The month's count is the account's own, read against the limit it has at the time: three requests made
+ // without a membership count for a new member, and a membership that ends leaves what was used.
+ for(let n=0;n<3;n++)await f.ask('a1');
+ assert.deepEqual(await f.standing('a1'),[['month',3,0,at(30*DAYS)]]);assert.deepEqual(await f.standing('a1',true),[['month',10,7,at(30*DAYS)]]);
+ for(let n=0;n<2;n++)await f.ask('a1',true);
+ assert.deepEqual(await f.standing('a1',true),[['month',10,5,at(30*DAYS)]]);assert.deepEqual(await f.standing('a1'),[['month',3,0,at(30*DAYS)]]);
+ await refused(f.ask('a1'),'ai_monthly_limit',429);
+ // The owner sets the periods together, each inside the next.
+ await refused(f.ai.save(f.owner,f.siteId,{settings:{memberWeekly:11}}),'invalid_request',400);
+ await refused(f.ai.save(f.owner,f.siteId,{settings:{memberFiveHours:-1}}),'invalid_request',400);
+ const saved=await f.ai.save(f.owner,f.siteId,{settings:{memberFiveHours:4,memberWeekly:6}});
+ assert.deepEqual([saved.settings.monthlySignedIn,saved.settings.memberFiveHours,saved.settings.memberWeekly,saved.settings.memberMonthly],[3,4,6,10]);
+ assert.deepEqual((await f.standing('m2',true)).map(w=>w.slice(0,3)),[['fiveHours',4,4],['week',6,6],['month',10,10]]);
+ // A site saved before these settings existed has none of them: its callers are counted by the day as before.
+ await db.$executeRawUnsafe(`UPDATE rssd_site_services SET config=config-'monthlySignedIn'-'memberFiveHours'-'memberWeekly'-'memberMonthly' WHERE "siteId"=$1 AND service='ai'`,f.siteId);
+ assert.deepEqual((await f.standing('m2',true)).map(w=>w.slice(0,3)),[['day',2,2]]);assert.deepEqual((await f.standing('a2')).map(w=>w.slice(0,3)),[['day',1,1]]);
+ const later=await f.ai.save(f.owner,f.siteId,{settings:{dailyAnonymous:1}});
+ assert.deepEqual([later.settings.monthlySignedIn,later.settings.memberFiveHours,later.settings.memberWeekly,later.settings.memberMonthly],[null,null,null,null]);
+ // An outside identity bound to a member's account is counted over the member's periods as well.
+ const b=await forumSetup({platform:{daily:0},settings:{dailySignedIn:1,memberFiveHours:2,memberMonthly:5},bound:async()=>({id:'account-9',entitlements:['ai']})});
+ await read(await b.ask());await read(await b.ask());await refused(b.ask(),'ai_five_hour_limit',429);
+});
+
+test('the end of the site\'s day is found where the clocks change, too',async()=>{
+ const f=await setup();
+ const ends=async()=>{const c=await f.services.authorized(f.siteId,'ai',f.proxy());return [c.day,new Date(f.services.dayEnds(c)).toISOString()];};
+ assert.deepEqual(await ends(),['2026-12-14','2026-12-14T16:00:00.000Z']);
+ // New York, 14 March 2027: the clocks go forward that night and the day is 23 hours long.
+ await f.services.saveAccess(f.owner,f.siteId,{timezone:'America/New_York'});
+ f.advance(Date.parse('2027-03-14T06:00:00Z')-NOW);assert.deepEqual(await ends(),['2027-03-14','2027-03-15T04:00:00.000Z']);
+ // 7 November 2027: they go back and the day is 25 hours long.
+ f.advance(Date.parse('2027-11-07T05:00:00Z')-Date.parse('2027-03-14T06:00:00Z'));assert.deepEqual(await ends(),['2027-11-07','2027-11-08T05:00:00.000Z']);
+ // The last millisecond of a day, and the first of the next.
+ f.advance(Date.parse('2027-11-08T04:59:59.999Z')-Date.parse('2027-11-07T05:00:00Z'));assert.deepEqual(await ends(),['2027-11-07','2027-11-08T05:00:00.000Z']);
+ f.advance(1);assert.deepEqual(await ends(),['2027-11-08','2027-11-09T05:00:00.000Z']);
 });
 
 test('answers in progress are capped, and a departed visitor stops the upstream request',async()=>{

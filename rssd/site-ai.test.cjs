@@ -12,6 +12,20 @@ test('settings fill in the defaults and refuse what a site may not set',()=>{
  // A member's allowance is a setting like the signed-in one: 200 unless the owner says otherwise, and 0 is allowed.
  assert.equal(config.dailyMember,200);assert.equal(settings({dailyMember:0},config).dailyMember,0);assert.equal(settings({dailyMember:100000},config).dailyMember,100000);
  for(const dailyMember of [-1,1.5,100001,'200',null])assert.throws(()=>settings({dailyMember},config),JSON.stringify(dailyMember));
+ // The periods a signed-in caller may be counted over are out of use until the owner sets them. 0 closes one, null clears it.
+ const PERIODS={monthlySignedIn:3000000,memberFiveHours:100000,memberWeekly:1000000,memberMonthly:3000000};
+ for(const [key,most] of Object.entries(PERIODS)){
+  assert.equal(config[key],null);assert.equal(settings({[key]:0},config)[key],0);assert.equal(settings({[key]:most},config)[key],most);
+  const set=settings({[key]:5},config);assert.equal(settings({},set)[key],5);assert.equal(settings({[key]:null},set)[key],null);
+  for(const value of [-1,1.5,most+1,'5',true,[5]])assert.throws(()=>settings({[key]:value},config),JSON.stringify([key,value]));
+ }
+ // A member's periods lie one inside the other: a shorter one never allows more than a longer one, set in one save or over several.
+ const member=settings({memberFiveHours:2,memberWeekly:2,memberMonthly:9},config);assert.deepEqual([member.memberFiveHours,member.memberWeekly,member.memberMonthly],[2,2,9]);
+ for(const input of [{memberFiveHours:3,memberWeekly:2},{memberWeekly:3,memberMonthly:2},{memberFiveHours:3,memberMonthly:2}])refused(()=>settings(input,config),'invalid_request',400);
+ refused(()=>settings({memberFiveHours:3},member),'invalid_request',400);refused(()=>settings({memberMonthly:1},member),'invalid_request',400);
+ assert.equal(settings({memberWeekly:null,memberFiveHours:9},member).memberFiveHours,9);
+ // What other signed-in callers have in a month is not part of that order.
+ assert.equal(settings({monthlySignedIn:50},member).monthlySignedIn,50);
  assert.deepEqual(settings({},config),config);
  for(const input of [{models:[]},{models:['a','a'],defaultModel:'a'},{models:['a'],defaultModel:'b'},{models:['a'],defaultModel:'a',perMinute:0},
   {models:['a'],defaultModel:'a',dailyAnonymous:-1},{models:['a'],defaultModel:'a',maxBodyBytes:5*1024*1024},{models:['a'],defaultModel:'a',ownKey:'yes'},

@@ -7,7 +7,7 @@ const {createHmac,randomBytes,timingSafeEqual}=require('node:crypto');
 const {isIP}=require('node:net');
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{CredentialCipher}=require('./publisher.cjs');
 
-const SERVICES=['ai','account','storage'];
+const SERVICES=['ai','account','storage'],DAY=86400000;
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
@@ -20,6 +20,8 @@ function home(value){
  return value;
 }
 function timezone(value){try{new Intl.DateTimeFormat('en',{timeZone:value});}catch{p.fail('Invalid site timezone',400,'invalid_site');}return value;}
+// Reads the calendar day (YYYY-MM-DD) an instant falls on in a timezone.
+function dayIn(zone){const format=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'});return at=>format.format(new Date(at));}
 
 class SiteServices{
  constructor(store,{secret,now=Date.now}={}){this.store=store;this.db=store.db;this.cipher=new CredentialCipher(secret);this.now=now;}
@@ -67,8 +69,14 @@ class SiteServices{
   if(!row||!row.enabled||!equal(row.proxyTokenHash,p.hash(String(headers['x-rssd-site-token']||''))))p.fail('Service unavailable',403,'service_unavailable');
   const clientIp=headers['x-rssd-client-ip'];if(typeof clientIp!=='string'||!isIP(clientIp))p.fail('Trusted site proxy required',403,'service_unavailable');
   const secret=this.cipher.open(row.sealedSecret,'site-access:'+row.orgId+':'+id),hash=value=>createHmac('sha256',secret).update(id+':'+value).digest('hex');
-  const day=new Intl.DateTimeFormat('en-CA',{timeZone:row.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(this.now()));
-  return {siteId:id,orgId:row.orgId,workspaceId:row.workspaceId,home:row.home,config:row.config,hash,cookieName:'__Host-rssd-visitor-'+id,day,clientIp};
+  return {siteId:id,orgId:row.orgId,workspaceId:row.workspaceId,home:row.home,timezone:row.timezone,config:row.config,hash,cookieName:'__Host-rssd-visitor-'+id,day:dayIn(row.timezone)(this.now()),clientIp};
+ }
+ // When the site's day of a request ends: the first instant of its next day. It is looked for, not
+ // worked out, because a day is not 24 hours long where the clocks change.
+ dayEnds(context){
+  const day=dayIn(context.timezone);let low=this.now(),high=low+2*DAY;
+  while(high-low>1){const middle=low+Math.floor((high-low)/2);if(day(middle)<=context.day)low=middle;else high=middle;}
+  return high;
  }
  visitor(context,cookies){const [v,sig]=String(cookies?.[context.cookieName]||'').split('.');return /^[a-f0-9]{48}$/.test(v||'')&&equal(sig,context.hash('cookie:'+v))?v:null;}
  issueVisitor(context){const v=randomBytes(24).toString('hex');return {visitor:v,cookie:{name:context.cookieName,value:v+'.'+context.hash('cookie:'+v)}};}
@@ -89,6 +97,8 @@ class SiteServices{
   return row.count;
  }
  async giveBack(context,key){await x(this.db,'UPDATE rssd_service_guard SET count=GREATEST(count-1,0) WHERE "siteId"=$1 AND key=$2 AND expires>$3',context.siteId,context.hash(key),this.now());}
- async count(context,key){const row=await one(this.db,'SELECT count FROM rssd_service_guard WHERE "siteId"=$1 AND key=$2 AND expires>$3',context.siteId,context.hash(key),this.now());return row?row.count:0;}
+ // A counter as it stands: how many are counted in its window and when that window ends. Nothing is counted once the window has passed.
+ async read(context,key){const row=await one(this.db,'SELECT count,expires FROM rssd_service_guard WHERE "siteId"=$1 AND key=$2 AND expires>$3',context.siteId,context.hash(key),this.now());return row?{count:row.count,expires:Number(row.expires)}:{count:0,expires:null};}
+ async count(context,key){return (await this.read(context,key)).count;}
 }
 module.exports={SiteServices,SERVICES,equal};
