@@ -327,6 +327,8 @@ CREATE TABLE IF NOT EXISTS rssd_site_access (
  "proxyTokenHash" TEXT NOT NULL,"sealedSecret" TEXT NOT NULL,
  "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- Whether the site keeps compliance records (rssd/site-compliance.cjs). Off until the owner turns it on.
+ALTER TABLE rssd_site_access ADD COLUMN IF NOT EXISTS compliance BOOLEAN NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS rssd_site_services (
  "siteId" TEXT NOT NULL,service TEXT NOT NULL,"orgId" TEXT NOT NULL,"workspaceId" TEXT NOT NULL,
  config JSONB NOT NULL DEFAULT '{}',enabled BOOLEAN NOT NULL DEFAULT false,
@@ -349,9 +351,10 @@ CREATE TABLE IF NOT EXISTS rssd_ai_usage (
 -- Who a count belongs to: 'visitor', 'account', or 'platform:ID' for a user of an outside platform
 -- (rssd/platform-linuxdo.cjs). Rows from before this column are a visitor's or an account's, by "signedIn".
 ALTER TABLE rssd_ai_usage ADD COLUMN IF NOT EXISTS "callerKind" TEXT;
--- What a caller asked and the model answered, kept only for a caller whose app says the user agreed to it
--- (rssd/site-ai.cjs). subject is the same hash as in rssd_ai_usage, and "noticeVersion" is the version of the notice agreed to.
+-- What a caller asked and the model answered, kept to improve the site's AI, and only for a caller who agreed to it and
+-- has not turned it off (rssd/site-ai.cjs). subject is the same hash as in rssd_ai_usage, and "noticeVersion" is the version of the notice agreed to.
 -- Rows are deleted after 127 days (KEPT_DAYS there), and at once with their account or when the caller takes the agreement back.
+-- What is kept for security review is apart from it, in rssd_ai_reviews.
 CREATE TABLE IF NOT EXISTS rssd_ai_conversations (
  id BIGSERIAL PRIMARY KEY,"siteId" TEXT NOT NULL,at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,subject TEXT NOT NULL,
  "callerKind" TEXT NOT NULL,model TEXT NOT NULL,"noticeVersion" TEXT NOT NULL,question TEXT NOT NULL,answer TEXT NOT NULL
@@ -500,9 +503,49 @@ CREATE TABLE IF NOT EXISTS rssd_storage_objects (
 CREATE INDEX IF NOT EXISTS rssd_storage_objects_changes ON rssd_storage_objects ("siteId","accountId",rev);
 CREATE INDEX IF NOT EXISTS rssd_storage_objects_account ON rssd_storage_objects ("accountId");
 CREATE INDEX IF NOT EXISTS rssd_storage_objects_tombstones ON rssd_storage_objects ("updatedAt") WHERE deleted;
--- How many days an organization keeps what its site services record of accounts and callers: the account.* and
--- storage.* rows of rssd_audit, and rssd_ai_usage (rssd/site-records.cjs). No row means the owner has set no period,
--- and then nothing is deleted.
+-- The accounts that have turned off, on a site, keeping their conversations to improve its AI. Only the "off" is
+-- on record: without a row it is on (rssd/site-accounts.cjs, `improve`).
+CREATE TABLE IF NOT EXISTS rssd_account_improve_off (
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL REFERENCES rssd_accounts(id) ON DELETE CASCADE,at TIMESTAMPTZ(3) NOT NULL,PRIMARY KEY ("siteId","accountId")
+);
+CREATE INDEX IF NOT EXISTS rssd_account_improve_off_account ON rssd_account_improve_off ("accountId");
+-- Compliance records (rssd/site-compliance.cjs), written only for a site whose switch is on (rssd_site_access.compliance).
+-- What a caller asked the Center's own upstream and what it answered, for security review and for finding faults.
+-- subject is the same hash as in rssd_ai_usage, and "accountId" is there for a caller who is signed in. A row goes
+-- after 30 days (REVIEW_DAYS there), and with its account.
+-- The table is UNLOGGED, as rssd_relay_envelopes is, so that no backup holds it. Its numbers are ordinary: rssd_audit
+-- says who read which row, and a number must not come to name another row after a crash.
+CREATE SEQUENCE IF NOT EXISTS rssd_ai_review_numbers;
+CREATE UNLOGGED TABLE IF NOT EXISTS rssd_ai_reviews (
+ id BIGINT PRIMARY KEY DEFAULT nextval('rssd_ai_review_numbers'),"siteId" TEXT NOT NULL,at TIMESTAMPTZ(3) NOT NULL,subject TEXT NOT NULL,
+ "accountId" TEXT REFERENCES rssd_accounts(id) ON DELETE CASCADE,"callerKind" TEXT NOT NULL,client TEXT,model TEXT NOT NULL,question TEXT NOT NULL,answer TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rssd_ai_reviews_site ON rssd_ai_reviews ("siteId",id);
+CREATE INDEX IF NOT EXISTS rssd_ai_reviews_account ON rssd_ai_reviews ("accountId",id);
+CREATE INDEX IF NOT EXISTS rssd_ai_reviews_at ON rssd_ai_reviews (at);
+-- Requests the upstream turned down for their content, or whose answer it stopped for that. Who asked is the account's
+-- id, or for a caller who is not signed in the hash of rssd_ai_usage. `stage`: which of the two did not pass.
+-- `question` and `answer` are empty for a request with the caller's own key. The rows outlive the account.
+CREATE TABLE IF NOT EXISTS rssd_ai_refusals (
+ id BIGSERIAL PRIMARY KEY,"siteId" TEXT NOT NULL,at TIMESTAMPTZ(3) NOT NULL,"accountId" TEXT,subject TEXT,"callerKind" TEXT NOT NULL,client TEXT,ip TEXT NOT NULL,port INTEGER,
+ model TEXT NOT NULL,"ownKey" BOOLEAN NOT NULL,source TEXT,stage TEXT NOT NULL CHECK (stage IN ('input','output','unknown')),code TEXT NOT NULL,question TEXT NOT NULL,answer TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rssd_ai_refusals_site ON rssd_ai_refusals ("siteId",id);
+CREATE INDEX IF NOT EXISTS rssd_ai_refusals_account ON rssd_ai_refusals ("accountId",id);
+CREATE INDEX IF NOT EXISTS rssd_ai_refusals_at ON rssd_ai_refusals (at);
+-- One line for each request that was sent to a model, and no word of it. `source` is 'typing' for one the client
+-- sent by itself while its user typed. `code` says why there was no whole answer.
+CREATE TABLE IF NOT EXISTS rssd_ai_calls (
+ id BIGSERIAL PRIMARY KEY,"siteId" TEXT NOT NULL,at TIMESTAMPTZ(3) NOT NULL,"accountId" TEXT,subject TEXT,"callerKind" TEXT NOT NULL,client TEXT,ip TEXT NOT NULL,port INTEGER,
+ model TEXT NOT NULL,"ownKey" BOOLEAN NOT NULL,source TEXT,outcome TEXT NOT NULL CHECK (outcome IN ('answered','refused','failed','interrupted')),code TEXT,
+ "inputTokens" BIGINT,"outputTokens" BIGINT,ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rssd_ai_calls_site ON rssd_ai_calls ("siteId",id);
+CREATE INDEX IF NOT EXISTS rssd_ai_calls_account ON rssd_ai_calls ("accountId",id);
+CREATE INDEX IF NOT EXISTS rssd_ai_calls_at ON rssd_ai_calls (at);
+-- How many days an organization keeps what its site services record of accounts and callers: the account.*, storage.*
+-- and compliance.* rows of rssd_audit, rssd_ai_usage, rssd_ai_refusals and rssd_ai_calls (rssd/site-records.cjs). No row
+-- means the owner has set no period, and then nothing of the first two is deleted.
 CREATE TABLE IF NOT EXISTS rssd_site_record_periods (
  "orgId" TEXT PRIMARY KEY,days INTEGER NOT NULL,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

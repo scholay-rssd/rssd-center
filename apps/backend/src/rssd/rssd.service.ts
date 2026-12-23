@@ -22,6 +22,7 @@ const { SiteRelay } = require('../../../../rssd/site-relay.cjs');
 const { SiteStorage } = require('../../../../rssd/site-storage.cjs');
 const { SiteEvents } = require('../../../../rssd/site-events.cjs');
 const { SiteRecords } = require('../../../../rssd/site-records.cjs');
+const { SiteCompliance } = require('../../../../rssd/site-compliance.cjs');
 const { createMailer } = require('../../../../rssd/mail.cjs');
 const { RssdLabels } = require('../../../../rssd/labels.cjs');
 const { RssdMinicod } = require('../../../../rssd/minicod.cjs');
@@ -57,6 +58,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly siteStorage: any;
   readonly siteEvents: any;
   readonly siteRecords: any;
+  readonly siteCompliance: any;
   readonly labels = new RssdLabels();
   readonly minicod: any;
   readonly community: any;
@@ -95,7 +97,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.siteStorage = new SiteStorage(this.store, this.siteServices, {accounts: this.siteAccounts, changed, plans: () => plansWith('sync')});
     this.siteEvents = new SiteEvents(this.store, this.siteServices, this.siteAccounts);
     this.siteRecords = new SiteRecords(this.store, this.siteServices);
-    this.siteAi = new SiteAi(this.store, this.siteServices, {log: connectorLog, identify: (context: any, headers: any, cookies: any) => this.siteAccounts.identify(context, headers, cookies)});
+    this.siteCompliance = new SiteCompliance(this.store, this.siteServices);
+    this.siteAi = new SiteAi(this.store, this.siteServices, {log: connectorLog, compliance: this.siteCompliance, identify: (context: any, headers: any, cookies: any) => this.siteAccounts.identify(context, headers, cookies)});
     this.media = new RssdMedia(this.store, {directory: process.env.RSSD_MEDIA_DIRECTORY, origin: process.env.FRONTEND_URL});
     this.migration = new RssdMigration(this.store, this.media);
     this.editorial = new RssdEditorial(this.store, this.media);
@@ -141,6 +144,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
       this.siteStorage.sweep().catch(() => console.error('RSSD site storage could not be cleared'));
       // What is on record of accounts and callers for longer than the owner's period. Without a period nothing goes.
       this.siteRecords.sweep().catch(() => console.error('RSSD site records could not be cleared'));
+      // Copies for security review older than 30 days, whether or not their site still keeps any; at most once an hour.
+      this.siteCompliance.sweep().catch(() => console.error('RSSD review copies could not be deleted'));
     }, 60000);
     if (process.env.RSSD_DISPATCH_ENABLED === '1') this.timer = setInterval(() => {
       this.publisher.tick().catch(() => console.error('RSSD publisher could not access its queue'));

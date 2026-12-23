@@ -598,6 +598,8 @@ test('a conversation is kept only for a caller whose app says the user agreed, a
 test('where signing in means agreeing, a signed-in caller\'s conversations are kept without a mark and a visitor\'s are not',async()=>{
  const identify=async(c,headers)=>headers.authorization==='Bearer user'?{id:'account-1',client:'app',entitlements:[]}:null;
  const f=await setup({settings:{keepSignedIn:true},identify}),b=await f.browser();
+ // The account has a row: nothing is kept of one that was deleted while its answer came.
+ await db.$queryRawUnsafe('INSERT INTO rssd_accounts (id,"orgId","poolId",email,"createdSiteId") VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING','account-1',f.owner.orgId,'readers','reader-1@mail.example',f.siteId);
  const kept=()=>db.$queryRawUnsafe('SELECT question,"callerKind","noticeVersion" FROM rssd_ai_conversations WHERE "siteId"=$1 ORDER BY id',f.siteId);
  await read(await b.ask());assert.equal((await kept()).length,0);
  await read(await f.ai.chat(f.siteId,{...f.proxy(),authorization:'Bearer user'},{},{messages:[{role:'user',content:'登录后问的'}],stream:true}));

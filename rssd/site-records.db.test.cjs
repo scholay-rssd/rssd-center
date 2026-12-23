@@ -17,13 +17,16 @@ async function start(){
   days:async()=>(await rows('SELECT day FROM rssd_ai_usage WHERE "siteId"=$1 ORDER BY day',siteId)).map(row=>row.day)};
 }
 
+// What an organization whose sites keep no compliance records has of those (site-compliance.db.test.cjs has the others).
+const none={refusals:{count:0,oldest:null},calls:{count:0,oldest:null},counted:100000};
+
 test('until the owner sets a period, nothing on record is deleted, however old',async()=>{
  const f=await start();await f.audit('account.sign-in',2000);await f.count(2000);
- assert.deepEqual(await f.records.overview(f.owner),{days:null,suggested:190,audit:{count:1,oldest:new Date(NOW-2000*DAY).toISOString()},usage:{count:1,oldest:f.day(2000)}});
+ assert.deepEqual(await f.records.overview(f.owner),{days:null,suggested:190,least:30,audit:{count:1,oldest:new Date(NOW-2000*DAY).toISOString()},usage:{count:1,oldest:f.day(2000)},...none});
  await f.records.sweep();f.advance(2*HOUR);await f.records.sweep();
  assert.deepEqual(await f.actions(),['account.sign-in']);assert.deepEqual(await f.days(),[f.day(2000)]);
  // An organization with nothing on record.
- const empty=await start();assert.deepEqual(await empty.records.overview(empty.owner),{days:null,suggested:190,audit:{count:0,oldest:null},usage:{count:0,oldest:null}});
+ const empty=await start();assert.deepEqual(await empty.records.overview(empty.owner),{days:null,suggested:190,least:30,audit:{count:0,oldest:null},usage:{count:0,oldest:null},...none});
 });
 
 test('with a period, what is older goes, and only what the site services recorded',async()=>{

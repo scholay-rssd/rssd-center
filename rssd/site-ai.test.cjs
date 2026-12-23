@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {settings,platformSettings,prepare,UsageReader,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,DEFAULTS}=require('./site-ai.cjs');
+const {settings,platformSettings,prepare,UsageReader,AnswerWatch,REFUSED,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,DEFAULTS}=require('./site-ai.cjs');
 
 const config=settings({models:['fast','deep'],defaultModel:'fast',maxOutputTokens:1000});
 const ask=(extra={})=>({messages:[{role:'user',content:'问'}],...extra});
@@ -221,4 +221,49 @@ test('a site identity leads every paid request and never an own-key one', () => 
  const mine=settings({ownKey:true},who);
  const own=prepare({api_key:'sk-test',base_url:'https://api.example.com/v1',model:'m',messages:[{role:'user',content:'hi'}]},mine,['https://api.example.com/v1']).payload.messages;
  assert.deepEqual(own,[{role:'user',content:'hi'}]);
+});
+
+const encode=text=>new TextEncoder().encode(text),decode=parts=>new TextDecoder().decode(Buffer.concat(parts.map(part=>Buffer.from(part))));
+test('a watched answer passes on line by line, and only a refusal for content becomes the fixed error',()=>{
+ const piece=content=>'data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n',refusing='data: '+JSON.stringify({error:{code:'data_inspection_failed',type:'data_inspection_failed',message:'Output data may contain inappropriate content.'}})+'\n\n';
+ const usage='data: '+JSON.stringify({choices:[],usage:{prompt_tokens:3,completion_tokens:4}})+'\n\n',done='data: [DONE]\n\n',fixed='data: '+JSON.stringify({error:REFUSED})+'\n\n';
+ // Read in pieces of a size, so that a line and a character are cut anywhere.
+ const watch=(sse,size,keep=true)=>{
+  const answer=new AnswerWatch(true,keep),bytes=encode(sse),parts=[];
+  for(let at=0;at<bytes.length;at+=size)parts.push(answer.push(bytes.slice(at,at+size)));
+  parts.push(answer.rest());return {answer,usage:answer.end(),text:decode(parts.filter(Boolean))};
+ };
+ for(const size of [1,7,64,100000]){
+  // A whole answer: every byte as it came, comments, blank lines and carriage returns included.
+  const plain=': keep-alive\r\n\r\n'+piece('你')+piece('好 \\"error\\" 🙂')+usage+done,whole=watch(plain,size);
+  assert.equal(whole.text,plain);assert.deepEqual([whole.answer.refusal,whole.answer.broken,whole.answer.finished],[null,false,true]);assert.equal(whole.answer.answer,'你好 \\"error\\" 🙂');assert.deepEqual(whole.usage,{input:3,output:4});
+  // Stopped for its content after some words: the caller gets the fixed error once, and still the count and the end.
+  const stopped=watch(piece('前半')+refusing+refusing+usage+done,size);
+  assert.equal(stopped.text,piece('前半')+fixed+'\n\n'+usage+done);assert.deepEqual(stopped.answer.refusal,{stage:'output',code:'data_inspection_failed'});assert.equal(stopped.answer.answer,'前半');assert.deepEqual(stopped.usage,{input:3,output:4});
+  // The filter's own finish reason, on a line the service did not end.
+  const filtered=watch(piece('前')+'data: '+JSON.stringify({choices:[{delta:{content:'半'},finish_reason:'content_filter'}]}),size);
+  assert.equal(filtered.text,piece('前')+'data: '+JSON.stringify({error:REFUSED}));assert.deepEqual(filtered.answer.refusal,{stage:'output',code:'content_filter'});assert.equal(filtered.answer.answer,'前半');
+  // Any other error passes as it came.
+  const broken='data: {"error":{"message":"server on fire"}}\n\n',failed=watch(piece('半')+broken,size);
+  assert.equal(failed.text,piece('半')+broken);assert.deepEqual([failed.answer.refusal,failed.answer.broken,failed.answer.finished],[null,true,false]);
+  // Cut off, and a finish reason without the closing line.
+  assert.equal(watch(piece('半'),size).answer.finished,false);assert.equal(watch('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',size).answer.finished,true);
+ }
+ // Without keeping, the words are not read; how it ended is.
+ const own=watch(piece('前半')+refusing,100000,false).answer;assert.equal(own.answer,'');assert(own.refusal);
+ // A whole answer.
+ const read=value=>{const answer=new AnswerWatch(false,true);assert.equal(answer.push(encode(JSON.stringify(value))).byteLength>0,true);const usage=answer.end();return [answer.refusal,answer.broken,answer.finished,answer.answer,usage];};
+ assert.deepEqual(read({choices:[{message:{content:'整段'}}],usage:{prompt_tokens:1,completion_tokens:2}}),[null,false,true,'整段',{input:1,output:2}]);
+ assert.deepEqual(read({error:{code:'data_inspection_failed',message:'Input data may contain inappropriate content.'}}),[{stage:'input',code:'data_inspection_failed'},false,false,'',null]);
+ assert.deepEqual(read({choices:[{message:{content:'半'},finish_reason:'content_filter'}]}),[{stage:'output',code:'content_filter'},false,false,'半',null]);
+ assert.deepEqual(read({error:{message:'x'}}).slice(0,3),[null,true,false]);assert.deepEqual(read({}).slice(0,3),[null,true,false]);
+});
+
+test('the messages format tells a refusal for content from any other error, and what is for the Center alone is not sent on',()=>{
+ const told=error=>{const answer=new MessagesStream('m'),text=decode([answer.push(encode('data: '+JSON.stringify({error})+'\n\n')),answer.end()].filter(Boolean));return JSON.parse(/event: error\ndata: (.*)/.exec(text)[1]);};
+ assert.deepEqual(told(REFUSED),{type:'error',error:{type:'invalid_request_error',code:'ai_content_refused',message:REFUSED.message}});
+ assert.deepEqual(told({code:'data_inspection_failed',message:'x'}),{type:'error',error:{type:'api_error',message:'模型服务出错了，请重试'}});
+ const config=settings({models:['fast'],defaultModel:'fast'}),messages=[{role:'user',content:'问'}];
+ for(const source of ['typing','other',7,null])assert.deepEqual(prepare({messages,request_source:source,conversation_consent:'n'},config,[]).payload,{messages,model:'fast'});
+ assert.equal('request_source' in fromMessages({messages,request_source:'typing'}),false);
 });

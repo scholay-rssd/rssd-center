@@ -197,12 +197,14 @@ test('what the site services hold of an account goes with its row, though the Ce
  await user.member();await mac.register(a.record(1));await phone.register(b.record(1));await mac.remove(c.id);
  await mac.send({to:b.id,id:messageId(),ciphertext:bytes(8)});await mac.write([{collection:'settings',id:'main',base:0,ciphertext:bytes(8)}]);
  await f.accounts.agreed(site.siteId,user.accountId,'2',new Date(f.now()).toISOString());
+ await f.accounts.improve(site.siteId,mac.headers(),{},{agree:false});
+ await rows(`INSERT INTO rssd_ai_reviews ("siteId",at,subject,"accountId","callerKind",model,question,answer) VALUES ($1,CURRENT_TIMESTAMP,'x',$2,'account','fast','','')`,site.siteId,user.accountId);
  // Every table with an account in it that this row is enough for, and one row of each.
  const tables=(await rows(`SELECT c.conrelid::regclass::text AS name FROM pg_constraint c WHERE c.contype='f' AND c.confrelid='rssd_accounts'::regclass AND c.confdeltype='c' ORDER BY 1`)).map(row=>row.name);
- assert.deepEqual(tables,['rssd_account_devices','rssd_account_notices','rssd_account_removed_devices','rssd_relay_envelopes','rssd_storage_accounts','rssd_storage_objects']);
+ assert.deepEqual(tables,['rssd_account_devices','rssd_account_improve_off','rssd_account_notices','rssd_account_removed_devices','rssd_ai_reviews','rssd_relay_envelopes','rssd_storage_accounts','rssd_storage_objects']);
  const held=async()=>{const out=[];for(const table of tables)out.push((await rows(`SELECT count(*)::integer AS n FROM ${table} WHERE "accountId"=$1`,user.accountId))[0].n);return out;};
- assert.deepEqual(await held(),[2,1,1,1,1,1]);
- await rows('DELETE FROM rssd_accounts WHERE id=$1',user.accountId);assert.deepEqual(await held(),[0,0,0,0,0,0]);
+ assert.deepEqual(await held(),[2,1,1,1,1,1,1,1]);
+ await rows('DELETE FROM rssd_accounts WHERE id=$1',user.accountId);assert.deepEqual(await held(),[0,0,0,0,0,0,0,0]);
 });
 
 test('a removed device does not come back under its key, and the sign-in that tried registers with new ones',async()=>{

@@ -3,10 +3,14 @@
 // site's own /api/ai routes; the site's reverse proxy forwards them here with
 // the site credential. The Center decides who is asking and how often, then
 // relays the request to one upstream and streams the answer back. It stores
-// counts, never prompts, answers or keys. The upstream always speaks the
-// OpenAI-compatible chat format; a caller may use any format in FORMATS below.
+// counts, and never a key. What was asked and answered is kept in two cases only:
+// to improve the site's AI, for a caller who agreed to it (rssd_ai_conversations),
+// and for security review, on a site that keeps compliance records (site-compliance.cjs).
+// The upstream always speaks the OpenAI-compatible chat format; a caller may use
+// any format in FORMATS below.
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{randomBytes}=require('node:crypto');
-const {LinuxdoPlatform}=require('./platform-linuxdo.cjs');
+const {LinuxdoPlatform}=require('./platform-linuxdo.cjs'),{SiteCompliance,storable,reason}=require('./site-compliance.cjs');
+const {refusalOf,refusalIn,errorIn}=require('./content-refusal.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 // The last four count a signed-in caller over a period of its own instead of over the site's day; null leaves one out of use.
@@ -31,6 +35,10 @@ const fail=(message,status,code)=>p.fail(message,status,code);
 // An aggregator of the new-api kind books a model that was given no price at this ratio: 75 USD for a
 // million tokens, in and out. A site pointed at such a model spends the Center's budget hundreds of times too fast.
 const UNPRICED_RATIO=37.5;
+// What a caller is told when the model service turned a request down for its content, or stopped an answer for that:
+// one code, whatever the service called it, in place of the service's own error. A site that keeps no compliance
+// records does not tell this case apart.
+const REFUSED={code:'ai_content_refused',message:'这段内容没有通过审核，请换个说法再试'};
 // An upstream that refuses for lack of budget says so in words; the status alone (403 from some) does not.
 const budgetWords=detail=>/quota|insufficient|balance|额度|余额/i.test(detail.code+' '+detail.message);
 // Outside platforms whose users may call a site's relay from inside the platform, each by its own
@@ -119,8 +127,8 @@ function prepare(body,config,ownKeyEndpoints){
  if(body.stream!==undefined&&typeof body.stream!=='boolean')fail('请求格式不正确',400,'ai_invalid_request');
  if(Buffer.byteLength(JSON.stringify(body))>config.maxBodyBytes)fail('请求内容过长',413,'ai_request_too_large');
  // One answer per request; the caller's own label for its user is not passed on.
- // conversation_consent is for the Center alone (see relay).
- const {api_key:key,base_url:base,user,n,conversation_consent:consent,...payload}=body;
+ // conversation_consent and request_source are for the Center alone (see relay).
+ const {api_key:key,base_url:base,user,n,conversation_consent:consent,request_source:source,...payload}=body;
  let own=null;
  if(key!==undefined||base!==undefined){
   if(!config.ownKey)fail('本站未开放自带密钥',403,'ai_own_key_disabled');
@@ -150,7 +158,7 @@ const KEPT_CHARS=20000;
 const KEPT_DAYS=183-8*7;
 // The words of one message: its text, without pictures or other parts.
 const said=message=>(typeof message?.content==='string'?message.content:Array.isArray(message?.content)?message.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text).join('\n'):'').slice(0,KEPT_CHARS);
-// Reads what an answer cost as it passes and, with keep, what it said.
+// Reads what an answer cost as it passes and, with keep, what it said. `push` gives back what is passed on.
 class UsageReader{
  constructor(stream,keep=false){this.stream=stream;this.keep=keep;this.answer='';this.text='';this.usage=null;this.decoder=new TextDecoder();}
  push(chunk){
@@ -160,16 +168,52 @@ class UsageReader{
    for(const line of lines)if(line.startsWith('data:')&&(this.keep||line.includes('"usage"')))this.read(line.slice(5));
    if(this.text.length>1048576)this.text='';
   }else if(this.text.length>8388608)this.text='';
+  return chunk;
  }
- read(text){
-  let value;try{value=JSON.parse(text);}catch{return;}
+ read(text){let value;try{value=JSON.parse(text);}catch{return null;}this.take(value);return value;}
+ take(value){
   const usage=value?.usage,input=usage?.prompt_tokens,output=usage?.completion_tokens;
   if(Number.isSafeInteger(input)&&Number.isSafeInteger(output)&&input>=0&&output>=0)this.usage={input,output};
   if(!this.keep||this.answer.length>=KEPT_CHARS)return;
   const choice=value?.choices?.[0],piece=choice?.delta?.content??choice?.message?.content;
   if(typeof piece==='string')this.answer=(this.answer+piece).slice(0,KEPT_CHARS);
  }
+ // What is still to be passed on once the answer is over.
+ rest(){return null;}
  end(){if(this.stream){if(this.text.startsWith('data:'))this.read(this.text.slice(5));}else this.read(this.text);return this.usage;}
+}
+// The reader for a site that keeps compliance records. It also sees how the answer ended. Where the service stops a
+// streamed one for its content, the caller gets the fixed error in place of that line. Every other line passes on as
+// it came, once it is complete.
+class AnswerWatch extends UsageReader{
+ constructor(stream,keep){super(stream,keep);this.refusal=null;this.broken=false;this.finished=false;}
+ take(value){
+  super.take(value);
+  const choice=Array.isArray(value?.choices)?value.choices[0]:null,refusal=refusalIn(value);
+  if(refusal)this.refusal??=refusal;
+  else if(errorIn(value)||!this.stream&&!choice?.message)this.broken=true;
+  else if(!this.stream||typeof choice?.finish_reason==='string')this.finished=true;
+ }
+ line(line){
+  if(!line.startsWith('data:'))return line;
+  const data=line.slice(5),told=this.refusal!==null;
+  if(data.trim()==='[DONE]'){this.finished=true;return line;}
+  const value=this.read(data);
+  if(!this.refusal||told&&!errorIn(value)&&!refusalIn(value))return line;
+  // The first line that refuses becomes the fixed error. What the service says of it after that is left out.
+  return told?'':'data: '+JSON.stringify({error:REFUSED});
+ }
+ push(chunk){
+  if(!this.stream)return super.push(chunk);
+  this.text+=this.decoder.decode(chunk,{stream:true});
+  const end=this.text.lastIndexOf('\n');if(end<0)return null;
+  const ready=this.text.slice(0,end+1);this.text=this.text.slice(end+1);
+  return encoder.encode(ready.split('\n').map(line=>this.line(line)).join('\n'));
+ }
+ rest(){
+  if(!this.stream)return null;
+  const text=this.text+this.decoder.decode();this.text='';return text?encoder.encode(this.line(text)):null;
+ }
 }
 
 // Puts the caller's own model name where an answer names the site's model, so a site's
@@ -280,7 +324,7 @@ class MessagesStream{
   const data=line.slice(5).trim();if(data==='[DONE]')return this.finish();
   let value;try{value=JSON.parse(data);}catch{return '';}
   if(!value||typeof value!=='object')return '';
-  if(value.error){this.done=true;return this.start()+this.close()+this.event('error',{error:{type:'api_error',message:'模型服务出错了，请重试'}});}
+  if(value.error){this.done=true;return this.start()+this.close()+this.event('error',{error:value.error.code===REFUSED.code?{type:'invalid_request_error',...REFUSED}:{type:'api_error',message:'模型服务出错了，请重试'}});}
   let out=this.start();
   const usage=value.usage;
   if(Number.isSafeInteger(usage?.prompt_tokens)&&Number.isSafeInteger(usage?.completion_tokens))this.usage={input_tokens:usage.prompt_tokens,output_tokens:usage.completion_tokens};
@@ -340,8 +384,8 @@ class SiteAi{
  // entitlements: what the account's membership on this site gives it, `ai` being the larger allowance here.
  // platforms maps a platform id to its verifier. bound(context,platform,subject) names the site account an
  // outside identity belongs to, as {id, entitlements}; nothing binds one yet, so every platform user counts as themselves.
- constructor(store,services,{fetchImpl=fetch,identify=async()=>null,platforms={linuxdo:new LinuxdoPlatform()},bound=async()=>null,log=null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
-  this.store=store;this.db=store.db;this.services=services;this.fetch=fetchImpl;this.identify=identify;this.platforms=platforms;this.bound=bound;this.log=log;
+ constructor(store,services,{fetchImpl=fetch,identify=async()=>null,platforms={linuxdo:new LinuxdoPlatform()},bound=async()=>null,log=null,compliance=new SiteCompliance(store,services),maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
+  this.store=store;this.db=store.db;this.services=services;this.fetch=fetchImpl;this.identify=identify;this.platforms=platforms;this.bound=bound;this.log=log;this.compliance=compliance;
   this.maxStreams=maxStreams;this.firstByteMs=firstByteMs;this.idleMs=idleMs;this.totalMs=totalMs;this.active=0;this.bySite=new Map();
  }
 
@@ -407,20 +451,23 @@ class SiteAi{
   return {siteId,days:span,usage:rows.map(row=>({...row,inputTokens:Number(row.inputTokens),outputTokens:Number(row.outputTokens)}))};
  }
 
- // Kept conversations, newest first, for the owner alone: no other role of the organization reads them.
+ // Kept conversations, newest first, for the owner alone: no other role of the organization reads them. Who read which is on record.
  async conversations(ctx,siteId,{before,limit=50}={}){
   admin(ctx);const size=p.integer(Number(limit),'limit',1,200),from=before===undefined?null:p.integer(Number(before),'before',1,Number.MAX_SAFE_INTEGER);
   if(!await this.services.row(ctx,siteId,'ai'))fail('AI service not found',404,'not_found');
   await this.forgetOld();
   const rows=await q(this.db,`SELECT id,at,subject,"callerKind",model,"noticeVersion",question,answer FROM rssd_ai_conversations WHERE "siteId"=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`,siteId,from,size);
+  if(rows.length)await this.compliance.audit(ctx,'compliance.read',{siteId,record:'conversation',count:rows.length,first:Number(rows.at(-1).id),last:Number(rows[0].id)});
   return {siteId,keptDays:KEPT_DAYS,conversations:rows.map(row=>({...row,id:Number(row.id),subject:row.subject.slice(0,12)}))};
  }
- // The owner deletes what was kept of one account on one site: a user who takes the agreement back asks the owner.
+ // The owner deletes what was kept of one account on one site to improve its AI. The account's own switch does the
+ // same (site-accounts.cjs, `improve`). Copies for security review are not among it: they go after their 30 days.
  async forgetAccount(ctx,siteId,input){
   admin(ctx);p.object(input,'request');const accountId=p.text(input.accountId,'accountId',200);
   if(!await this.services.row(ctx,siteId,'ai'))fail('AI service not found',404,'not_found');
-  const hash=await this.services.hasher(ctx,siteId);
-  return {siteId,deleted:Number(await x(this.db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',siteId,hash('usage:account:'+accountId)))};
+  const hash=await this.services.hasher(ctx,siteId),deleted=Number(await x(this.db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',siteId,hash('usage:account:'+accountId)));
+  await this.compliance.audit(ctx,'compliance.conversations-delete',{siteId,accountId,deleted});
+  return {siteId,deleted};
  }
  // Deletes what has been kept longer than KEPT_DAYS; at most once an hour. The backend's own timer calls it too
  // (rssd.service.ts): a row goes when its time is up, whether or not anyone still asks anything.
@@ -503,24 +550,47 @@ class SiteAi{
   return this.relay(c,who,body,{signal,shape:FORMATS.chat,format:'chat'});
  }
 
+ // Whether the account has turned off keeping its conversations to improve the site's AI (site-accounts.cjs, `improve`).
+ async improveOff(db,c,account){return Boolean(await one(db,'SELECT 1 AS off FROM rssd_account_improve_off WHERE "siteId"=$1 AND "accountId"=$2',c.siteId,account.id));}
+ // Keeps a question and its answer: for security review, to improve the site's AI, or both. An account's row is held
+ // meanwhile, so that an answer which ends while the account is deleted, or turns improving off, leaves nothing behind.
+ async keep(c,who,{at,model,question,answer,agreed,review,improve}){
+  const write=async db=>{
+   if(who.account&&!await one(db,'SELECT id FROM rssd_accounts WHERE id=$1 FOR KEY SHARE',who.account.id))return;
+   if(review)await this.compliance.review(db,c,who,{at,model,question,answer});
+   if(improve&&!(who.account&&await this.improveOff(db,c,who.account)))
+    await x(db,'INSERT INTO rssd_ai_conversations ("siteId",subject,"callerKind",model,"noticeVersion",question,answer) VALUES ($1,$2,$3,$4,$5,$6,$7)',c.siteId,c.hash('usage:'+who.subject),who.kind,model,agreed,question,answer);
+  };
+  await (who.account?this.store.transaction(write):write(this.db));
+ }
+
  // What every caller shares once it is known who is asking: limits, allowances, the upstream request and its count.
  async relay(c,who,body,{signal,shape,format}){
-  const siteId=c.siteId;
+  const siteId=c.siteId,at=this.services.now();
   const upstream=await one(this.db,'SELECT "baseUrl","ownKeyEndpoints" FROM rssd_ai_upstreams WHERE "orgId"=$1',c.orgId);
   if(!upstream||!c.config.sealedToken)fail('Service unavailable',403,'service_unavailable');
   // A caller's app sends conversation_consent, the version of the notice its user agreed to, with each request
-  // of a user who agreed to have conversations kept. Without it nothing is kept. 'withdrawn' takes the agreement
-  // back: what was kept of this caller is deleted, and the request asks the model nothing.
-  const consent=body?.conversation_consent,kept=c.hash('usage:'+who.subject);
+  // of a user who agreed to have conversations kept to improve the site's AI. Without it none is kept. 'withdrawn' takes
+  // the agreement back: what was kept of this caller is deleted, and the request asks the model nothing.
+  const consent=body?.conversation_consent;
   if(consent!==undefined&&(typeof consent!=='string'||!/^[\x21-\x7e]{1,64}$/.test(consent)))fail('请求格式不正确',400,'ai_invalid_request');
   if(consent==='withdrawn'){
    await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
-   await x(this.db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',siteId,kept);
+   await x(this.db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',siteId,c.hash('usage:'+who.subject));
    return {status:200,contentType:'application/json',stream:(async function*(){yield Buffer.from(JSON.stringify({conversations:'deleted'}));})()};
   }
   const {payload,own}=prepare(shape.request(body),c.config,upstream.ownKeyEndpoints);
-  // Where a site's sign-in page lets nobody in without agreeing (keepSignedIn), a signed-in caller has agreed and needs no mark.
-  const agreed=consent||(who.account&&c.config.keepSignedIn===true?'sign-in':''),keep=Boolean(agreed)&&c.config.keepConversations!==false,question=keep?said([...payload.messages].reverse().find(message=>message?.role==='user')):'';
+  // request_source 'typing': the client sent this by itself while its user was typing, and nobody asked for it. Such a
+  // request is never kept as a conversation or a review copy. It counts only with a client's own token: a page cannot say it.
+  const typing=body?.request_source==='typing'&&Boolean(who.account?.client);
+  // Where a site's sign-in page lets nobody in without agreeing (keepSignedIn), a signed-in caller has agreed and needs
+  // no mark. An account that has turned improving off keeps nothing, whatever its client sends.
+  const agreed=consent||(who.account&&c.config.keepSignedIn===true?'sign-in':'');
+  const improve=Boolean(agreed)&&!typing&&c.config.keepConversations!==false&&!(who.account&&await this.improveOff(this.db,c,who.account));
+  // Compliance records keep words only of what went to the Center's own upstream.
+  const compliance=c.compliance?this.compliance:null,watched=Boolean(compliance)&&!own;
+  const question=improve||watched?storable(said([...payload.messages].reverse().find(message=>message?.role==='user'))):'';
+  const note=fields=>compliance?.note(c,who,{at,model:payload.model,ownKey:Boolean(own),source:typing?'typing':null,question,...fields});
   // A paid answer names the model the caller asked for; an own-key answer keeps the caller's own.
   const mask=shape.answer(payload.stream===true,own?payload.model:reportedModel(body?.model),Boolean(own));
   await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
@@ -550,71 +620,118 @@ class SiteAi{
   const first=setTimeout(stop,this.firstByteMs);
   const send=()=>this.fetch((own?own.baseUrl:upstream.baseUrl)+'/chat/completions',{method:'POST',redirect:'error',signal:controller.signal,
    headers:{authorization:'Bearer '+key,'content-type':'application/json',accept:payload.stream?'text/event-stream':'application/json'},body:JSON.stringify(payload)});
-  let response;
+  let response,detail=null;
   try{
    response=await send();
    // A thinking switch turned from another format is a hint: an upstream that does not know it is asked again without it.
-   if(format!=='chat'&&(payload.thinking||payload.reasoning_effort)&&[400,422].includes(response.status)){await response.body?.cancel().catch(()=>{});delete payload.thinking;delete payload.reasoning_effort;response=await send();}
-  }catch{clearTimeout(first);leave();await release();if(!own)void this.log?.failure(c.orgId,'site-ai','模型上游连不上');fail('模型服务暂时连不上，请稍后再试',502,'ai_upstream_unreachable');}
+   if(format!=='chat'&&(payload.thinking||payload.reasoning_effort)&&[400,422].includes(response.status)){
+    // Not where it refused the content: asking again would only send it once more.
+    if(compliance)detail=await refusal(response);
+    if(!refusalOf(detail)){await response.body?.cancel().catch(()=>{});delete payload.thinking;delete payload.reasoning_effort;detail=null;response=await send();}
+   }
+  }catch{
+   clearTimeout(first);leave();await release();if(!own)void this.log?.failure(c.orgId,'site-ai','模型上游连不上');
+   await note(signal?.aborted?{outcome:'interrupted',code:'caller_left'}:{outcome:'failed',code:'ai_upstream_unreachable'});
+   fail('模型服务暂时连不上，请稍后再试',502,'ai_upstream_unreachable');
+  }
   clearTimeout(first);
   // For the connector list (connectors.cjs): the Center's own upstream failed when it refused the Center or
   // broke, or when its budget is spent. A request it turned down for its content, or slowed by a rate limit,
   // shows it working. A caller's own key goes to the caller's own endpoint and says nothing about the Center's.
-  const detail=response.ok?null:await refusal(response),quota=Boolean(detail)&&(response.status===402||budgetWords(detail));
+  if(!response.ok)detail??=await refusal(response);
+  const refused=compliance?refusalOf(detail):null,quota=Boolean(detail)&&!refused&&(response.status===402||budgetWords(detail));
   if(!own){
    // Out of budget is the owner's to act on, and is named as that: every caller is being turned away until it is topped up.
    if(quota)void this.log?.failure(c.orgId,'site-ai','模型上游的额度已用尽');
-   else if(response.ok||[400,404,413,422,429].includes(response.status))void this.log?.success(c.orgId,'site-ai');
+   else if(response.ok||refused||[400,404,413,422,429].includes(response.status))void this.log?.success(c.orgId,'site-ai');
    else void this.log?.failure(c.orgId,'site-ai','模型上游返回 HTTP '+response.status);
   }
   if(!response.ok){
    leave();await release();
-   if(own)fail(detail.message||'模型服务拒绝了这次请求',[400,401,403,404,429].includes(response.status)?response.status:502,response.status===401?'ai_own_key_rejected':'ai_upstream_error');
-   // The site's upstream token carries the site's budget; the upstream refuses once it is spent.
-   if(response.status===402||response.status===429||quota)fail('本站的额度已用尽，请稍后再来',429,'ai_site_budget');
-   // The upstream's own words may name its model; a site's caller gets the plain reason only.
-   if([400,404,413,422].includes(response.status))fail(response.status===413||/context_length|too long|maximum context/i.test(detail.code+' '+detail.message)?'内容太长，请缩短后再试':'模型服务拒绝了这次请求',400,'ai_request_rejected');
-   fail('模型服务暂时不可用，请稍后再试',502,response.status===401||response.status===403?'ai_upstream_rejected':'ai_upstream_error');
+   const [message,status,code]=refused?[REFUSED.message,400,REFUSED.code]:declined(response.status,detail,quota,own);
+   await note({outcome:refused?'refused':'failed',code,refusal:refused});
+   fail(message,status,code);
   }
-  const reader=new UsageReader(payload.stream===true,keep),self=this,deadline=this.services.now()+this.totalMs;
-  const finish=async()=>{
+  const reader=compliance?new AnswerWatch(payload.stream===true,improve||watched):new UsageReader(payload.stream===true,improve),self=this,deadline=this.services.now()+this.totalMs;
+  // Why the answer stops, should it stop before it is finished. Until something else is known, the caller left.
+  let ending='caller_left';
+  // The outcome and code of the call log.
+  const result=()=>reader.refusal?['refused',REFUSED.code]:reader.broken?['failed','ai_upstream_error']:reader.finished?['answered',null]:['interrupted',ending];
+  const finish=async(usage=reader.end())=>{
    leave();if(signal)signal.removeEventListener('abort',stop);
-   const usage=reader.end();
+   const [outcome,code]=result(),answer=storable(reader.answer),stopped=Boolean(reader.refusal);
    // A failed count must not fail an answer that was already delivered.
    try{
     await x(self.db,`INSERT INTO rssd_ai_usage ("siteId",day,subject,"signedIn",model,"ownKey",requests,"inputTokens","outputTokens","callerKind") VALUES ($1,$2,$3,$4,$5,$6,1,$7,$8,$9)
      ON CONFLICT ("siteId",day,subject,model,"ownKey") DO UPDATE SET requests=rssd_ai_usage.requests+1,"inputTokens"=rssd_ai_usage."inputTokens"+EXCLUDED."inputTokens","outputTokens"=rssd_ai_usage."outputTokens"+EXCLUDED."outputTokens"`,
      siteId,c.day,c.hash('usage:'+who.subject),Boolean(who.account),payload.model,Boolean(own),usage?.input||0,usage?.output||0,who.kind);
-   }catch(error){console.error('RSSD site AI usage was not recorded:',error?.message);}
-   if(keep&&question&&reader.answer)try{
-    await x(self.db,'INSERT INTO rssd_ai_conversations ("siteId",subject,"callerKind",model,"noticeVersion",question,answer) VALUES ($1,$2,$3,$4,$5,$6,$7)',siteId,kept,who.kind,payload.model,agreed,question,reader.answer);
-    await self.forgetOld();
-   }catch(error){console.error('RSSD site AI conversation was not kept:',error?.message);}
+   }catch(error){console.error('RSSD site AI usage was not recorded:',reason(error));}
+   // What was refused is kept with its refusal alone. A review copy is kept of every answer, also of one that broke off after some words.
+   const kept={improve:improve&&!stopped&&Boolean(question&&answer),review:watched&&!typing&&!stopped&&Boolean(answer||outcome==='answered')};
+   if(kept.improve||kept.review)try{
+    await self.keep(c,who,{at,model:payload.model,question,answer,agreed,...kept});
+    if(kept.improve)await self.forgetOld();
+   }catch(error){console.error('RSSD site AI conversation was not kept:',reason(error));}
+   // A refusal before the first word is no answer, and uses up no allowance.
+   if(stopped&&!answer)await release();
+   await note({outcome,code,usage,refusal:reader.refusal,answer});
   };
-  async function* stream(){
+  // The answer as it arrives.
+  async function* parts(){
    const body=response.body.getReader();
    try{
     for(;;){
      let timer;
      const idle=new Promise(resolve=>{timer=setTimeout(()=>resolve({idle:true}),self.idleMs);});
      const part=await Promise.race([body.read(),idle]).finally(()=>clearTimeout(timer));
-     if(part.idle||part.done||self.services.now()>deadline)break;
-     reader.push(part.value);
-     if(!mask){yield part.value;continue;}
-     const out=mask.push(part.value);if(out?.byteLength)yield out;
+     if(part.idle||part.done||self.services.now()>deadline){ending=part.idle?'upstream_silent':part.done?'upstream_stopped':'time_limit';break;}
+     yield part.value;
     }
-    const rest=mask?.end();if(rest?.byteLength)yield rest;
-   }finally{stop();await body.cancel().catch(()=>{});await finish();}
+   }catch(error){if(!signal?.aborted)ending='upstream_stopped';throw error;}
+   finally{stop();await body.cancel().catch(()=>{});}
   }
-  return {status:200,contentType:shape.contentType?.(payload.stream===true)||response.headers.get('content-type')||(payload.stream?'text/event-stream':'application/json'),stream:stream()};
+  async function* stream(){
+   try{
+    for await(const part of parts()){
+     const read=reader.push(part),out=mask&&read?mask.push(read):read;if(out?.byteLength)yield out;
+    }
+    const last=reader.rest(),out=mask&&last?mask.push(last):last;if(out?.byteLength)yield out;
+    const rest=mask?.end();if(rest?.byteLength)yield rest;
+   }finally{await finish();}
+  }
+  const contentType=shape.contentType?.(payload.stream===true)||response.headers.get('content-type')||(payload.stream?'text/event-stream':'application/json');
+  // An answer that is not streamed is held until it is whole in any case. Here it is looked at before the caller gets a
+  // status: a refusal can come as one, with HTTP 200, and one that is not whole is no answer.
+  if(watched&&payload.stream!==true){
+   try{for await(const part of parts()){reader.push(part);mask.push(part);}}catch{}
+   const usage=reader.end(),[outcome,code]=result();
+   if(outcome!=='answered'){
+    leave();await release();await note({outcome,code,usage,refusal:reader.refusal,answer:reader.answer});
+    if(outcome==='refused')fail(REFUSED.message,400,REFUSED.code);
+    fail('模型服务暂时不可用，请稍后再试',502,'ai_upstream_error');
+   }
+   await finish(usage);
+   const whole=mask.end();
+   return {status:200,contentType,stream:(async function*(){if(whole?.byteLength)yield whole;})()};
+  }
+  return {status:200,contentType,stream:stream()};
  }
+}
+// What a caller is told when an upstream did not answer: the message, the status and the code.
+function declined(status,detail,quota,own){
+ if(own)return [detail.message||'模型服务拒绝了这次请求',[400,401,403,404,429].includes(status)?status:502,status===401?'ai_own_key_rejected':'ai_upstream_error'];
+ // The site's upstream token carries the site's budget; the upstream refuses once it is spent.
+ if(status===402||status===429||quota)return ['本站的额度已用尽，请稍后再来',429,'ai_site_budget'];
+ // The upstream's own words may name its model; a site's caller gets the plain reason only.
+ if([400,404,413,422].includes(status))return [status===413||/context_length|too long|maximum context/i.test(detail.code+' '+detail.message)?'内容太长，请缩短后再试':'模型服务拒绝了这次请求',400,'ai_request_rejected'];
+ return ['模型服务暂时不可用，请稍后再试',502,status===401||status===403?'ai_upstream_rejected':'ai_upstream_error'];
 }
 // What an upstream said when it refused, cut short and never passed on whole.
 async function refusal(response){
  let text='';try{text=(await response.text()).slice(0,65536);}catch{}
  let value;try{value=JSON.parse(text);}catch{value=null;}
  const error=value&&typeof value.error==='object'&&value.error?value.error:value||{};
- const message=typeof error.message==='string'?error.message.slice(0,300):'',code=typeof error.code==='string'?error.code:typeof error.type==='string'?error.type:'';
- return {message,code};
+ const message=typeof error.message==='string'?error.message.slice(0,300):'',type=typeof error.type==='string'?error.type:'',code=typeof error.code==='string'?error.code:type;
+ return {message,code,type};
 }
-module.exports={SiteAi,settings,platformSettings,PLATFORMS,prepare,UsageReader,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,FORMATS,DEFAULTS};
+module.exports={SiteAi,settings,platformSettings,PLATFORMS,prepare,UsageReader,AnswerWatch,ModelNameMask,reportedModel,fromMessages,MessagesStream,MessagesWhole,errorBody,FORMATS,DEFAULTS,REFUSED};

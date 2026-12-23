@@ -210,6 +210,9 @@ class SiteAccounts{
  // `changed(accountId)` is told when a client's sign-in of the account has ended, so that its open streams hear of it (site-events.cjs).
  constructor(store,services,{mailer=null,connects={linuxdo:new LinuxdoConnect()},changed=()=>{}}={}){this.store=store;this.db=store.db;this.services=services;this.mailer=mailer;this.connects=connects;this.changed=changed;}
  audit(orgId,actor,action,payload){return x(this.db,'INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,$4,$5::jsonb)',orgId,randomUUID(),actor,action,JSON.stringify(payload));}
+ // A row for what a user did, not the owner. For a site that keeps compliance records (site-compliance.cjs) it says from
+ // which address and port as well.
+ trail(c,actor,action,payload){return this.audit(c.orgId,actor,action,c.compliance?{...payload,ip:c.clientIp,port:c.clientPort}:payload);}
 
  // Owner settings: which pool a site's accounts live in, and whether visitors may register.
  async save(ctx,siteId,input){
@@ -256,6 +259,8 @@ class SiteAccounts{
    (SELECT count(*)::integer FROM rssd_account_sessions s WHERE s."accountId"=a.id AND s."revokedAt" IS NULL AND s.expires>$3) AS sessions
    FROM rssd_accounts a WHERE a."orgId"=$1 AND `;
   const now=this.services.now(),found=rows=>rows.map(row=>({...row,memberships:row.memberships.map(item=>membershipRow(item,now)),notices:row.notices.map(noticeRow)}));
+  // By its id, from a record that names it so (site-compliance.cjs). None, once the account was deleted.
+  if(query?.id!==undefined)return {accounts:found(await q(this.db,select+'a.id=$2',ctx.orgId,p.id(query.id,'account'),now))};
   // An account that signs in with a platform may have no address: it is found by its name or its number there.
   if(query?.platform!==undefined){
    if(!IDENTITY_PLATFORMS.includes(query.platform)||typeof query.name!=='string'||!query.name.trim()||query.name.length>100)fail('Invalid identity',400,'invalid_request');
@@ -437,8 +442,35 @@ class SiteAccounts{
  // The account as its own page and its clients are told of it: the same in `session`, in both answers of `token`
  // and in `me`. `identities`: the platforms it is linked to. An account made by a platform sign-in has no address
  // until its owner adds one: `email` is then null, and `identities` is what names it. `membership`: what the
- // account holds on this site, or null. Another site of the pool has its own answer.
- async told(siteId,account,db=this.db){return {...shown(account),identities:await this.identitiesOf(account.id,db),membership:await this.membership(siteId,account.id,db)};}
+ // account holds on this site, or null. `improve`: whether this site may keep its conversations to improve the site's
+ // AI (see improve). Another site of the pool has its own answer to both.
+ async told(siteId,account,db=this.db){return {...shown(account),identities:await this.identitiesOf(account.id,db),membership:await this.membership(siteId,account.id,db),improve:await this.improving(siteId,account.id,db)};}
+ async improving(siteId,accountId,db=this.db){return !await one(db,'SELECT 1 AS off FROM rssd_account_improve_off WHERE "siteId"=$1 AND "accountId"=$2',siteId,accountId);}
+ // The account behind a request that a page of the site and a client may both make: the page signed in and with its
+ // token, the client with its access token.
+ async either(c,headers,cookies){
+  if(typeof headers?.authorization==='string'&&/^Bearer /i.test(headers.authorization))return {fromClient:true,account:await this.bearer(c,c.config.pool,headers)||fail('登录已过期',401,'account_token_invalid')};
+  this.page(c,headers,cookies);
+  return {fromClient:false,account:await this.signedIn(c,c.config.pool,cookies)||fail('请先登录',401,'account_sign_in_required')};
+ }
+ // Whether the site may keep the account's conversations to improve its AI. It may until the account says no, as the
+ // site's notice tells, and only the "no" is on record (rssd_account_improve_off). Saying no deletes what was kept.
+ // `notice` is the version of the notice the switch was shown beside; it goes to the audit trail. Copies for security
+ // review are not among it (site-compliance.cjs).
+ async improve(siteId,headers,cookies,body){
+  const c=await this.context(siteId,headers),{fromClient,account}=await this.either(c,headers,cookies);
+  const input=fields(body,['agree','notice']),notice=noticeVersion(input.notice),agree=input.agree;
+  if(typeof agree!=='boolean')fail('请求格式不正确',400,'account_invalid_request');
+  await this.limit(this.pool(c),'account:improve:'+account.id,30,HOUR);
+  // Under the account's lock, which an answer that is just being kept waits for or holds (site-ai.cjs, `keep`).
+  const {changed,deleted}=await this.locked(account.id,async db=>{
+   if(agree)return {changed:await x(db,'DELETE FROM rssd_account_improve_off WHERE "siteId"=$1 AND "accountId"=$2',siteId,account.id)};
+   const deleted=Number(await x(db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',siteId,c.hash('usage:account:'+account.id)));
+   return {deleted,changed:await x(db,`INSERT INTO rssd_account_improve_off ("siteId","accountId",at) SELECT $1,a.id,$3::timestamptz FROM rssd_accounts a WHERE a.id=$2 ON CONFLICT DO NOTHING`,siteId,account.id,new Date(this.services.now()).toISOString())};
+  });
+  if(changed)await this.trail(c,'account:'+account.id,'account.improve',{accountId:account.id,poolId:c.config.pool,siteId,agree,...(agree?{}:{deleted}),...(notice===undefined?{}:{notice}),...(fromClient?{clientId:account.clientId}:{})});
+  return {body:{improve:agree}};
+ }
 
  // --- codes by mail ---------------------------------------------------
 
@@ -478,7 +510,7 @@ class SiteAccounts{
    await this.services.giveBack(pool,'account:mail:wait:'+purpose+':'+address);await this.services.giveBack(pool,'account:mail:email:'+address);
    fail('邮件没有发出，请稍后再试',502,'account_mail_failed');
   }
-  await this.audit(c.orgId,account?'account:'+account.id:'visitor','account.email-code',{poolId:c.config.pool,siteId,purpose,...(account?{accountId:account.id}:{})});
+  await this.trail(c,account?'account:'+account.id:'visitor','account.email-code',{poolId:c.config.pool,siteId,purpose,...(account?{accountId:account.id}:{})});
   return sent;
  }
  codeHash(c,address,purpose,code){return p.hash('account-email-code:'+c.orgId+':'+c.config.pool+':'+address+':'+purpose+':'+code);}
@@ -508,7 +540,7 @@ class SiteAccounts{
   const id=randomUUID(),hash=await hashPassword(secret),made=await x(this.db,`INSERT INTO rssd_accounts (id,"orgId","poolId",email,"passwordHash","createdSiteId","emailVerifiedAt") VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz)
    ON CONFLICT ("orgId","poolId",email) DO NOTHING`,id,c.orgId,c.config.pool,address,hash,siteId,codes?new Date(this.services.now()).toISOString():null);
   if(!made)fail('这个邮箱已经注册，请直接登录',409,'account_email_taken');
-  await this.audit(c.orgId,'account:'+id,'account.register',{accountId:id,poolId:c.config.pool,siteId,confirmed:codes});
+  await this.trail(c,'account:'+id,'account.register',{accountId:id,poolId:c.config.pool,siteId,confirmed:codes});
   return {sessionCookie:await this.open(c,{id},hash,{notice}),body:{signedIn:true,account:{email:address}}};
  }
  async signIn(siteId,headers,cookies,body){
@@ -527,7 +559,7 @@ class SiteAccounts{
   if(!account||!matches||account.status!=='active')fail('邮箱或密码不正确',401,'account_sign_in_failed');
   await Promise.all(keys.map(key=>this.services.giveBack(pool,key)));
   const sessionCookie=await this.open(c,account,account.passwordHash,{notice});
-  await this.audit(c.orgId,'account:'+account.id,'account.sign-in',{accountId:account.id,poolId:c.config.pool,siteId});
+  await this.trail(c,'account:'+account.id,'account.sign-in',{accountId:account.id,poolId:c.config.pool,siteId});
   return {sessionCookie,body:{signedIn:true,account:shown(account)}};
  }
  async signOut(siteId,headers,cookies){
@@ -541,7 +573,7 @@ class SiteAccounts{
   await x(this.db,'UPDATE rssd_accounts SET "passwordHash"=$2 WHERE id=$1',accountId,hash);
   // Whoever held a session or a token before the change loses it.
   await this.revokeAll(accountId);
-  await this.audit(c.orgId,'account:'+accountId,action,{accountId,poolId:c.config.pool,siteId});
+  await this.trail(c,'account:'+accountId,action,{accountId,poolId:c.config.pool,siteId});
   return hash;
  }
  async changePassword(siteId,headers,cookies,body){
@@ -603,21 +635,18 @@ class SiteAccounts{
     AND NOT EXISTS (SELECT 1 FROM rssd_accounts b WHERE b."orgId"=a."orgId" AND b."poolId"=a."poolId" AND b.email=$2)`,account.id,address,hash,codes?new Date(this.services.now()).toISOString():null);
   }catch(error){if(!await taken())throw error;}
   if(!made)fail('这个邮箱已经注册',409,'account_email_taken');
-  await this.audit(c.orgId,'account:'+account.id,'account.credentials',{accountId:account.id,poolId:c.config.pool,siteId,confirmed:codes});
+  await this.trail(c,'account:'+account.id,'account.credentials',{accountId:account.id,poolId:c.config.pool,siteId,confirmed:codes});
   return {body:{signedIn:true,account:{email:address,identities:await this.identitiesOf(account.id)}}};
  }
 
  // The visitor deletes their own account, from the site's page (signed in, with the page's token) or from a
  // client (its access token). Either way the password is asked again; an account that has none must have signed
  // in with its platform within the last ten minutes, on the site's page. The account is gone for every site of
- // its pool: its row, its sessions and client sign-ins, its platform identities, its memberships, its codes and the codes mailed to its address, and the
- // conversations the AI relay kept of it. What the relay counted stays, under the account's id, which now names nobody; so does the audit trail.
+ // its pool: its row, its sessions and client sign-ins, its platform identities, its memberships, its codes and the codes mailed to its address, and what
+ // the AI relay kept of its conversations, for whichever reason. What the relay counted stays, under the account's id, which now names nobody. So do the
+ // audit trail and, from a site that keeps compliance records, the refused requests and the calls: they go when their period is over (site-records.cjs).
  async deleteAccount(siteId,headers,cookies,body){
-  const c=await this.context(siteId,headers),fromClient=typeof headers?.authorization==='string'&&/^Bearer /i.test(headers.authorization);
-  let account;
-  if(fromClient){account=await this.bearer(c,c.config.pool,headers);if(!account)fail('登录已过期',401,'account_token_invalid');}
-  else{this.page(c,headers,cookies);account=await this.signedIn(c,c.config.pool,cookies);if(!account)fail('请先登录',401,'account_sign_in_required');}
-  const input=fields(body,['password']);
+  const c=await this.context(siteId,headers),{fromClient,account}=await this.either(c,headers,cookies),input=fields(body,['password']);
   // Counted with password changes: both check the password of a signed-in account.
   await this.limit(this.pool(c),'account:password:'+account.id,10,15*MINUTE);
   const stored=await one(this.db,'SELECT "passwordHash",email FROM rssd_accounts WHERE id=$1',account.id);
@@ -638,12 +667,13 @@ class SiteAccounts{
    // A membership is not carried over to an account made afterwards, even one with the same address.
    await x(db,'DELETE FROM rssd_account_memberships WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_account_email_codes WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3',c.orgId,c.config.pool,stored.email);
-   // With its row go the versions of the notice it agreed to, its devices on every site of the pool, those it removed,
-   // the envelopes that wait for them or were sent by them, and what storage holds for it (ON DELETE CASCADE, schema.sql).
+   // With its row go the versions of the notice it agreed to, whether it had turned improving off, the copies for security
+   // review, its devices on every site of the pool, those it removed, the envelopes that wait for them or were sent by
+   // them, and what storage holds for it (ON DELETE CASCADE, schema.sql).
    await x(db,'DELETE FROM rssd_accounts WHERE id=$1',account.id);
   });
   this.changed(account.id);
-  await this.audit(c.orgId,'account:'+account.id,'account.delete',{accountId:account.id,poolId:c.config.pool,siteId,...(fromClient?{clientId:account.clientId}:{})});
+  await this.trail(c,'account:'+account.id,'account.delete',{accountId:account.id,poolId:c.config.pool,siteId,...(fromClient?{clientId:account.clientId}:{})});
   return {...(fromClient?{}:{clearCookie:cookieName(siteId)}),body:{deleted:true,signedIn:false,account:null}};
  }
 
@@ -722,21 +752,21 @@ class SiteAccounts{
      if(await find())fail(`这个 ${connect.name} 账号已经绑定了本站的另一个账号`,409,'account_identity_taken');
      fail(`这个账号已经绑定了另一个 ${connect.name} 账号`,409,'account_identity_exists');
     }
-    await this.audit(c.orgId,'account:'+me.id,'account.identity-link',{accountId:me.id,...told});
+    await this.trail(c,'account:'+me.id,'account.identity-link',{accountId:me.id,...told});
     return {};
    }
    // The same person, again: a new session in place of the old, which shows a sign-in with the platform just now.
    await seen();
    const sessionCookie=await this.open(c,{id:me.id},mapped.passwordHash,{via:platform,notice});
    await x(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1`,me.sessionId);
-   await this.audit(c.orgId,'account:'+me.id,'account.identity-sign-in',{accountId:me.id,...told});
+   await this.trail(c,'account:'+me.id,'account.identity-sign-in',{accountId:me.id,...told});
    return {sessionCookie};
   }
   if(mapped){
    if(mapped.status!=='active')fail('这个账号无法登录',403,'account_sign_in_failed');
    await seen();
    const sessionCookie=await this.open(c,{id:mapped.accountId},mapped.passwordHash,{via:platform,notice});
-   await this.audit(c.orgId,'account:'+mapped.accountId,'account.identity-sign-in',{accountId:mapped.accountId,...told});
+   await this.trail(c,'account:'+mapped.accountId,'account.identity-sign-in',{accountId:mapped.accountId,...told});
    return {sessionCookie};
   }
   // Nobody yet: an account with no address and no password, which gets back in the same way it came.
@@ -752,7 +782,7 @@ class SiteAccounts{
    return true;
   });
   if(!made){await Promise.all(keys.map(item=>this.services.giveBack(c,item)));fail(`${connect.name} 登录没有完成，请再试一次`,409,'account_identity_failed');}
-  await this.audit(c.orgId,'account:'+id,'account.identity-register',{accountId:id,...told});
+  await this.trail(c,'account:'+id,'account.identity-register',{accountId:id,...told});
   return {sessionCookie:await this.open(c,{id},null,{via:platform,notice})};
  }
 
@@ -786,7 +816,7 @@ class SiteAccounts{
    SELECT $1,s."accountId",'client',$3,$4,$5::jsonb FROM rssd_account_sessions s WHERE s.id=$2 AND s."revokedAt" IS NULL`,randomUUID(),account.sessionId,p.hash(code),now+CLIENT_CODE_MS,
    JSON.stringify({siteId,clientId:client.id,redirectUri:input.redirectUri,challenge:input.codeChallenge})));
   if(!made)fail('请先登录',401,'account_sign_in_required');
-  await this.audit(c.orgId,'account:'+account.id,'account.client-authorize',{accountId:account.id,poolId:c.config.pool,siteId,clientId:client.id});
+  await this.trail(c,'account:'+account.id,'account.client-authorize',{accountId:account.id,poolId:c.config.pool,siteId,clientId:client.id});
   const callback=new URL(input.redirectUri);callback.searchParams.set('code',code);callback.searchParams.set('state',input.state);
   return {body:{callback:callback.toString()}};
  }
@@ -822,7 +852,7 @@ class SiteAccounts{
   // Outside the transaction, so that a wrong attempt still leaves the code spent.
   if(!account)fail(...GRANT);
   await this.prune(account.id,now);
-  await this.audit(c.orgId,'account:'+account.id,'account.client-sign-in',{accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId});
+  await this.trail(c,'account:'+account.id,'account.client-sign-in',{accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId});
   return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:await this.told(siteId,account)}};
  }
  // A refresh replaces both tokens. Its answer may never reach the client, or the request may be late and come after
@@ -869,7 +899,7 @@ class SiteAccounts{
   if(done.replayed){
    const {id,clientId}=done.replayed;
    await this.ended(id);
-   await this.audit(c.orgId,'account:'+id,'account.client-token-replayed',{accountId:id,poolId:c.config.pool,siteId,clientId});
+   await this.trail(c,'account:'+id,'account.client-token-replayed',{accountId:id,poolId:c.config.pool,siteId,clientId});
   }
   if(done.late)fail('登录刚刚刷新过，请稍后再试',429,'account_rate_limited');
   // The sign-in of a device that was removed is told so, whichever of its refresh tokens it shows.

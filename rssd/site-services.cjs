@@ -4,7 +4,8 @@
 // its own settings in one rssd_site_services row per site. The services are the
 // AI relay (site-ai.cjs), accounts (site-accounts.cjs, with site-devices.cjs and
 // site-events.cjs), the device relay (site-relay.cjs) and storage (site-storage.cjs).
-// How long what they record is kept is one setting for all of them (site-records.cjs).
+// How long what they record is kept is one setting for all of them (site-records.cjs), and what the AI relay records
+// for a site that keeps compliance records is in site-compliance.cjs.
 // The guestbook predates this file and keeps its own tables and credential.
 const {createHmac,randomBytes,timingSafeEqual}=require('node:crypto');
 const {isIP}=require('node:net');
@@ -59,7 +60,7 @@ class SiteServices{
  async row(ctx,id,name){admin(ctx);return one(this.db,'SELECT * FROM rssd_site_services WHERE "siteId"=$1 AND service=$2 AND "orgId"=$3',siteId(id),service(name),ctx.orgId);}
  async list(ctx){
   admin(ctx);
-  const sites=await q(this.db,'SELECT "siteId",home,timezone,"updatedAt" FROM rssd_site_access WHERE "orgId"=$1 ORDER BY "siteId"',ctx.orgId);
+  const sites=await q(this.db,'SELECT "siteId",home,timezone,compliance,"updatedAt" FROM rssd_site_access WHERE "orgId"=$1 ORDER BY "siteId"',ctx.orgId);
   const services=await q(this.db,'SELECT "siteId",service,"workspaceId",config,enabled,"updatedAt" FROM rssd_site_services WHERE "orgId"=$1 ORDER BY "siteId",service',ctx.orgId);
   return {sites,services};
  }
@@ -82,20 +83,28 @@ class SiteServices{
   return rows.map(row=>({siteId:row.siteId,hash:this.hashOf(orgId,row.siteId,row.sealedSecret)}));
  }
  // A public request: only the site's reverse proxy holds the credential and
- // may state the visitor's address.
+ // may state the visitor's address, and the port it came from where the proxy is set up to say it.
  async authorized(id,name,headers){
-  const row=await one(this.db,`SELECT a."orgId",a.home,a.timezone,a."proxyTokenHash",a."sealedSecret",s.config,s.enabled,s."workspaceId"
+  const row=await one(this.db,`SELECT a."orgId",a.home,a.timezone,a.compliance,a."proxyTokenHash",a."sealedSecret",s.config,s.enabled,s."workspaceId"
    FROM rssd_site_access a LEFT JOIN rssd_site_services s ON s."siteId"=a."siteId" AND s.service=$2 WHERE a."siteId"=$1`,siteId(id),service(name));
   if(!row||!row.enabled||!equal(row.proxyTokenHash,p.hash(String(headers['x-rssd-site-token']||''))))p.fail('Service unavailable',403,'service_unavailable');
   const clientIp=headers['x-rssd-client-ip'];if(typeof clientIp!=='string'||!isIP(clientIp))p.fail('Trusted site proxy required',403,'service_unavailable');
-  const hash=this.hashOf(row.orgId,id,row.sealedSecret);
-  return {siteId:id,orgId:row.orgId,workspaceId:row.workspaceId,home:row.home,timezone:row.timezone,config:row.config,hash,cookieName:'__Host-rssd-visitor-'+id,day:dayIn(row.timezone)(this.now()),clientIp};
+  const hash=this.hashOf(row.orgId,id,row.sealedSecret),port=headers['x-rssd-client-port'],clientPort=/^[1-9]\d{0,4}$/.test(port||'')&&Number(port)<65536?Number(port):null;
+  return {siteId:id,orgId:row.orgId,workspaceId:row.workspaceId,home:row.home,timezone:row.timezone,config:row.config,hash,cookieName:'__Host-rssd-visitor-'+id,day:dayIn(row.timezone)(this.now()),clientIp,clientPort,
+   // Whether this site keeps compliance records (site-compliance.cjs).
+   compliance:row.compliance===true};
  }
  // When the site's day of a request ends: the first instant of its next day. It is looked for, not
  // worked out, because a day is not 24 hours long where the clocks change.
  dayEnds(context){
   const day=dayIn(context.timezone);let low=this.now(),high=low+2*DAY;
   while(high-low>1){const middle=low+Math.floor((high-low)/2);if(day(middle)<=context.day)low=middle;else high=middle;}
+  return high;
+ }
+ // And when a day (YYYY-MM-DD) begins in a timezone.
+ dayStarts(timezone,date){
+  const day=dayIn(timezone),noon=Date.parse(date+'T12:00:00Z');let low=noon-2*DAY,high=noon+2*DAY;
+  while(high-low>1){const middle=low+Math.floor((high-low)/2);if(day(middle)<date)low=middle;else high=middle;}
   return high;
  }
  visitor(context,cookies){const [v,sig]=String(cookies?.[context.cookieName]||'').split('.');return /^[a-f0-9]{48}$/.test(v||'')&&equal(sig,context.hash('cookie:'+v))?v:null;}
