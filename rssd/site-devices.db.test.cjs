@@ -1,7 +1,8 @@
 'use strict';
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
-const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
-const {open,setup,beside,prompt,refused,device,bytes,messageId,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
+const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {challengeOf}=require('./site-accounts.cjs');
+const {open,setup,beside,prompt,refused,device,bytes,messageId,drain,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
 let base;
 before(async()=>{base=await open();});
 after(async()=>{if(base)await base.close();});
@@ -328,6 +329,83 @@ test('a device goes with its sign-in, however the sign-in ends',async()=>{
  await f.accounts.save(f.owner,site.siteId,{settings:{clients:[{id:'other',name:'另一个',redirectUris:['other://sign-in']}]}});
  await refused(s.one.refresh(),'account_grant_invalid');
  assert.deepEqual(await left(s.user.accountId),{devices:1,envelopes:1});
+});
+
+test('where everybody has to agree to a new notice, the statement of the contract ends one site\'s sign-ins and touches nothing else',async()=>{
+ // As the contract has it, with what psql would put in place of its two variables.
+ const text=fs.readFileSync(path.join(__dirname,'SITE-SERVICES.md'),'utf8'),[statement]=text.split('```sql\n').slice(1).map(part=>part.split('```')[0]).filter(part=>part.includes(":'version'"));
+ const end=(siteId,version)=>base.pool.query(statement.replaceAll(":'site'",`'${siteId}'`).replaceAll(":'version'",`'${version}'`));
+ // Two sites of one pool and one of another. The same three people are on each, with a page, a client, a device,
+ // an envelope, an object, a membership and a code their client has not traded in yet.
+ const f=await start(),site=await f.site(),sister=await f.site(),apart=await f.site({pool:'others'}),people=['a','b','c'].map(name=>name+'-'+site.siteId+'@mail.example');
+ const scene=async(at,email)=>{
+  const user=await at.browser(email),mac=await user.signIn(),phone=await user.signIn(),d=device(),e=device();
+  await mac.register(d.record(1));await phone.register(e.record(1));await user.member();await phone.send({to:d.id,id:messageId(),ciphertext:bytes(32)});
+  await mac.write([{collection:'notes',id:'n1',base:0,ciphertext:bytes(40)}]);
+  const verifier='w'.repeat(43),granted=await f.accounts.authorize(at.siteId,user.headers,user.cookies,{clientId:'ime',redirectUri:'xsime://sign-in',codeChallenge:challengeOf(verifier),codeChallengeMethod:'S256',state:'state-0123456789'});
+  const code=new URL(granted.body.callback).searchParams.get('code');
+  return {user,mac,phone,d,trade:async()=>(await f.accounts.token(at.siteId,at.proxy(),{grantType:'authorization_code',code,codeVerifier:verifier,clientId:'ime',redirectUri:'xsime://sign-in'})).body,
+   page:async()=>(await f.accounts.session(at.siteId,user.headers,user.cookies)).body.signedIn};
+ };
+ const [here,there,far]=[[],[],[]];for(const email of people){here.push(await scene(site,email));there.push(await scene(sister,email));far.push(await scene(apart,email));}
+ // One more client of the second has signed out: that sign-in stays as it ended.
+ await (await here[1].user.signIn()).signOut();
+ // The first agreed to the earlier version here and to the new one on the sister site, the last to the new one here.
+ await f.accounts.agreed(site.siteId,here[0].user.accountId,'1',new Date(f.now()).toISOString());await f.accounts.agreed(sister.siteId,there[0].user.accountId,'2',new Date(f.now()).toISOString());
+ await f.accounts.agreed(site.siteId,here[2].user.accountId,'2',new Date(f.now()).toISOString());
+ const {stream}=await here[0].mac.listen(),{stream:kept}=await there[0].mac.listen();drain(stream);drain(kept);
+ // Every row of every table there is, but for the trail, which only grows.
+ const everything=async()=>{
+  const all={};for(const {name} of await rows(`SELECT relname AS name FROM pg_class WHERE relkind='r' AND relname LIKE 'rssd%' AND relname<>'rssd_audit' AND relnamespace='public'::regnamespace ORDER BY 1`))all[name]=(await rows(`SELECT to_jsonb(t) AS row FROM ${name} t`)).map(item=>JSON.stringify(item.row)).sort();
+  return all;
+ };
+ await rows('UPDATE rssd_account_sessions SET "deviceName"=$1 WHERE kind=$2 AND "revokedAt" IS NULL','书房的电脑','client');
+ const was=await everything();await end(site.siteId,'2');const is=await everything();
+ // Gone or changed: the three sign-ins each of the first two had here, and their codes, the one that was used included.
+ const lost=Object.fromEntries(Object.entries(was).map(([name,list])=>[name,list.filter(row=>!is[name].includes(row)).map(row=>JSON.parse(row))]).filter(([,list])=>list.length));
+ assert.deepEqual(Object.keys(lost),['rssd_account_codes','rssd_account_sessions']);
+ const theirs=here.slice(0,2).map(one=>one.user.accountId).sort();
+ assert.deepEqual(lost.rssd_account_codes.map(row=>[row.accountId,row.kind,row.details.siteId]).sort(),[...theirs,here[1].user.accountId].sort().map(id=>[id,'client',site.siteId]));
+ assert.deepEqual(lost.rssd_account_sessions.map(row=>[row.accountId,row.kind,row.siteId,row.revokedAt]).sort(),theirs.flatMap(id=>['client','client','web'].map(kind=>[id,kind,site.siteId,null])));
+ // As wherever a sign-in ends, the name its device gave goes at once.
+ assert.deepEqual(await rows('SELECT DISTINCT "deviceName" FROM rssd_account_sessions WHERE "revokedAt" IS NOT NULL AND "accountId"=ANY($1::text[])',theirs),[{deviceName:null}]);
+ for(const [name,list] of Object.entries(is))assert.equal(list.length,was[name].length-(name==='rssd_account_codes'?3:0),name);
+ assert.deepEqual((await trail(f,'account.revoke')).map(row=>[row.actor,row.payload.accountId,row.payload.poolId,row.payload.siteId,row.payload.sessions]).sort(),theirs.map(id=>['owner',id,'readers',site.siteId,3]));
+
+ // Neither of the two is signed in here any more, on the page or in a client, and a code from before is no good.
+ for(const one of here.slice(0,2)){
+  assert.equal(await one.page(),false);await refused(one.mac.devices(),'account_token_invalid',401);await refused(one.mac.refresh(),'account_grant_invalid',400);await refused(one.trade(),'account_grant_invalid',400);
+ }
+ // Whoever has agreed to the new version still is, and so is everybody on the other sites.
+ for(const one of [here[2],...there,...far]){assert.equal(await one.page(),true);assert.equal((await one.mac.devices()).length,2);await one.phone.refresh();assert((await one.trade()).accessToken);}
+ // The timer clears what those sign-ins leave, and the stream that was open hears of it.
+ await f.events.tick();assert.deepEqual(drain(stream),[['end',{reason:'signed_out'}]]);assert.deepEqual(drain(kept).filter(([event])=>event==='end'),[]);
+ await f.devices.sweep();await f.relay.sweep();
+ const left=async(table,siteId)=>(await rows(`SELECT "accountId" FROM ${table} WHERE "siteId"=$1`,siteId)).map(row=>row.accountId).sort();
+ const own=(list,times=1)=>list.flatMap(one=>Array(times).fill(one.user.accountId)).sort();
+ assert.deepEqual([await left('rssd_account_devices',site.siteId),await left('rssd_relay_envelopes',site.siteId)],[own([here[2]],2),own([here[2]])]);
+ for(const [at,list] of [[sister,there],[apart,far]])assert.deepEqual([await left('rssd_account_devices',at.siteId),await left('rssd_relay_envelopes',at.siteId)],[own(list,2),own(list)]);
+
+ // They sign in again, agreeing to the new version: the same device registers, and what was stored is there.
+ const one=here[0];await f.accounts.signIn(site.siteId,one.user.headers,one.user.cookies,{email:people[0],password:PASSWORD,notice:'2'}).then(result=>{one.user.cookies[result.sessionCookie.name]=result.sessionCookie.value;});
+ const again=await one.user.signIn();await again.register(one.d.record(1));assert.deepEqual((await again.changes({after:'0'})).changes.map(item=>item.id),['n1']);
+ // Run again, it ends what has begun without that version since, and nobody else's.
+ const late=await site.browser(people[1]);await end(site.siteId,'2');
+ assert.equal((await f.accounts.session(site.siteId,late.headers,late.cookies)).body.signedIn,false);assert.equal(await one.page(),true);assert.equal(await here[2].page(),true);assert.equal((await again.devices()).length,1);
+ assert.deepEqual((await trail(f,'account.revoke')).map(row=>row.payload.sessions).sort(),[1,3,3]);
+});
+
+test('a client that trades its code in while a site\'s sign-ins are ended is not signed in around it',async()=>{
+ const text=fs.readFileSync(path.join(__dirname,'SITE-SERVICES.md'),'utf8'),[statement]=text.split('```sql\n').slice(1).map(part=>part.split('```')[0]).filter(part=>part.includes(":'version'"));
+ const f=await start(),site=await f.site(),user=await site.browser(),other=await beside(base.pool);
+ try{
+  // Somebody trades a code in: the account is held, and its sign-in is there a moment later.
+  await other.query('SELECT id FROM rssd_accounts WHERE id=$1 FOR UPDATE',user.accountId);
+  const ending=base.pool.query(statement.replaceAll(":'site'",`'${site.siteId}'`).replaceAll(":'version'","'2'"));await other.blocked();
+  await other.query(`INSERT INTO rssd_account_sessions (id,"accountId","siteId",kind,"tokenHash",expires) VALUES ($1,$2,$3,'client',$1,$4)`,'late-'+site.siteId,user.accountId,site.siteId,f.now()+DAY);
+  await other.end('COMMIT');await ending;
+ }finally{await other.end();}
+ assert.deepEqual(await rows('SELECT kind FROM rssd_account_sessions WHERE "siteId"=$1 AND "revokedAt" IS NULL',site.siteId),[]);
 });
 
 test('a sign-in that runs out of time, or makes way for newer ones, takes its device with it',async()=>{

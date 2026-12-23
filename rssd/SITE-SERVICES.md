@@ -579,6 +579,41 @@ and they go when the account is deleted.
 - A sign-in that is refused, linking a platform to an account that is signed
   in, and a client's own calls record nothing.
 
+Nobody who is signed in is asked again: a sign-in renews itself, and the box is
+ticked only at the next one. Where everybody has to agree to a new version, end
+the site's sign-ins once its page shows that version. There is no button for it.
+Whoever runs the Center does it in the database, with
+`psql -v ON_ERROR_STOP=1 -v site=SITE -v version=VERSION`:
+
+```sql
+BEGIN;
+-- Held from here on, so that no client of theirs signs in around what follows.
+CREATE TEMPORARY TABLE asked ON COMMIT DROP AS
+ SELECT a.id,a."orgId",a."poolId" FROM rssd_accounts a
+ WHERE EXISTS (SELECT 1 FROM rssd_account_sessions s WHERE s."accountId"=a.id AND s."siteId"=:'site' AND s."revokedAt" IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM rssd_account_notices n WHERE n."accountId"=a.id AND n."siteId"=:'site' AND n.version=:'version')
+ ORDER BY a.id FOR UPDATE OF a;
+DELETE FROM rssd_account_codes k USING asked WHERE k."accountId"=asked.id AND k.kind='client' AND k.details->>'siteId'=:'site';
+WITH ended AS (
+ UPDATE rssd_account_sessions s SET "revokedAt"=CURRENT_TIMESTAMP,"deviceName"=NULL FROM asked
+ WHERE s."accountId"=asked.id AND s."siteId"=:'site' AND s."revokedAt" IS NULL RETURNING s."accountId")
+INSERT INTO rssd_audit ("orgId",id,actor,action,payload)
+ SELECT asked."orgId",gen_random_uuid()::text,'owner','account.revoke',
+  jsonb_build_object('accountId',asked.id,'poolId',asked."poolId",'siteId',:'site','sessions',count(*))
+ FROM ended JOIN asked ON asked.id=ended."accountId" GROUP BY asked.id,asked."orgId",asked."poolId";
+COMMIT;
+```
+
+It ends every sign-in on this site, the page's and the clients', of the accounts
+that have not agreed to that version there, and leaves an `account.revoke` in
+`rssd_audit` for each of them. Run again, it ends only what has begun without
+that version since: from a page that was still open, say. A client is told
+`account_token_invalid`, and `account_grant_invalid` when it refreshes, and has
+its user sign in again; its device registers as before. Within a minute the
+timer deletes the devices of those sign-ins and what waited for them at the
+relay, and an open stream of notifications ends. The pool's other sites are not
+touched, nor is anything else the Center holds of the accounts.
+
 ### Improving the site's AI
 
 A site with the AI setting `keepSignedIn` keeps the conversations of its signed-in
