@@ -111,6 +111,7 @@ function Found({ api, account, sites, onChanged }: { api: RssdApi; account: Row;
     {account.email ? linked && <p className="cp-muted">已绑定 {linked}</p>
       : <p className="cp-muted">这个账号没有邮箱和密码，只能用 LINUX DO 登录，所以没有重置码可发。本人可以在站点的账号页补上邮箱和密码。</p>}
     <p className="cp-muted">注册于 {when(account.createdAt)}（{account.createdSiteId}）· 最近登录 {when(account.lastSignInAt)} · 有效会话 {account.sessions} 个</p>
+    {account.notices?.length > 0 && <p className="cp-muted">同意过的隐私说明：{account.notices.map((item: Row) => `${item.siteId} 版本 ${item.version}（${when(item.firstAt)}）`).join('、')}</p>}
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {reset && <>
       <p className="cp-notice"><strong>重置码只显示这一次，24 小时内有效，只能用一次。</strong></p>

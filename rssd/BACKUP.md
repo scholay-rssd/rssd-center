@@ -69,7 +69,14 @@ Configuration is copied into every snapshot, so it must stay small.
 Do not include the backup state directory within any source directory. Article
 export requires the RSSD schema; enable it after installing the center migration.
 All Postiz databases and roles are dumped, including existing channel identities
-and receipts. Configuration is allowlisted. Article revisions are archived in
+and receipts. The contents of unlogged tables are left out
+(`--no-unlogged-table-data`). There is one such table, `rssd_relay_envelopes`:
+sealed messages that wait for a device, which are kept in no backup
+(`SITE-SERVICES.md`, The device relay). It is empty after a restore. Any other
+dump made of this database, by the host's own script or before a switch, needs
+the same option. It also needs an end, eight weeks at most: that is how long the
+sites' notices and `SITE-SERVICES.md` say deleted data can still be in a backup.
+Configuration is allowlisted. Article revisions are archived in
 incremental JSONL batches; media is content addressed. Every object is encrypted
 before upload. The recovery manifest records plaintext and ciphertext hashes.
 
@@ -90,8 +97,10 @@ its work folder and records `failed`. A run killed outright leaves its work
 folder behind; the next run, holding the lock, removes it before it starts.
 
 Completed recovery snapshots keep the newest `localKeep` (default 3) locally, and 14 daily plus 8 weekly
-copies on Drive. Remote expiry uses Drive trash. Historical article/media objects
-remain archived; retention never removes objects required by surviving snapshots.
+copies on Drive. An expired snapshot is deleted there for good, not moved to
+Drive's trash, which would hold it another 30 days, past those eight weeks.
+Historical article/media objects remain archived; retention never removes
+objects required by surviving snapshots.
 Uploads and receipts must pass remote size and MD5 checks before retention runs.
 A missing historical object or failed upload stops cleanup and leaves the last
 successful backup available. `status.json` contains a bounded health receipt;
@@ -126,6 +135,25 @@ and uploads, and start the matching RSSD image with `RSSD_DISPATCH_ENABLED=0` an
 `RSSD_POSTIZ_ORCHESTRATOR_ENABLED=0`. Verify works, revisions, destination identities
 and uncertain receipts before enabling either dispatcher. Do not run restored
 publishers while the original center is still writing to the same destinations.
+
+Client applications have gone on since the backup was made. Before the restored
+Center serves its sites, run these two in its database:
+
+```sql
+UPDATE rssd_storage_accounts SET rev=rev+1000000;
+DELETE FROM rssd_account_sessions;
+```
+
+The first moves every account's change number past the cursors that were handed
+out since. A client that stands ahead of its account would otherwise be told of
+nothing until the number has caught up, and miss those changes for good. The
+second signs everyone out: a sign-in that was ended since the backup, such as
+that of a device its owner removed, would otherwise be good again.
+
+What clients stored since the backup is not in it, and they are not told. The
+devices that have it keep it. An object comes back to the Center when one of
+them next changes it: that write is refused once with what the Center has, as
+any write is that another device was ahead of.
 # SQLite operational ledgers
 
 Add `sqlite` entries with a unique `label` and existing host `source` path for

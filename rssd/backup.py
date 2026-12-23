@@ -63,8 +63,8 @@ def run(command, **kwargs):
 
 class Drive:
     def __init__(self, config): self.config = config
-    def command(self, *args):
-        return [self.config.get('rclone', 'rclone'), '--config', self.config['rcloneConfig'], '--drive-use-trash=true', *args]
+    def command(self, *args, trash=True):
+        return [self.config.get('rclone', 'rclone'), '--config', self.config['rcloneConfig'], '--drive-use-trash=' + ('true' if trash else 'false'), *args]
     def path(self, key):
         if key.startswith('/') or '..' in pathlib.PurePosixPath(key).parts: raise ValueError('Invalid remote key')
         return self.config['remote'].rstrip('/') + '/' + key
@@ -92,7 +92,9 @@ class Drive:
             row = rows.get(source.name, {})
             if row.get('Size') != source.stat().st_size or remote_md5(row) != digest(source, 'md5'):
                 raise RuntimeError('Remote backup checksum verification failed')
-    def remove(self, key): run(self.command('deletefile', self.path(key)), stdout=subprocess.DEVNULL)
+    # For good: Drive's trash would hold an expired snapshot another 30 days, past the eight weeks that the sites'
+    # notices and SITE-SERVICES.md give as the longest deleted data stays in a backup.
+    def remove(self, key): run(self.command('deletefile', self.path(key), trash=False), stdout=subprocess.DEVNULL)
     def download(self, key, destination):
         run(self.command('copyto', self.path(key), str(destination)), stdout=subprocess.DEVNULL)
     def download_batch(self, keys, directory):
@@ -184,14 +186,15 @@ def snapshot(config, remote=None):
         with tempfile.TemporaryDirectory(prefix='partial-', dir=state) as temporary:
             work = pathlib.Path(temporary); os.chmod(work, 0o700)
             manifest = {'version': 1, 'createdAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'databases': [], 'files': [], 'objects': []}
-            # pg_dumpall includes database definitions and Postiz/Temporal roles.
+            # pg_dumpall includes database definitions and Postiz/Temporal roles. The contents of unlogged tables
+            # stay out: the device relay keeps the envelopes that wait for a device in one (SITE-SERVICES.md).
             for database in config['databases']:
                 label = database['label']
                 if not re.fullmatch(r'[a-z][a-z0-9-]{0,60}', label): raise ValueError('Invalid database label')
                 output = work / (label + '.sql')
                 with open(output, 'xb') as stream:
                     os.chmod(output, 0o600)
-                    run(['docker', 'exec', database['container'], 'sh', '-c', 'exec pg_dumpall -U "$POSTGRES_USER"'], stdout=stream)
+                    run(['docker', 'exec', database['container'], 'sh', '-c', 'exec pg_dumpall --no-unlogged-table-data -U "$POSTGRES_USER"'], stdout=stream)
                 manifest['databases'].append({'path': output.name, 'sha256': digest(output)})
             # The legacy labels budget remains an independent SQLite ledger.
             # Online backup includes committed WAL data without copying live files.

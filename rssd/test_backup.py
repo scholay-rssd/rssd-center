@@ -63,6 +63,19 @@ class BackupTests(unittest.TestCase):
                 finally: restored.close()
             finally: writer.close()
 
+    def test_database_dumps_leave_out_the_contents_of_unlogged_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory); remote_root = root / 'remote'; remote_root.mkdir(); commands = []
+            config = {'stateDirectory': str(root / 'state'), 'recipient': 'fixture',
+                      'databases': [{'label': 'postiz', 'container': 'fixture-postiz'}, {'label': 'temporal', 'container': 'fixture-temporal'}]}
+            def dump(command, **kwargs):
+                commands.append(command); kwargs['stdout'].write(b'-- fixture dump\n')
+            with patch.object(backup, 'encrypt', side_effect=plain_copy), patch.object(backup, 'run', side_effect=dump):
+                backup.snapshot(config, FixtureRemote(remote_root))
+            self.assertEqual([command[:3] for command in commands], [['docker', 'exec', 'fixture-postiz'], ['docker', 'exec', 'fixture-temporal']])
+            # What waits at the device relay is in such a table (rssd/schema.sql), and in no backup.
+            for command in commands: self.assertEqual(command[-1], 'exec pg_dumpall --no-unlogged-table-data -U "$POSTGRES_USER"')
+
     def test_article_versions_archive_only_new_rows_and_require_previous_batches(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory); remote_root = root / 'remote'; remote_root.mkdir(); remote = FixtureRemote(remote_root)
@@ -208,6 +221,12 @@ class BackupTests(unittest.TestCase):
             status = json.loads((root / 'state/status.json').read_text())
             self.assertEqual((status['state'], status['error']), ('failed', 'Interrupted'))
             self.assertFalse(list((root / 'state').glob('partial-*')))
+
+    def test_an_expired_snapshot_leaves_drive_for_good(self):
+        drive, commands = backup.Drive({'rcloneConfig': '/private/rclone.conf', 'remote': 'rssd-drive:RSSD-recovery'}), []
+        with patch.object(backup, 'run', side_effect=lambda command, **kwargs: commands.append(command)):
+            drive.remove('snapshots/20261001T033000Z.tar.age')
+        self.assertEqual(commands, [['rclone', '--config', '/private/rclone.conf', '--drive-use-trash=false', 'deletefile', 'rssd-drive:RSSD-recovery/snapshots/20261001T033000Z.tar.age']])
 
     def test_drive_batches_use_one_copy_and_check_every_file(self):
         with tempfile.TemporaryDirectory() as directory:

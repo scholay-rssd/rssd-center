@@ -1,13 +1,16 @@
 'use strict';
 // What every site service shares: the site's proxy credential, its visitor
 // cookie, and counters for limits. A service (site-ai.cjs is the first) keeps
-// its own settings in one rssd_site_services row per site.
+// its own settings in one rssd_site_services row per site. The services are the
+// AI relay (site-ai.cjs), accounts (site-accounts.cjs, with site-devices.cjs and
+// site-events.cjs), the device relay (site-relay.cjs) and storage (site-storage.cjs).
+// How long what they record is kept is one setting for all of them (site-records.cjs).
 // The guestbook predates this file and keeps its own tables and credential.
 const {createHmac,randomBytes,timingSafeEqual}=require('node:crypto');
 const {isIP}=require('node:net');
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{CredentialCipher}=require('./publisher.cjs');
 
-const SERVICES=['ai','account','storage'],DAY=86400000;
+const SERVICES=['ai','account','storage','relay'],DAY=86400000;
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
@@ -24,7 +27,7 @@ function timezone(value){try{new Intl.DateTimeFormat('en',{timeZone:value});}cat
 function dayIn(zone){const format=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'});return at=>format.format(new Date(at));}
 
 class SiteServices{
- constructor(store,{secret,now=Date.now}={}){this.store=store;this.db=store.db;this.cipher=new CredentialCipher(secret);this.now=now;}
+ constructor(store,{secret,now=Date.now}={}){this.store=store;this.db=store.db;this.cipher=new CredentialCipher(secret);this.now=now;this.turns=new Map();}
 
  // The owner registers a site once. The proxy credential is returned only
  // when it is created or replaced; the Center keeps its hash.
@@ -100,6 +103,14 @@ class SiteServices{
  csrf(context,visitor){return context.hash('csrf:'+visitor);}
  // Browser requests must come from the site's own pages with the visitor's token.
  sameSite(context,headers,visitor){return headers.origin===context.home&&Boolean(visitor)&&equal(headers['x-rssd-csrf'],this.csrf(context,visitor));}
+
+ // One at a time for a key: work that would only wait in the database for the same row. Here it waits without a
+ // connection. Sixty requests of one account at once would otherwise each hold one, and leave none to anybody else.
+ async inTurn(key,work){
+  const before=this.turns.get(key),mine=(async()=>{await before?.catch(()=>{});return work();})();
+  this.turns.set(key,mine);
+  try{return await mine;}finally{if(this.turns.get(key)===mine)this.turns.delete(key);}
+ }
 
  // Counters. Keys are stored hashed; a counter starts again once its window has passed.
  async take(context,key,max,windowMs,failure){

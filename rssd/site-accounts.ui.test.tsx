@@ -77,7 +77,7 @@ test('the owner opens the account service for a site in a pool that then stays f
 });
 
 test('the owner looks an account up by its address, ends its sessions, hands over a reset code and disables it',async()=>{
- const {api,calls}=center({pools:[{id:'readers',accounts:1,disabled:0,sites:['fixture']}],recent:[reader],sites:[{siteId:'fixture',account:{workspaceId:'research',enabled:true,settings:{pool:'readers',registration:true}}}]},[reader]);
+ const {api,calls}=center({pools:[{id:'readers',accounts:1,disabled:0,sites:['fixture']}],recent:[reader],sites:[{siteId:'fixture',account:{workspaceId:'research',enabled:true,settings:{pool:'readers',registration:true}}}]},[{...reader,notices:[{siteId:'fixture',version:'2',firstAt:'2026-12-16T04:00:00.000Z',lastAt:'2026-12-18T04:00:00.000Z'},{siteId:'fixture',version:'1',firstAt:'2026-12-14T02:00:00.000Z',lastAt:'2026-12-15T02:00:00.000Z'}]}]);
  render(<SiteAccounts api={api} registry={registry}/>);
  await screen.findByText('最近注册');expect(within(screen.getByText('fixture',{selector:'strong'}).closest('tr')!).getByText('1 个账号')).toBeTruthy();
  const form=screen.getByRole('form',{name:'查找账号'});
@@ -86,6 +86,8 @@ test('the owner looks an account up by its address, ends its sessions, hands ove
  fireEvent.change(within(form).getByLabelText('按邮箱查找账号'),{target:{value:'reader@mail.example'}});fireEvent.click(within(form).getByRole('button',{name:'查找'}));
  const card=await screen.findByRole('group',{name:'reader@mail.example（readers）'});
  expect(within(card).getByText(/有效会话 2 个/)).toBeTruthy();expect(card.textContent).not.toMatch(/密码[:：]|scrypt/);
+ // What notice they agreed to where, and since when. An account that agreed to none has no such line.
+ expect(within(card).getByText(`同意过的隐私说明：fixture 版本 2（${when('2026-12-16T04:00:00.000Z')}）、fixture 版本 1（${when('2026-12-14T02:00:00.000Z')}）`)).toBeTruthy();
  fireEvent.click(within(card).getByRole('button',{name:'退出所有会话'}));
  await screen.findByText('reader@mail.example 的 2 个会话已退出');
  const after=screen.getByRole('group',{name:'reader@mail.example（readers）'});

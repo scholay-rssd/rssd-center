@@ -84,7 +84,7 @@ test('a service is switched on only once it can work',async()=>{
 test('only the site\'s proxy reaches the service, and only the site\'s pages may ask',async()=>{
  const f=await setup(),b=await f.browser();
  assert.equal(b.session.cookie.name,'__Host-rssd-visitor-'+f.siteId);
- assert.deepEqual({...b.session.body,csrf:undefined},{csrf:undefined,signedIn:false,day:'2026-12-14',limit:3,remaining:3,windows:[{period:'day',limit:3,remaining:3,resetsAt:null}],ownKey:false});
+ assert.deepEqual({...b.session.body,csrf:undefined},{csrf:undefined,signedIn:false,day:'2026-12-14',limit:3,remaining:3,windows:[{period:'day',limit:3,remaining:3,resetsAt:null}],ownKey:false,disclosure:{model:null,filing:null}});
  // The site's models are not named to its visitors.
  assert(!JSON.stringify(b.session.body).includes('fast')&&!JSON.stringify(b.session.body).includes('deep'));
  await refused(f.ai.session(f.siteId,{'x-rssd-site-token':'wrong','x-rssd-client-ip':'203.0.113.7'},{}),'service_unavailable',403);
@@ -611,4 +611,32 @@ test('where signing in means agreeing, a signed-in caller\'s conversations are k
  assert.deepEqual(await f.ai.forgetAccount(f.owner,f.siteId,{accountId:'someone-else'}),{siteId:f.siteId,deleted:0});
  assert.deepEqual(await f.ai.forgetAccount(f.owner,f.siteId,{accountId:'account-1'}),{siteId:f.siteId,deleted:1});
  assert.equal((await kept()).length,0);
+});
+
+test('what the owner wrote for the site to show about its AI goes out with the session, and nothing else about the models does',async()=>{
+ const f=await setup(),b=await f.browser();
+ // Each part is null until the owner has written it.
+ assert.deepEqual(b.session.body.disclosure,{model:null,filing:null});
+ const saved=await f.ai.save(f.owner,f.siteId,{settings:{disclosedModel:'  示例大模型 ',disclosedFiling:'示例备案号 000000'}});
+ assert.deepEqual([saved.settings.disclosedModel,saved.settings.disclosedFiling],['示例大模型','示例备案号 000000']);
+ const session=async()=>(await f.ai.session(f.siteId,b.headers,b.cookies)).body;
+ assert.deepEqual((await session()).disclosure,{model:'示例大模型',filing:'示例备案号 000000'});
+ // It is text to show. The models requests are routed by are still not told, and the text does not have to be one of them.
+ assert.equal(/fast|deep/.test(JSON.stringify(await session())),false);
+ assert.equal(await read(await b.ask({model:'示例大模型'})),sse('好',{prompt_tokens:10,completion_tokens:20}));assert.equal(f.model.calls.at(-1).body.model,'fast');
+ // A client that has signed its user in reads the same.
+ const signedIn=await setup({settings:{disclosedModel:'示例大模型'},identify:async()=>({id:'account-1',client:true})});
+ assert.deepEqual((await signedIn.ai.session(signedIn.siteId,{...signedIn.proxy(),authorization:'Bearer user'},{})).body.disclosure,{model:'示例大模型',filing:null});
+ // A setting left out stays as it was. Null, or nothing but spaces, takes one back.
+ await f.ai.save(f.owner,f.siteId,{settings:{dailyAnonymous:5}});
+ assert.deepEqual((await session()).disclosure,{model:'示例大模型',filing:'示例备案号 000000'});
+ await f.ai.save(f.owner,f.siteId,{settings:{disclosedModel:null,disclosedFiling:'   '}});
+ assert.deepEqual((await session()).disclosure,{model:null,filing:null});
+ // One line of at most 100 characters each.
+ assert.equal((await f.ai.save(f.owner,f.siteId,{settings:{disclosedFiling:'号'.repeat(100)}})).settings.disclosedFiling.length,100);
+ for(const key of ['disclosedModel','disclosedFiling'])for(const bad of [5,true,[],{},'号'.repeat(101),'两\n行','制表\t符','\u007f'])
+  await refused(f.ai.save(f.owner,f.siteId,{settings:{[key]:bad}}),'invalid_request',400);
+ // A site saved before these settings existed has neither.
+ await db.$executeRawUnsafe(`UPDATE rssd_site_services SET config=config-'disclosedModel'-'disclosedFiling' WHERE "siteId"=$1 AND service='ai'`,f.siteId);
+ assert.deepEqual((await session()).disclosure,{model:null,filing:null});
 });

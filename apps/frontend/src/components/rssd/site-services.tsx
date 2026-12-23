@@ -1,7 +1,8 @@
 'use client';
 // The "site services" section of settings: the sites that reach the Center
-// through their own domain, the AI upstream they share, and each site's AI
-// settings and usage. See rssd/SITE-SERVICES.md.
+// through their own domain, the AI upstream they share, each site's AI
+// settings and usage, its accounts, the device relay and storage its clients
+// use, and how long all of them keep their records. See rssd/SITE-SERVICES.md.
 import { useCallback, useEffect, useState } from 'react';
 import { Drawer } from './view/center/preview/parts';
 import type { RssdApi } from './api';
@@ -33,6 +34,42 @@ const allowance = (s: Row) => {
   const member = memberPeriods.filter(([key]) => set(key) !== null).map(([key, unit]) => `${key === 'memberMonthly' && monthly !== null ? Math.max(set(key), monthly) : set(key)}/${unit}`);
   return `登录 ${monthly === null ? s.dailySignedIn + '/天' : monthly + '/月'} · 会员 ${member.length ? member.join(' ') : Math.max(s.dailyMember ?? defaults.dailyMember, s.dailySignedIn) + '/天'} · 匿名 ${s.dailyAnonymous}/天`;
 };
+
+// The two services a site's clients use for their signed-in user: the device relay and storage. Each is a
+// switch and a few whole numbers. A size is typed in KiB and sent in bytes.
+type CloudName = 'relay' | 'storage';
+type CloudField = [key: string, label: string, min: number, max: number, unit: number, hint?: string];
+const cloud: Record<CloudName, { title: string; button: string; intro: string; fields: CloudField[]; notes: string[]; defaults: Row }> = {
+  relay: {
+    title: '设备间传递', button: '传递设置',
+    intro: '同一个账号的设备之间互相传内容。内容由设备加密，Center 只暂存到对方设备取走，读不了。',
+    fields: [
+      ['maxEnvelopeBytes', '单条内容上限（KiB）', 1, 256, 1024],
+      ['inboxEnvelopes', '每台设备最多暂存的条数', 1, 5000, 1],
+      ['inboxBytes', '每台设备最多暂存的总量（KiB）', 1, 262144, 1024],
+      ['keepDays', '最长暂存天数', 1, 7, 1],
+      ['sendsPerMinute', '每个账号每分钟发送', 1, 600, 1],
+      ['sendsPerDay', '每个账号每天发送', 1, 100000, 1],
+    ],
+    notes: ['对方设备取走并确认后，暂存的内容立即删除；没有取走的到期删除。', '发送需要会员。会员到期后不能再发，已经暂存的内容对方设备仍然可以取走。'],
+    defaults: { maxEnvelopeBytes: 98304, inboxEnvelopes: 200, inboxBytes: 8388608, keepDays: 7, sendsPerMinute: 60, sendsPerDay: 2000 },
+  },
+  storage: {
+    title: '同步存储', button: '同步设置',
+    intro: '客户端把自己加密过的数据存在这里，同一个账号的其他设备取回。Center 只保存密文，读不了。',
+    fields: [
+      ['maxObjectBytes', '单个对象上限（KiB）', 1, 2048, 1024],
+      ['maxObjects', '每个账号最多对象数', 1, 100000, 1],
+      ['maxBytes', '每个账号最多占用（KiB）', 1, 1048576, 1024],
+      ['keepLapsedDays', '会员到期后保留的天数', 0, 3650, 1, '到期后不能再写入，仍然可以读取；过了这些天，云端的密文全部删除。'],
+      ['writesPerMinute', '每个账号每分钟写入', 1, 600, 1],
+    ],
+    notes: ['写入需要会员。删除的对象留 90 天记号，让其他设备知道它删了。', '用户可以在客户端清空自己的云端数据。'],
+    defaults: { maxObjectBytes: 262144, maxObjects: 5000, maxBytes: 33554432, keepLapsedDays: 90, writesPerMinute: 60 },
+  },
+};
+const stateOf = (service?: Row | null) => (!service ? '未设置' : service.enabled ? '已开通' : '未开通');
+const sizeOf = (bytes: number) => (bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MiB' : Math.ceil(bytes / 1024) + ' KiB');
 
 /** A credential the Center shows once: the owner copies it to where it is used. */
 function Credential({ token, onDone }: { token: string; onDone: () => void }) {
@@ -77,7 +114,8 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
     const token = String(values.get('upstreamToken') || '');
     // A period left empty is sent as null: the site does not use it.
     const given = Object.fromEntries(periods.map(([key]) => { const text = String(values.get(key) ?? '').trim(); return [key, text === '' ? null : Number(text)]; })) as Row;
-    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: String(values.get('identity') || '').trim() || null, ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ...given, ownKey: values.get('ownKey') === 'on' } as Row;
+    const text = (key: string) => String(values.get(key) || '').trim() || null;
+    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: text('identity'), disclosedModel: text('disclosedModel'), disclosedFiling: text('disclosedFiling'), ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ...given, ownKey: values.get('ownKey') === 'on' } as Row;
     // The platform is sent once the owner has given its application ID; until then the site has none.
     const appId = String(values.get('linuxdoAppId') || '').trim().toLowerCase();
     if (appId) settings.platforms = { linuxdo: { enabled: values.get('linuxdoEnabled') === 'on', appId, sandbox: values.get('linuxdoSandbox') === 'on', daily: Number(values.get('linuxdoDaily')) } };
@@ -99,6 +137,11 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
         <label>默认模型<select name="defaultModel" required defaultValue={saved.defaultModel || ''} key={list.join('|')}>{list.map(model => <option key={model} value={model}>{model}</option>)}</select><small>请求没有指定模型，或指定了清单以外的模型时用它。</small></label>
         <label>识图模型<select name="visionModel" defaultValue={saved.visionModel || ''} key={'vision|' + list.join('|')}><option value="">不单独设置</option>{list.map(model => <option key={model} value={model}>{model}</option>)}</select><small>设了以后，带图片的请求一律用它，不带图片的请求不会用到它。</small></label>
         <label>身份说明<textarea name="identity" rows={3} maxLength={4000} defaultValue={saved.identity || ''} placeholder="例如：你是犀术AI。被问到身份时只说自己是犀术AI。" /><small>作为第一条系统说明放进本站每个请求，模型被问到“你是谁”时按它回答。访客自带密钥的请求不加。留空则不加。</small></label>
+        <fieldset><legend>向用户公示的信息</legend>
+          <label>模型名称<input name="disclosedModel" maxLength={100} defaultValue={saved.disclosedModel || ''} placeholder="留空表示没有" /></label>
+          <label>备案号<input name="disclosedFiling" maxLength={100} defaultValue={saved.disclosedFiling || ''} placeholder="留空表示没有" /></label>
+          <small>这两项是给用户看的文字，由本站的应用显示在自己的界面里。它们和上面实际使用的模型没有关联，Center 不核对，也不会把上面的模型名告诉应用。换了模型的提供方，或换成别家的模型，要把这两项一起换掉。</small>
+        </fieldset>
         <fieldset><legend>次数和上限</legend>
           {limits.map(([key, label, min]) => <label key={key}>{label}<input name={key} type="number" required min={min} step={1} defaultValue={saved[key]} /></label>)}
           <small>匿名访客每天填 0 表示必须登录后才能使用。</small>
@@ -120,6 +163,33 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
         </fieldset>
         <label className="ca-check"><input type="checkbox" name="ownKey" defaultChecked={Boolean(saved.ownKey)} />允许访客使用自己的密钥（只发往上游设置里列出的地址，不占本站次数）</label>
         <footer><button className="cp-primary" disabled={busy || !list.length}>保存</button></footer>
+      </form>
+    </div>
+  </Drawer>;
+}
+
+function CloudDrawer({ api, site, name, registry, onClose, onSaved }: { api: RssdApi; site: Row; name: CloudName; registry: Row[]; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
+  const spec = cloud[name], service: Row | null = site[name] || null, saved: Row = { ...spec.defaults, ...(service?.settings || {}) };
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const submit = (values: FormData) => {
+    setBusy(true); setError('');
+    api('/site-services/' + encodeURIComponent(site.siteId) + '/' + name, 'POST', { workspaceId: values.get('workspaceId'), enabled: values.get('enabled') === 'on', settings: Object.fromEntries(spec.fields.map(([key, , , , unit]) => [key, Number(values.get(key)) * unit])) })
+      .then(async result => { await onSaved(`${site.siteId} 的${spec.title}已${result.enabled ? '开通' : '保存，尚未开通'}`); onClose(); })
+      .catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  return <Drawer title={spec.title} onClose={onClose}>
+    <div className="cp-detail-body">
+      <h2>{site.siteId} 的{spec.title}</h2>
+      <p className="cp-muted">{spec.intro}</p>
+      {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+      <form className="cp-detail-form ca-form" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
+        <label className="ca-check"><input type="checkbox" name="enabled" defaultChecked={Boolean(service?.enabled)} />开通</label>
+        <label>所属工作空间<select name="workspaceId" required defaultValue={service?.workspaceId || site.ai?.workspaceId || ''}><option value="" disabled>请选择</option>{registry.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select><small>开通前，本站的账号服务要先开通。</small></label>
+        <fieldset><legend>上限</legend>
+          {spec.fields.map(([key, label, min, max, unit, hint]) => <label key={key}>{label}<input name={key} type="number" required min={min} max={max} step={1} defaultValue={Math.max(min, Math.round(saved[key] / unit))} />{hint && <small>{hint}</small>}</label>)}
+          {spec.notes.map(note => <small key={note}>{note}</small>)}
+        </fieldset>
+        <footer><button className="cp-primary" disabled={busy}>保存</button></footer>
       </form>
     </div>
   </Drawer>;
@@ -167,16 +237,39 @@ function Upstream({ api, upstream, onSaved }: { api: RssdApi; upstream: Row | nu
   </form>;
 }
 
+/** How long the Center keeps what its site services record of accounts and callers. Until the owner sets a period nothing is deleted. */
+function Records({ api, records, onSaved }: { api: RssdApi; records: Row; onSaved: (notice: string, records: Row) => void }) {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [asked, setAsked] = useState(false), running = records.days !== null;
+  const save = (days: number | null) => {
+    setBusy(true); setError(''); setAsked(false);
+    api('/site-services/records', 'POST', { days }).then(result => onSaved(days === null ? '记录不再清理' : `记录保存 ${days} 天，更早的会在几分钟内删除`, result))
+      .catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  // A first period, or a shorter one, deletes what is older and nothing brings it back: that is said before it is sent.
+  const submit = (days: number) => { if (!asked && (!running || days < records.days)) setAsked(true); else save(days); };
+  const amount = (item: Row, oldest: string) => `${item.count.toLocaleString('zh-CN')} 条${item.count ? '，最早的是 ' + oldest : ''}`;
+  return <form className="ca-form ca-wide" aria-label="记录的保存期限" onSubmit={event => { event.preventDefault(); submit(Number(new FormData(event.currentTarget).get('days'))); }}>
+    <h3>记录的保存期限</h3>
+    <p>账号的操作记录（注册、登录、发放会员、添加和移除设备、注销等）和 AI 用量计数。里面没有邮箱，也没有对话内容。账号注销以后它们还在，到期才删。</p>
+    <p className="cp-muted">现有操作记录 {amount(records.audit, records.audit.oldest && new Date(records.audit.oldest).toLocaleDateString('zh-CN'))}；用量计数 {amount(records.usage, records.usage.oldest && new Date(records.usage.oldest + 'T00:00').toLocaleDateString('zh-CN'))}。</p>
+    {!running && <p className="cp-notice">还没有定期限，现在一条都不删。</p>}
+    {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+    <label>保存天数<input name="days" type="number" required min={30} max={3650} step={1} defaultValue={records.days ?? records.suggested} key={String(records.days)} onChange={() => setAsked(false)} /><small>超过这个天数的永久删除，每小时清理一次。加密备份里的最多再留 8 周。</small></label>
+    {asked && <p role="alert" className="cp-notice ca-error">比这个天数更早的操作记录和用量计数，会在几分钟内永久删除，找不回来。</p>}
+    <div className="ca-actions">{running && <button type="button" disabled={busy} onClick={() => save(null)}>停止清理</button>}<button className="cp-primary" disabled={busy}>{asked ? '确认删除更早的记录' : running ? '保存期限' : '保存并开始清理'}</button></div>
+  </form>;
+}
+
 export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] }) {
-  const [data, setData] = useState<{ upstream: Row | null; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const [open, setOpen] = useState<{ kind: 'access' | 'ai' | 'usage'; siteId?: string } | null>(null);
+  const [data, setData] = useState<{ upstream: Row | null; sites: Row[]; records?: Row } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [open, setOpen] = useState<{ kind: 'access' | 'ai' | 'usage' | CloudName; siteId?: string } | null>(null);
   const load = useCallback(() => api('/site-services').then(setData), [api]);
   useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
   const site = data?.sites.find(item => item.siteId === open?.siteId);
   const saved = async (text: string) => { setNotice(text); await load(); };
   const spaceName = (id: string) => registry.find(w => w.id === id)?.name || id;
   return <section aria-label="站点服务">
-    <div className="cp-section-heading"><div><h2>站点服务</h2><p>站点上的应用通过站点自己的域名使用 Center 的能力。先登记站点、把站点令牌配进它的反向代理，再为它开通服务。现在有 AI 和账号两项。</p></div>
+    <div className="cp-section-heading"><div><h2>站点服务</h2><p>站点上的应用通过站点自己的域名使用 Center 的能力。先登记站点、把站点令牌配进它的反向代理，再为它开通服务。现在有 AI、账号、设备间传递和同步存储四项。</p></div>
       <button className="cp-primary" onClick={() => { setNotice(''); setOpen({ kind: 'access' }); }}>登记站点</button></div>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {notice && <p role="status" className="cp-notice">{notice}</p>}
@@ -200,8 +293,26 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
     </div>
     {data && <Upstream api={api} upstream={data.upstream} onSaved={saved} />}
     {data && <SiteAccounts api={api} registry={registry} key={data.sites.map(item => item.siteId).join('|')} />}
+    {data && data.sites.length > 0 && <section aria-label="设备间传递和同步存储">
+      <div className="cp-section-heading"><div><h3>设备间传递和同步存储</h3><p>给站点的客户端用：同一个账号的设备之间传内容，以及把客户端加密过的数据存在云端。两项都建在本站的账号服务上，存的内容 Center 读不了。</p></div></div>
+      <div className="cp-table-wrap">
+        <table className="cp-demands-table">
+          <thead><tr><th>站点</th><th className="cp-fit">设备间传递</th><th className="cp-fit">等对方取走</th><th className="cp-fit">同步存储</th><th className="cp-fit">占用</th><th className="cp-fit">操作</th></tr></thead>
+          <tbody>{data.sites.map(row => <tr key={row.siteId}>
+            <td><strong>{row.siteId}</strong></td>
+            <td><span className="cp-state">{stateOf(row.relay)}</span>{row.relay && <small>{spaceName(row.relay.workspaceId)}</small>}</td>
+            <td>{row.relay ? <>{row.relay.waiting.toLocaleString('zh-CN')} 条<small>{sizeOf(row.relay.bytes)}</small></> : '—'}</td>
+            <td><span className="cp-state">{stateOf(row.storage)}</span>{row.storage && <small>{spaceName(row.storage.workspaceId)}</small>}</td>
+            <td>{row.storage ? <>{row.storage.accounts.toLocaleString('zh-CN')} 个账号<small>{row.storage.objects.toLocaleString('zh-CN')} 个对象 · {sizeOf(row.storage.bytes)}</small></> : '—'}</td>
+            <td><span className="ca-row-actions">{(['relay', 'storage'] as CloudName[]).map(name => <button key={name} className="cp-text-button" onClick={() => { setNotice(''); setOpen({ kind: name, siteId: row.siteId }); }}>{cloud[name].button}</button>)}</span></td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </section>}
+    {data?.records && data.sites.length > 0 && <Records api={api} records={data.records} onSaved={(text, records) => { setNotice(text); setData(now => now && { ...now, records }); }} />}
     {open?.kind === 'access' && (!open.siteId || site) && <AccessDrawer api={api} site={site} onClose={() => setOpen(null)} onSaved={load} />}
     {open?.kind === 'ai' && site && data && <AiDrawer api={api} site={site} registry={registry} upstream={data.upstream} onClose={() => setOpen(null)} onSaved={saved} />}
     {open?.kind === 'usage' && site && <UsageDrawer api={api} site={site} onClose={() => setOpen(null)} />}
+    {(open?.kind === 'relay' || open?.kind === 'storage') && site && <CloudDrawer api={api} site={site} name={open.kind} registry={registry} onClose={() => setOpen(null)} onSaved={saved} />}
   </section>;
 }
