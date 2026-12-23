@@ -442,7 +442,8 @@ creation of a reset code, and granting, changing and ending of a membership
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
 `rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`,
-`rssd_account_memberships`, `rssd_account_devices`.
+`rssd_account_memberships`, `rssd_account_devices`,
+`rssd_account_removed_devices`.
 
 ### Sign-in with a platform
 
@@ -524,9 +525,10 @@ clears the session cookie; a client drops its tokens.
 - What goes: the account's row (address and password hash), every web session
   and client sign-in with their used-up tokens, its links to platforms, its memberships, its reset and sign-in codes,
   any code mailed to its address, the conversations the AI relay kept of it
-  on every site of the pool, and, on every site of the pool, its devices, the
-  envelopes waiting for them or sent by them, and everything storage holds for it. The address can then register again, as a new
-  account.
+  on every site of the pool, and, on every site of the pool, its devices and
+  the ids of those it removed, the envelopes waiting for them or sent by them,
+  and everything storage holds for it. The address can then register again, as
+  a new account.
 - What stays: `rssd_audit` records `account.delete` with the account's id, as it
   records everything else, and `rssd_ai_usage` keeps its counts under
   `account:ID`. Neither holds the address; the id names nobody once the row is
@@ -641,7 +643,7 @@ is not one. PKCE is what ties a code to the client that asked for it.
 | 4 | Client | Checks `state`, then POST /api/account/token with `grantType: "authorization_code"`, `code`, `codeVerifier`, `clientId`, `redirectUri` and optionally `deviceName`. Returns `tokenType` (`Bearer`), `accessToken`, `expiresIn` (seconds), `refreshToken`, `account` |
 | 5 | Client | Calls `/api/ai/session`, `/api/ai/chat` and `GET /api/account/me` with `Authorization: Bearer ACCESS`. `me` returns `{account, client: {id}}`: the account as it is now, and the client the token was issued to |
 | 6 | Client | Before the access token ends, or on `account_token_invalid`: POST /api/account/token with `grantType: "refresh_token"`, `refreshToken`, `clientId`. Returns the same shape with new tokens |
-| 7 | Client | To sign out: POST /api/account/token/revoke with `refreshToken` |
+| 7 | Client | To sign out: POST /api/account/token/revoke with the `refreshToken` it holds |
 
 `account` in steps 4, 5 and 6 is what `GET /api/account/session` gives the
 site's page, `{email, identities, membership}`:
@@ -661,14 +663,22 @@ cookie to a client.
   client, redirect URI and verifier it was issued for, and the first attempt
   to trade it at a site of its pool spends it, right or wrong.
 - An access token lasts one hour, or until the next refresh if that comes
-  first. A refresh token lasts 90 days from its last use. A refresh replaces
-  both tokens: keep the new pair, the old pair is dead at once, so a client
-  refreshes in one place and not while a request of its own is under way.
+  first. A refresh token lasts 90 days. A refresh replaces both tokens. The old
+  access token is dead at once, so a client refreshes in one place, one refresh
+  at a time, and not while a request of its own is under way.
+- The answer to a refresh may be lost, so the refresh token that was used stays
+  good until the new pair is first used: its access token with any call, or its
+  refresh token with a refresh. Until then the client asks again with the token
+  it still has, as often as it takes. Each time it gets another pair. The pair
+  before that, which nobody used, is dead: its access token is
+  `account_token_invalid` and its refresh token is used up. The old token keeps
+  its own 90 days; asking again does not make them longer.
+- So a client stores the new pair before it uses it, and uses only the pair of
+  the newest answer. From the first use on, the token before it is used up.
 - The Center remembers every refresh token a sign-in has used up
   (`rssd_account_spent_tokens`, hashes). If one of them is presented again,
   it was copied or replayed, so that client's sign-in ends and `rssd_audit`
-  records `account.client-token-replayed`. A client that loses the answer to a
-  refresh therefore has to sign its user in again.
+  records `account.client-token-replayed`. The user signs in again.
 - A code is written, and a code is traded for tokens, while holding the
   account's row, as is the ending of an account's sessions. So a password
   change or "sign out everywhere" leaves neither a code nor a client sign-in
@@ -692,7 +702,7 @@ cookie to a client.
 | Code | Status | |
 | --- | --- | --- |
 | `account_client_unknown` | 400 | The client or its redirect URI is not in the site's list |
-| `account_grant_invalid` | 400 | The code or refresh token is not good: start the sign-in again |
+| `account_grant_invalid` | 400 | The code or refresh token is not good: start the sign-in again. `error.reason` is `device_removed` when the token is of a sign-in that ended because its device was removed (Devices), and is not there otherwise. It serves to tell the user why |
 | `account_token_invalid` | 401 | No access token, or one that is not good: refresh it |
 
 ### Devices
@@ -709,8 +719,8 @@ trust each other only by what they have checked between themselves.
 | Site route | Center route | |
 | --- | --- | --- |
 | POST /api/account/device | device | `signedRecord`. Registers the device of the calling sign-in, or replaces its record. Returns `{device}` |
-| GET /api/account/devices | devices | Returns `{devices}`: the account's devices on this site, the calling one first, then the one seen last |
-| POST /api/account/devices/remove | devices/remove | `deviceId`. Removes that device, the caller's own or another of the account's. Returns `{removed}`, false when the account has no such device here |
+| GET /api/account/devices | devices | Returns `{account, devices}`: which account this is, and its devices on this site, the calling one first, then the one seen last |
+| POST /api/account/devices/remove | devices/remove | `deviceId`. Removes that device, the caller's own or another of the account's, and keeps its key from registering here again. Returns `{removed}`, false when the account has no such device here |
 | GET /api/account/events | events | The notification stream; see Notifications |
 
 All four are a client's calls: `Authorization: Bearer ACCESS`, and no cookie,
@@ -720,7 +730,7 @@ device relay and of storage:
 - A call that succeeds answers 200 to a GET and 201 to a POST. A client takes
   any 2xx as success.
 - A refusal is `{"error": {"code", "message"}}`. A few say more beside the two,
-  each where its code is described: `error.seq`, `error.epoch`.
+  each where its code is described: `error.seq`, `error.epoch`, `error.reason`.
 - Bytes travel as base64url without padding, in requests and in answers.
 - A request body over 4 MiB does not reach these services. The Center answers
   it with its own 413, which is not in the shape above.
@@ -741,6 +751,13 @@ A device in an answer:
 | `registeredAt` | When the account first had this device here; a device that was gone and comes back starts anew |
 | `lastSeenAt` | When its sign-in last refreshed its tokens, called a route of this section, of the device relay or of storage, or held the notification stream; to within five minutes |
 | `current` | Whether it is the device of the calling sign-in |
+
+`account`, beside `devices`, is an opaque string that is always there. Every
+device of the account is told the same one on this site, for as long as the
+account exists, and no other account is ever told it. Another site of the pool
+tells another. Neither the address nor a number of the Center's can be read
+from it. A client compares it with the one it kept: a different one is a
+different account, whatever address it was signed in with.
 
 `signedRecord` is the record's canonical encoding followed by its 64-byte
 signature. A record that is not exactly the following is refused
@@ -791,15 +808,27 @@ A sign-in keeps the device it registered: a record with another signing key is
 `account_device_bound` (409). Another key is another device, and that one signs
 in for itself.
 
+A device that was removed does not come back under its old key. A record signed
+with it is `account_device_removed` (409), from any sign-in of the account on
+this site. The sign-in that asked is as it was, with no device: the client makes
+new keys and registers with those, and its user does not sign in again. Only
+`devices/remove` puts a device on this list, also when the device is not here
+at that moment because its sign-in had ended; signing out, a password change or
+running out of time does not. The Center keeps the newest 200 for an account on
+a site, by their ids, and deletes them with the account.
+
 A device lasts as long as its sign-in. Its record and every envelope waiting
 for it are deleted when:
 
 - it is removed with `devices/remove`, by itself or from another device of the
-  account. That ends its sign-in: its tokens are dead at once;
+  account. That ends its sign-in: its tokens are dead at once. The removed
+  client can tell this from any other end: its stream says so (`end`,
+  Notifications), and so does the answer to its next refresh (`error.reason`,
+  Clients), until the token it shows would have run out;
 - its client signs out (`token/revoke`);
 - the account's password is changed or reset, the owner signs the account out
   everywhere or disables it, or the account is deleted;
-- its sign-in ends in any other way: a refresh token shown twice, a client
+- its sign-in ends in any other way: a used-up refresh token shown again, a client
   taken off the site's list, 90 days without a refresh, more than 20 sessions
   on the account.
 
@@ -816,6 +845,7 @@ included; an account's devices call `devices/remove` 30 times an hour.
 | `account_device_invalid` | 400 | The record is not well formed, or its signature does not match |
 | `account_device_stale` | 409 | `seq` is not above what the Center has; `error.seq` says what that is |
 | `account_device_bound` | 409 | This sign-in already has another device |
+| `account_device_removed` | 409 | The account removed this device: register with new keys, in the same sign-in |
 
 ### Notifications
 
@@ -835,7 +865,7 @@ name, one `data:` line of JSON and an empty line:
 | `storage` | `{"epoch": 1, "cursor": 43}` | The account's objects changed, or its storage was emptied: fetch `changes` unless that is where the client already stands. A device hears of its own writes too |
 | `devices` | `{}` | The account's devices changed: one was registered, replaced its record or is gone. Fetch `devices` |
 | `ping` | `{}` | Every 25 seconds, so that either end notices a dead connection |
-| `end` | `{"reason": "signed_out"}` | Last; the Center then closes. `signed_out`: the sign-in ended, in any of the ways named under Devices or by running out; `replaced`: the same sign-in opened another stream; `unavailable`: the site has switched its account service off, and the sign-in is as it was |
+| `end` | `{"reason": "signed_out"}` | Last; the Center then closes. `device_removed`: this device was removed from the account, which ended its sign-in; `signed_out`: the sign-in ended in any other of the ways named under Devices, or by running out; `replaced`: the same sign-in opened another stream; `unavailable`: the site has switched its account service off, and the sign-in is as it was |
 
 A client ignores an event it does not know. After an `end` whose reason it does
 not know, and after `unavailable`, it does as after a stream that broke.
@@ -851,7 +881,8 @@ not know, and after `unavailable`, it does as after a stream that broke.
   25 seconds.
 - After a stream breaks a client connects again, waiting 1 second, then 2, 4
   and so on up to a minute, with some randomness. After `end` with
-  `signed_out` it stays away until its user is signed in again.
+  `signed_out` or `device_removed` it stays away until its user is signed in
+  again.
 - A client that cannot hold a stream (a keyboard extension; an application in
   the background) asks `inbox` and `changes` instead when it runs.
 - A client reads what it is sent. Under one that has stopped reading, events
@@ -885,7 +916,7 @@ otherwise.
 | Site route | Center route | |
 | --- | --- | --- |
 | POST /api/relay/send | send | `to`, `id`, `expiresAt`, `ciphertext`. Stores an envelope for the device `to`. Returns `{id, stored, expiresAt}` |
-| GET /api/relay/inbox | inbox | `limit` (20, at most 50). The envelopes waiting for the calling device, oldest first: `{envelopes, more}` |
+| GET /api/relay/inbox | inbox | `limit` (20, at most 50), `after`. The envelopes waiting for the calling device, oldest first: `{envelopes, more}` |
 | POST /api/relay/ack | ack | `receipts`, at most 200. Deletes those envelopes of the calling device. Returns `{deleted}` |
 
 What `send` takes:
@@ -910,10 +941,16 @@ An envelope in `inbox`:
 - `receipt` is what `ack` takes: a string the client hands back as it is.
   `from` is the sending device. `sentAt` is when the Center stored it.
 - An answer holds at most `limit` envelopes and about 1 MiB of them; `more`
-  says that others wait.
+  says that others wait behind them.
 - An envelope stays until it is acknowledged, so asking again returns it
   again. The receiving client drops what it has already seen by the message's
   own number, as its protocol requires.
+- `after` takes a `receipt` the client was given, and the answer has only the
+  envelopes behind it. It is for a client that leaves some where they are for
+  now (its clock is off, its own inbox is full) and still has to reach the
+  rest. An envelope that arrives later always has a later receipt. A client
+  does not keep `after` for the next time: it starts each round without it, and
+  so meets again what it left. Anything but a receipt is `relay_invalid_request`.
 - `ack` deletes at once. A receipt that is not the caller's, or is gone, is
   passed over.
 - An envelope nobody fetched is not handed out after `expiresAt`, and the

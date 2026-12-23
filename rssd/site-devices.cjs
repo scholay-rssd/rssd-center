@@ -78,6 +78,13 @@ function fields(body,names){
  return body;
 }
 const LIVE='s."revokedAt" IS NULL AND s.expires>';
+// What ending a sign-in writes, wherever it is done: its tokens are no good from here on, and the name its device gave goes at once.
+const ENDED='"revokedAt"=CURRENT_TIMESTAMP,"deviceName"=NULL';
+// How many removed devices are remembered for one account on one site.
+const REMOVED_KEPT=200;
+// The account as its own devices are told of it: the same for all of them on a site for as long as the account
+// exists, and never another account's. It gives away neither the address nor the Center's own number for the account.
+const accountName=(siteId,accountId)=>p.hash('site-account:'+siteId+':'+accountId).slice(0,32);
 // Deletes the devices of an account whose sign-in has ended, and the envelopes left without a device to fetch
 // them. site-accounts.cjs calls it wherever a client's sign-in ends. The device goes first: a `send` that holds
 // the device's row finishes before it, and its envelope is then deleted with the rest.
@@ -115,6 +122,8 @@ class SiteDevices{
   // Under the account's lock, as everything that starts or ends a sign-in: none of those can slip in around it.
   const done=await this.accounts.locked(account.id,async db=>{
    if(!await one(db,`SELECT s.id FROM rssd_account_sessions s WHERE s.id=$1 AND ${LIVE}$2`,account.sessionId,now))return {refused:['登录已过期',401,'account_token_invalid']};
+   // The account removed this device: its key does not come back. The sign-in stays free, for the key the client makes next.
+   if(await one(db,'SELECT "deviceId" FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3',siteId,account.id,given.deviceId))return {refused:['这台设备已经从账号里移除',409,'account_device_removed']};
    // What is left of sign-ins that have ended is not a device the account has.
    await forget(db,account.id,now);
    const mine=await one(db,'SELECT "deviceId" FROM rssd_account_devices WHERE "sessionId"=$1',account.sessionId);
@@ -138,7 +147,7 @@ class SiteDevices{
    // Another sign-in of the account holds this device. A record above the stored one was signed after it, by
    // the key itself, which a copy of the stored record cannot be: the device takes its place and the earlier sign-in ends.
    if(given.seq<=was)return stale(stored.seq);
-   await x(db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1 AND "revokedAt" IS NULL',stored.sessionId);
+   await x(db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1 AND "revokedAt" IS NULL`,stored.sessionId);
    await x(db,`UPDATE rssd_account_devices SET "sessionId"=$4,record=$5,platform=$6,name=$7,seq=$8::bigint,"updatedAt"=$9::timestamptz WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3`,siteId,account.id,given.deviceId,account.sessionId,...write);
    return {how:'taken'};
   });
@@ -149,15 +158,17 @@ class SiteDevices{
   return {body:{device:this.shown(await this.row(this.db,siteId,account.id,given.deviceId),account.sessionId)}};
  }
 
- // The account's devices on this site, the calling one first, then the one seen last.
+ // The account's devices on this site, the calling one first, then the one seen last. `account` tells the client
+ // whether the account is still the one it knew.
  async list(siteId,headers){
   const {account}=await this.client(siteId,headers);
   const rows=await q(this.db,`SELECT d."deviceId",d.record,d.platform,d.name,d."createdAt",d."sessionId",s."lastSeenAt" FROM rssd_account_devices d JOIN rssd_account_sessions s ON s.id=d."sessionId" AND ${LIVE}$3
    WHERE d."siteId"=$1 AND d."accountId"=$2 ORDER BY (d."sessionId"=$4) DESC,s."lastSeenAt" DESC,d."deviceId"`,siteId,account.id,this.services.now(),account.sessionId);
-  return {body:{devices:rows.map(row=>this.shown(row,account.sessionId))}};
+  return {body:{account:accountName(siteId,account.id),devices:rows.map(row=>this.shown(row,account.sessionId))}};
  }
 
- // Removes a device of the account, the caller's own or another: its sign-in ends, and what waited for it goes.
+ // Removes a device of the account, the caller's own or another: its sign-in ends, what waited for it goes, and
+ // its key does not register here again.
  async remove(siteId,headers,body){
   const {c,account}=await this.client(siteId,headers),deviceId=fields(body,['deviceId']).deviceId;
   if(typeof deviceId!=='string'||!DEVICE_ID.test(deviceId))fail('请求格式不正确',400,'account_invalid_request');
@@ -165,8 +176,14 @@ class SiteDevices{
   const removed=await this.accounts.locked(account.id,async db=>{
    // The device first: a `send` that holds its row finishes before this, and its envelope goes with the rest.
    const row=await one(db,'DELETE FROM rssd_account_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3 RETURNING "sessionId",platform',siteId,account.id,deviceId);
+   // Remembered also when the device is not here just now: one that lost its sign-in still has its key.
+   await x(db,`INSERT INTO rssd_account_removed_devices ("siteId","accountId","deviceId","removedAt") VALUES ($1,$2,$3,$4::timestamptz)
+    ON CONFLICT ("siteId","accountId","deviceId") DO UPDATE SET "removedAt"=EXCLUDED."removedAt"`,siteId,account.id,deviceId,new Date(this.services.now()).toISOString());
+   await x(db,`DELETE FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId" IN
+    (SELECT "deviceId" FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 ORDER BY "removedAt" DESC,"deviceId" OFFSET ${REMOVED_KEPT})`,siteId,account.id);
    if(!row)return null;
-   await x(db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1 AND "revokedAt" IS NULL',row.sessionId);
+   await x(db,`UPDATE rssd_account_sessions SET ${ENDED},"endReason"='device_removed' WHERE id=$1 AND "revokedAt" IS NULL`,row.sessionId);
+   await x(db,`DELETE FROM rssd_account_sessions WHERE id IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1 AND "endReason" IS NOT NULL ORDER BY "revokedAt" DESC,id OFFSET ${REMOVED_KEPT})`,account.id);
    await x(db,'DELETE FROM rssd_relay_envelopes WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3',siteId,account.id,deviceId);
    return row;
   });
@@ -188,4 +205,4 @@ class SiteDevices{
   return gone.length;
  }
 }
-module.exports={SiteDevices,record,relayAddress,deviceIdOf,forget,unpadded,sizeOf,DEVICE_ID,PLATFORMS};
+module.exports={SiteDevices,record,relayAddress,deviceIdOf,forget,unpadded,sizeOf,DEVICE_ID,PLATFORMS,ENDED};

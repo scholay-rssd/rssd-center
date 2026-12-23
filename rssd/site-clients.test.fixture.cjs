@@ -78,8 +78,10 @@ async function setup(db,store,{heartbeatMs=25000,maxStreams=300}={}){
     const sessionId=async()=>(await db.$queryRawUnsafe('SELECT id FROM rssd_account_sessions WHERE "accessHash"=$1',require('./protocol.cjs').hash(tokens.accessToken)))[0]?.id;
     return {accountId,siteId,headers:call,sessionId,get tokens(){return tokens;},
      refresh:async()=>{tokens=(await accounts.token(siteId,proxy(ip),{grantType:'refresh_token',refreshToken:tokens.refreshToken,clientId})).body;return tokens;},
+     refreshWith:async refreshToken=>(await accounts.token(siteId,proxy(ip),{grantType:'refresh_token',refreshToken,clientId})).body,
      signOut:()=>accounts.tokenRevoke(siteId,proxy(ip),{refreshToken:tokens.refreshToken}),
      register:async signedRecord=>(await devices.register(siteId,call(),{signedRecord})).body.device,
+     list:async()=>(await devices.list(siteId,call())).body,
      devices:async()=>(await devices.list(siteId,call())).body.devices,
      remove:async deviceId=>(await devices.remove(siteId,call(),{deviceId})).body,
      send:async body=>(await relay.send(siteId,call(),body)).body,
@@ -92,6 +94,9 @@ async function setup(db,store,{heartbeatMs=25000,maxStreams=300}={}){
      listen:options=>events.open(siteId,call(),options)};
    };
    return {email,accountId,cookies,headers,signIn,
+    // The page changes the password, or signs in again, and keeps the session it is given.
+    password:async(current,password)=>keep(await accounts.changePassword(siteId,headers,cookies,{current,password})),
+    again:async password=>keep(await accounts.signIn(siteId,headers,cookies,{email,password})),
     member:(until=null)=>accounts.setMembership(owner,accountId,{siteId,until}),
     endMembership:()=>accounts.endMembership(owner,accountId,{siteId})};
   };

@@ -2,7 +2,7 @@
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
 const {open,setup,refused,device,drain,bytes,messageId,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
-const {SiteRelay}=require('./site-relay.cjs'),{SiteStorage}=require('./site-storage.cjs');
+const {SiteDevices}=require('./site-devices.cjs'),{SiteRelay}=require('./site-relay.cjs'),{SiteStorage}=require('./site-storage.cjs');
 let base;
 before(async()=>{base=await open();});
 after(async()=>{if(base)await base.close();});
@@ -84,14 +84,23 @@ test('an envelope, a change in storage and a change among the devices are announ
 
 test('a stream ends with its sign-in, however that ends, and not with its access token',async()=>{
  const f=await start(),site=await f.site();
- // Removed from another device: the removed one is told and its stream closed. The other hears that the list changed.
+ // Removed from another device: the removed one is told so and its stream closed. The other hears that the list changed.
  let s=await pair(f,site),onMac=await listening(s.mac),onPhone=await listening(s.phone);
  await s.mac.remove(s.b.id);
- assert.deepEqual(await heard(f,onPhone),[['end',{reason:'signed_out'}]]);assert.equal(onPhone.open,false);
+ assert.deepEqual(await heard(f,onPhone),[['end',{reason:'device_removed'}]]);assert.equal(onPhone.open,false);
  assert.deepEqual(await heard(f,onMac),[['devices',{}]]);assert.equal(onMac.open,true);
  // The client signs out.
  await s.mac.signOut();
  assert.deepEqual(await heard(f,onMac),[['end',{reason:'signed_out'}]]);assert.equal(f.events.streams.size,0);
+ // A device that removes itself hears the same as one removed by another. Its removal reaches a stream also when the
+ // notice of it was lost, at the next heartbeat.
+ s=await pair(f,site);onMac=await listening(s.mac);onPhone=await listening(s.phone);
+ await s.phone.remove(s.b.id);assert.deepEqual(await heard(f,onPhone),[['end',{reason:'device_removed'}]]);await heard(f,onMac);
+ await new SiteDevices(base.store,f.services,f.accounts).remove(site.siteId,s.mac.headers(),{deviceId:s.a.id});
+ assert.deepEqual(await heard(f,onMac),[]);await f.events.tick();assert.deepEqual(drain(onMac),[['end',{reason:'device_removed'}]]);
+ // The same device signs in again and registers: the earlier sign-in is taken over, which is not a removal.
+ s=await pair(f,site);onMac=await listening(s.mac);
+ await (await s.user.signIn()).register(s.a.record(2));assert.deepEqual(await heard(f,onMac),[['end',{reason:'signed_out'}]]);
  // The password is changed: every sign-in of the account ends.
  s=await pair(f,site);onMac=await listening(s.mac);onPhone=await listening(s.phone);
  await f.accounts.changePassword(site.siteId,s.user.headers,s.user.cookies,{current:PASSWORD,password:'another long password'});

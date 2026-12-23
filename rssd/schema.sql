@@ -435,6 +435,21 @@ CREATE TABLE IF NOT EXISTS rssd_account_devices (
  PRIMARY KEY ("siteId","accountId","deviceId")
 );
 CREATE INDEX IF NOT EXISTS rssd_account_devices_account ON rssd_account_devices ("accountId");
+-- The devices an account has removed on a site, by id: their keys do not register there again. The newest 200 are
+-- kept, and they go with the account.
+CREATE TABLE IF NOT EXISTS rssd_account_removed_devices (
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,"deviceId" TEXT NOT NULL,"removedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("siteId","accountId","deviceId")
+);
+CREATE INDEX IF NOT EXISTS rssd_account_removed_devices_account ON rssd_account_removed_devices ("accountId");
+-- 'device_removed' for a client's sign-in that ended because its device was removed. That one is kept, without its
+-- device's name, until its refresh token would have run out, so that the client can be told why. Every other ended sign-in is deleted.
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "endReason" TEXT;
+-- The refresh token a client's newest tokens were given for, and when it runs out. It stays good until those are
+-- first used, since the answer that carried them may never have arrived. Then it is used up like any other.
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "previousHash" TEXT;
+ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "previousExpires" BIGINT;
+CREATE INDEX IF NOT EXISTS rssd_account_sessions_previous ON rssd_account_sessions ("previousHash") WHERE "previousHash" IS NOT NULL;
 -- The device relay (rssd/site-relay.cjs): an envelope waiting for one device of an account, sealed by another.
 -- `ciphertext` is the envelope's bytes as base64url, which the Center never reads. `size` is their number.
 -- A row goes when its device acknowledges it, when it expires, or with its device.

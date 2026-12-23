@@ -116,6 +116,8 @@ test('two devices of one account: their records, the relay, storage and the noti
  assert.equal((await phone.post('/api/account/device',{signedRecord:b.record(1)})).status,201);
  assert.equal((await heard.next())[0],'devices');
  const listed=await mac.get('/api/account/devices');assert.deepEqual(listed.body.devices.map(item=>[item.deviceId,item.platform,item.current]),[[a.id,'macos',true],[b.id,'ios',false]]);
+ // Which account this is: every device of it is told the same.
+ assert.match(listed.body.account,/^\S{16,}$/);assert.equal((await phone.get('/api/account/devices')).body.account,listed.body.account);
 
  // Passing text between them is for members. The owner's part is played over /local.
  const envelope={to:b.id,id:messageId(),ciphertext:bytes(300)};
@@ -127,7 +129,10 @@ test('two devices of one account: their records, the relay, storage and the noti
  assert.deepEqual(await heard.next(),['relay',{waiting:true}]);
  const inbox=await phone.get('/api/relay/inbox?limit=10');assert.equal(inbox.status,200);assert.equal(inbox.body.envelopes.length,1);
  assert.deepEqual([inbox.body.envelopes[0].id,inbox.body.envelopes[0].from,inbox.body.envelopes[0].ciphertext],[envelope.id,a.id,envelope.ciphertext]);
- assert.deepEqual((await phone.post('/api/relay/ack',{receipts:[inbox.body.envelopes[0].receipt]})).body,{deleted:1});
+ // An envelope the phone leaves where it is does not stand in the way of the next one.
+ const second={to:b.id,id:messageId(),ciphertext:bytes(20)};await mac.post('/api/relay/send',second);assert.deepEqual(await heard.next(),['relay',{waiting:true}]);
+ const behind=await phone.get('/api/relay/inbox?after='+inbox.body.envelopes[0].receipt);assert.deepEqual(behind.body.envelopes.map(item=>item.id),[second.id]);
+ assert.deepEqual((await phone.post('/api/relay/ack',{receipts:[inbox.body.envelopes[0].receipt,behind.body.envelopes[0].receipt]})).body,{deleted:2});
  const wrong=await phone.get('/api/relay/inbox?limit=10&limit=20');assert.equal(wrong.status,400);assert.equal(wrong.body.error.code,'relay_invalid_request');
 
  // Storage: a write is told to the other device, which reads it by cursor.
@@ -143,8 +148,26 @@ test('two devices of one account: their records, the relay, storage and the noti
 
  // Removing a device ends its sign-in: its stream is told and closed, its tokens are dead.
  assert.equal((await mac.post('/api/account/devices/remove',{deviceId:b.id})).status,201);
- assert.deepEqual(await heard.next(),['end',{reason:'signed_out'}]);assert.equal(await heard.next(),null);
+ assert.deepEqual(await heard.next(),['end',{reason:'device_removed'}]);assert.equal(await heard.next(),null);
  assert.equal((await phone.get('/api/account/me')).status,401);
+ const over=await phone.refresh();assert.equal(over.status,400);assert.deepEqual([over.body.error.code,over.body.error.reason],['account_grant_invalid','device_removed']);
+ // Signed in again, the phone is refused its old key, and registers with a new one in the same sign-in.
+ const back=await signIn(page),fresh=device({platform:'ios',name:'手机'}),gone=await back.post('/api/account/device',{signedRecord:b.record(2)});
+ assert.equal(gone.status,409);assert.equal(gone.body.error.code,'account_device_removed');
+ assert.equal((await back.post('/api/account/device',{signedRecord:fresh.record(1)})).status,201);
+});
+
+test('a client that lost the answer to a refresh asks again, until it has used the new tokens',async()=>{
+ // One address registers three accounts an hour, and here every caller has the same one.
+ await owner('/counts/clear',{});
+ const {page}=await reader(),client=await signIn(page),held=client.tokens().refreshToken;
+ const refresh=token=>client.post('/api/account/token',{grantType:'refresh_token',refreshToken:token,clientId:CLIENT.id},null);
+ const lost=await refresh(held),again=await refresh(held);assert.deepEqual([lost.status,again.status],[201,201]);
+ assert.equal((await client.get('/api/account/me',lost.body.accessToken)).status,401);
+ assert.equal((await client.get('/api/account/me',again.body.accessToken)).status,200);
+ // The new access token was used: the old refresh token shown now is a replay, and ends the sign-in.
+ const replayed=await refresh(held);assert.equal(replayed.status,400);assert.deepEqual([replayed.body.error.code,'reason' in replayed.body.error],['account_grant_invalid',false]);
+ assert.equal((await client.get('/api/account/me',again.body.accessToken)).status,401);
 });
 
 test('the owner\'s part: limits, the clock, counts, and an account that is shut',async()=>{
@@ -158,9 +181,10 @@ test('the owner\'s part: limits, the clock, counts, and an account that is shut'
  const full=await mac.post('/api/relay/send',{to:b.id,id:messageId(),ciphertext:bytes(16)});assert.equal(full.status,409,JSON.stringify(full.body));assert.equal(full.body.error.code,'relay_inbox_full');
  assert.equal((await owner('/settings',{relay:{settings:{inboxEnvelopes:0}}})).body.error.code,'invalid_request');
 
- // The AI session says what the owner wrote for the site to show, and a member's allowance of one in five hours is spent by one answer.
+ // The AI session says what the owner wrote for the site to show, before anyone has signed in too, and a member's allowance of one in five hours is spent by one answer.
+ assert.deepEqual((await (await fetch(base+'/api/ai/session')).json()).disclosure,{model:'通义千问大模型',filing:'示例备案号'});
  const session=await mac.get('/api/ai/session');assert.equal(session.status,200);assert.equal(session.body.signedIn,true);assert.equal(session.body.csrf,null);
- assert.deepEqual(session.body.disclosure,{model:'本机联调模型',filing:'示例备案号'});assert.equal(session.body.remaining,1);
+ assert.deepEqual(session.body.disclosure,{model:'通义千问大模型',filing:'示例备案号'});assert.equal(session.body.remaining,1);
  const ask=(route,body)=>fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+mac.tokens().accessToken},body:JSON.stringify(body)});
  const answered=await ask('/api/ai/chat',{messages:[{role:'user',content:'你好'}],stream:true});
  assert.equal(answered.status,200);assert.match(answered.headers.get('content-type'),/^text\/event-stream/);

@@ -427,11 +427,94 @@ test('a refresh token is replaced at each use, and replaying an old one ends tha
  await refused(refresh(third.refreshToken),'account_grant_invalid',400);
  await refused(me(third.accessToken),'account_token_invalid',401);
  assert.deepEqual((await db.$queryRawUnsafe('SELECT action FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.client-token-replayed')).length,1);
- // A refresh token lasts ninety days from its last use.
+ // A refresh token lasts ninety days.
  const again=await signIn();f.advance(89*86400000);
  const kept=(await refresh(again.refreshToken)).body;f.advance(90*86400000+1);
  await refused(refresh(kept.refreshToken),'account_grant_invalid',400);
  await refused(refresh('rssd_rt_'+'x'.repeat(43)),'account_grant_invalid',400);
+});
+
+test('a client that lost the answer to a refresh asks again with the token it has, until the new pair is used',async()=>{
+ const {f,site,mail,token,signIn,me}=await clientSetup(),id=await accountId(f,mail);
+ const refresh=async value=>(await token({grantType:'refresh_token',refreshToken:value,clientId:'ime'})).body;
+ const replays=async()=>(await db.$queryRawUnsafe('SELECT payload FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.client-token-replayed')).length;
+ const live=async()=>(await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_sessions WHERE "accountId"=$1 AND kind=$2 AND "revokedAt" IS NULL',id,'client'))[0].n;
+ // The answer was lost, twice in a row. The client still has the token it asked with, and the third answer arrives.
+ const first=await signIn(),lost=[await refresh(first.refreshToken),await refresh(first.refreshToken)],second=await refresh(first.refreshToken);
+ assert.equal(new Set([first,...lost,second].map(pair=>pair.refreshToken)).size,4);
+ assert.equal((await me(second.accessToken)).body.account.email,mail);assert.equal(await live(),1);
+ // One pair was good at any time: what was lost opens nothing, and trying it changed nothing.
+ for(const pair of [first,...lost])await refused(me(pair.accessToken),'account_token_invalid',401);
+ assert.equal((await me(second.accessToken)).body.account.email,mail);
+ // The new access token was used, so the answer had arrived. The token before it is used up now: shown again, it ends the sign-in.
+ assert.equal(await replays(),0);await refused(refresh(first.refreshToken),'account_grant_invalid',400);
+ await refused(me(second.accessToken),'account_token_invalid',401);await refused(refresh(second.refreshToken),'account_grant_invalid',400);
+ assert.equal(await replays(),1);assert.equal(await live(),0);
+ // Using the new refresh token says the same as using the new access token.
+ const third=await signIn(),fourth=await refresh(third.refreshToken),fifth=await refresh(fourth.refreshToken);
+ await refused(refresh(third.refreshToken),'account_grant_invalid',400);
+ await refused(me(fifth.accessToken),'account_token_invalid',401);assert.equal(await replays(),2);assert.equal(await live(),0);
+ // The refresh token of a pair that was lost ends the sign-in when it turns up: somebody has read an answer that the client had not.
+ const sixth=await signIn(),stray=await refresh(sixth.refreshToken),kept=await refresh(sixth.refreshToken);
+ await refused(refresh(stray.refreshToken),'account_grant_invalid',400);
+ await refused(me(kept.accessToken),'account_token_invalid',401);await refused(refresh(sixth.refreshToken),'account_grant_invalid',400);
+ assert.equal(await replays(),3);assert.equal(await live(),0);
+ // Any service a client calls with its access token counts as its first use, the AI relay's look at the caller too.
+ const seventh=await signIn(),eighth=await refresh(seventh.refreshToken),headers={...site.proxy('198.51.100.77'),authorization:'Bearer '+eighth.accessToken};
+ assert.equal((await f.accounts.identify(await f.accounts.context(site.siteId,headers),headers,{})).id,id);
+ await refused(refresh(seventh.refreshToken),'account_grant_invalid',400);assert.equal(await replays(),4);
+ // A client may sign out with the token it has, though a newer pair was made.
+ const ninth=await signIn(),unseen=await refresh(ninth.refreshToken);
+ await f.accounts.tokenRevoke(site.siteId,site.proxy(),{refreshToken:ninth.refreshToken});
+ await refused(refresh(ninth.refreshToken),'account_grant_invalid',400);await refused(me(unseen.accessToken),'account_token_invalid',401);
+ assert.equal(await live(),0);assert.equal(await replays(),4);
+});
+
+test('the token kept for a lost answer keeps its own end, and what ends a sign-in ends it at once',async()=>{
+ const {f,site,browser,mail,token,signIn,me}=await clientSetup(),id=await accountId(f,mail),DAY=86400000;
+ const refresh=async value=>(await token({grantType:'refresh_token',refreshToken:value,clientId:'ime'})).body;
+ const first=await signIn();
+ f.advance(89*DAY);await refresh(first.refreshToken);
+ // Asking again does not make it last longer. Past its ninety days it is no good, and showing it ends nothing.
+ f.advance(DAY/2);const newest=await refresh(first.refreshToken);
+ f.advance(DAY/2+1);await refused(refresh(first.refreshToken),'account_grant_invalid',400);
+ // The newest pair has ninety days of its own.
+ f.advance(80*DAY);const next=await refresh(newest.refreshToken);assert.equal((await me(next.accessToken)).body.account.email,mail);
+ // Disabling the account, a password change and taking the client off the list reach the kept token as they reach the newest.
+ const lose=async()=>{const pair=await signIn(),unseen=await refresh(pair.refreshToken);return {over:async()=>{
+  await refused(refresh(pair.refreshToken),'account_grant_invalid',400);await refused(refresh(unseen.refreshToken),'account_grant_invalid',400);await refused(me(unseen.accessToken),'account_token_invalid',401);}};};
+ await browser.signIn({email:mail,password:PASSWORD});
+ let held=await lose();await f.accounts.setStatus(f.owner,id,{status:'disabled'});await held.over();
+ await f.accounts.setStatus(f.owner,id,{status:'active'});await browser.signIn({email:mail,password:PASSWORD});
+ held=await lose();await browser.changePassword({current:PASSWORD,password:'a new password'});await held.over();
+ held=await lose();await f.accounts.save(f.owner,site.siteId,{settings:{clients:[]}});await held.over();
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_sessions WHERE "accountId"=$1 AND kind=$2 AND "revokedAt" IS NULL',id,'client'))[0].n,0);
+});
+
+test('two calls at the same moment leave one good pair, or none, and never two',async()=>{
+ const {f,mail,token,signIn,me}=await clientSetup(),id=await accountId(f,mail);
+ const refresh=async value=>(await token({grantType:'refresh_token',refreshToken:value,clientId:'ime'})).body,settled=async calls=>(await Promise.allSettled(calls)).map(result=>result.value||null);
+ const opens=async pair=>me(pair.accessToken).then(()=>true,()=>false);
+ for(let round=0;round<3;round++){
+  // The client gave up on its first call and asks again while the Center still answers it.
+  const pair=await signIn(),pairs=await settled([refresh(pair.refreshToken),refresh(pair.refreshToken)]);
+  assert(pairs.every(Boolean));
+  const good=[];for(const item of pairs)if(await opens(item))good.push(item);
+  assert.equal(good.length,1);
+  // The sign-in goes on with that one.
+  assert.equal((await me((await refresh(good[0].refreshToken)).accessToken)).body.account.email,mail);
+  // Two requests with a new access token that nobody has used yet: both are served, and the sign-in goes on.
+  const again=await signIn(),fresh=await refresh(again.refreshToken);
+  assert((await settled([me(fresh.accessToken),me(fresh.accessToken),me(fresh.accessToken)])).every(Boolean));
+  assert.equal((await me((await refresh(fresh.refreshToken)).accessToken)).body.account.email,mail);
+  // The new access token is used while the old refresh token is shown: one of the two comes first, and the other is refused.
+  const last=await signIn(),newer=await refresh(last.refreshToken),[used,replaced]=await settled([me(newer.accessToken),refresh(last.refreshToken)]);
+  assert.equal([used,replaced].filter(Boolean).length,1);
+  if(replaced)assert.equal(await opens(replaced),true);
+  f.advance(3600000);
+ }
+ // Every hash a sign-in has had is in one place only.
+ assert.deepEqual(await db.$queryRawUnsafe(`SELECT s.id FROM rssd_account_sessions s JOIN rssd_account_spent_tokens t ON t.hash IN (s."tokenHash",s."previousHash") WHERE s."accountId"=$1`,id),[]);
 });
 
 test('a client\'s sign-in ends when it signs out, when the password changes, and when the owner says so',async()=>{

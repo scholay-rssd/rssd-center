@@ -125,8 +125,82 @@ test('removing a device ends its sign-in and deletes what waited for it',async()
  assert.deepEqual(await pad.remove(c.id),{removed:true});
  await refused(pad.devices(),'account_token_invalid',401);assert.equal(await count(),0);
  assert.deepEqual((await trail(f,'account.device-remove')).map(row=>[row.payload.deviceId,row.payload.platform,row.payload.own]),[[b.id,'ios',false],[c.id,'android',true]]);
- // The key that was removed can register again, with a sign-in of its own, at any number.
- const back=await user.signIn();assert.equal((await back.register(b.record(1))).current,true);
+});
+
+test('a removed device does not come back under its key, and the sign-in that tried registers with new ones',async()=>{
+ const f=await start(),site=await f.site(),user=await site.browser(),mac=await user.signIn(),phone=await user.signIn(),a=device(),b=device({platform:'ios'});
+ const listed=async(siteId=site.siteId)=>(await rows('SELECT "deviceId" FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 ORDER BY "deviceId"',siteId,user.accountId)).map(row=>row.deviceId);
+ await mac.register(a.record(1));await phone.register(b.record(1));await mac.remove(b.id);
+ // The user signs in on the phone again. Its key is refused whatever it signs; the sign-in is not used up, and takes the phone's next key.
+ const again=await user.signIn(),fresh=device({platform:'ios'}),said=f.seen.length;
+ for(const seq of [1,2,900])await refused(again.register(b.record(seq)),'account_device_removed',409);
+ assert.deepEqual((await again.devices()).map(item=>[item.deviceId,item.current]),[[a.id,false]]);assert.equal(f.seen.length,said);
+ assert.equal((await again.register(fresh.record(1))).current,true);assert.deepEqual(ids(await mac.devices()),[a.id,fresh.id]);
+ // A sign-in that has a device of its own is told the same about the removed key.
+ await refused(mac.register(b.record(5)),'account_device_removed',409);
+ // It is one account's list on one site: another account, and this account on another site, take the key.
+ const stranger=await (await site.browser()).signIn();assert.equal((await stranger.register(b.record(1))).current,true);
+ const sister=await f.site(),there=await (await sister.browser(user.email)).signIn();assert.equal((await there.register(b.record(1))).current,true);
+ await there.remove(device().id);assert.equal((await listed(sister.siteId)).length,1);
+ // Only `devices/remove` puts a device there. One that signed out comes back, and so does one whose password was changed or whose time ran out.
+ const c=device(),out=await user.signIn();await out.register(c.record(1));await out.signOut();
+ const back=await user.signIn();assert.equal((await back.register(c.record(1))).current,true);
+ await user.password(PASSWORD,PASSWORD+'!');
+ assert.deepEqual(await listed(),[b.id]);
+ // A device that is not here just now, because its sign-in had ended, is remembered all the same.
+ const next=await user.signIn(),d=device();f.advance(1);
+ assert.deepEqual(await next.remove(c.id),{removed:false});await refused(next.register(c.record(9)),'account_device_removed',409);
+ await next.register(d.record(1));
+ // Two hundred are kept, the newest. The first ones may register again.
+ const many=[];
+ for(let index=0;index<199;index++){if(index%30===0){f.advance(HOUR+1);await next.refresh();}f.advance(1);const gone=device().id;many.push(gone);await next.remove(gone);}
+ assert.equal((await listed()).length,200);assert.deepEqual(await listed(),[c.id,...many].sort());
+ const last=await user.signIn();assert.equal((await last.register(b.record(1))).current,true);
+ // The list goes with the account, on every site of the pool.
+ await f.accounts.deleteAccount(site.siteId,last.headers(),{},{password:PASSWORD+'!'});
+ assert.deepEqual([await listed(),await listed(sister.siteId)],[[],[]]);
+});
+
+test('a removed device can tell that it was removed, for as long as its token would have lasted',async()=>{
+ const f=await start(),site=await f.site(),user=await site.browser(),mac=await user.signIn(),phone=await user.signIn(),lost=await user.signIn(),a=device(),b=device({platform:'ios'}),c=device();
+ await mac.register(a.record(1));await phone.register(b.record(1));await lost.register(c.record(1));
+ const why=async(client,token)=>{let reason;await refused(client.refreshWith(token),'account_grant_invalid',400,error=>{reason=error.detail?.reason||null;});return reason;};
+ // The phone has refreshed before: a token it used up says the same. The other's last answer was lost, so it holds the one before.
+ const used=phone.tokens.refreshToken;await phone.refresh();await phone.devices();
+ const held=lost.tokens.refreshToken;await lost.refresh();
+ const session=await phone.sessionId();
+ await mac.remove(b.id);await mac.remove(c.id);
+ await refused(phone.devices(),'account_token_invalid',401);
+ assert.equal(await why(phone,phone.tokens.refreshToken),'device_removed');assert.equal(await why(phone,used),'device_removed');
+ assert.equal(await why(lost,held),'device_removed');assert.equal(await why(lost,lost.tokens.refreshToken),'device_removed');
+ // Nothing was replayed: the sign-in had already ended. What is kept of it says when, and no longer what the device is called.
+ assert.deepEqual(await trail(f,'account.client-token-replayed'),[]);
+ const kept=async()=>(await rows('SELECT "endReason" AS reason,"revokedAt" IS NOT NULL AS ended,"deviceName" AS name FROM rssd_account_sessions WHERE id=$1',session))[0];
+ assert.deepEqual(await kept(),{reason:'device_removed',ended:true,name:null});
+ // Any other end of a sign-in gives no reason.
+ const out=await user.signIn();await out.signOut();assert.equal(await why(out,out.tokens.refreshToken),null);
+ // It outlives the clearing at the account's next sign-ins, takes none of its twenty places, and is not counted as live.
+ for(let index=0;index<20;index++){if(index===15)f.advance(HOUR);f.advance(MINUTE);await user.signIn();}
+ assert.equal(await why(phone,phone.tokens.refreshToken),'device_removed');
+ assert.equal((await rows('SELECT count(*)::integer AS n FROM rssd_account_sessions WHERE "accountId"=$1 AND "revokedAt" IS NULL',user.accountId))[0].n,20);
+ assert.equal((await f.accounts.find(f.owner,{email:user.email})).accounts[0].sessions,20);
+ // Ninety days after the token was given the client is told no more than that it is no good, and the next sign-in clears the row.
+ f.advance(90*DAY);assert.equal(await why(phone,phone.tokens.refreshToken),null);
+ await site.browser(user.email);assert.equal(await kept(),undefined);
+});
+
+test('the answer names the account, the same for each of its devices and for no other account',async()=>{
+ const f=await start(),site=await f.site(),user=await site.browser(),mac=await user.signIn(),phone=await user.signIn(),a=device();
+ const {account,devices}=await mac.list();
+ assert.match(account,/^[0-9a-f]{32}$/);assert.deepEqual(devices,[]);
+ // Told before a device is registered and after, on every device, and by a sign-in made much later with another password.
+ await mac.register(a.record(1));assert.equal((await mac.list()).account,account);assert.equal((await phone.list()).account,account);
+ await user.password(PASSWORD,PASSWORD+'!');f.advance(100*DAY);await user.again(PASSWORD+'!');
+ assert.equal((await (await user.signIn()).list()).account,account);
+ // Another account has another, on the same site; and so has this one on another site of the pool.
+ const stranger=await (await site.browser()).signIn();assert.notEqual((await stranger.list()).account,account);
+ // It is none of the Center's own numbers, and holds no part of the address.
+ for(const known of [user.accountId,user.accountId.replace(/-/g,''),user.email.split('@')[0]])assert.equal(account.includes(known),false);
 });
 
 test('a device goes with its sign-in, however the sign-in ends',async()=>{
@@ -148,7 +222,7 @@ test('a device goes with its sign-in, however the sign-in ends',async()=>{
 
  // A refresh token shown a second time ends that sign-in.
  s=await scene();
- const spent=s.one.tokens.refreshToken;await s.one.refresh();
+ const spent=s.one.tokens.refreshToken;await s.one.refresh();await s.one.devices();
  await refused(f.accounts.token(site.siteId,site.proxy('198.51.100.77'),{grantType:'refresh_token',refreshToken:spent,clientId:'ime'}),'account_grant_invalid');
  assert.deepEqual(await left(s.user.accountId),{devices:1,envelopes:1});
 

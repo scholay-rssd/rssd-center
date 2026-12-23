@@ -13,6 +13,8 @@ const LIMITS={maxEnvelopeBytes:[1024,262144],inboxEnvelopes:[1,5000],inboxBytes:
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const fail=(message,status,code)=>p.fail(message,status,code);
+// What `inbox` gives an envelope and `ack` and `after` take back: its number, as a string.
+const RECEIPT=/^[1-9][0-9]{0,17}$/;
 const INVALID=['请求格式不正确',400,'relay_invalid_request'],RATE={message:'操作过于频繁，请稍后再试',code:'relay_rate_limited'};
 const iso=value=>new Date(value).toISOString();
 
@@ -111,14 +113,15 @@ class SiteRelay{
   return {body:{id:input.id,stored:done.stored,expiresAt:iso(done.expires)}};
  }
 
- // The envelopes waiting for the calling device, oldest first. They stay until acknowledged.
+ // The envelopes waiting for the calling device, oldest first. They stay until acknowledged. With `after`, a
+ // receipt it was given before, those behind it: a device may leave some where they are and still reach the rest.
  async inbox(siteId,headers,query){
   const {c,who,deviceId}=await this.caller(siteId,headers);
   const asked=query?.limit===undefined?20:Number(query.limit);
-  if(!Number.isInteger(asked)||asked<1||asked>50)fail(...INVALID);
+  if(!Number.isInteger(asked)||asked<1||asked>50||query?.after!==undefined&&(typeof query.after!=='string'||!RECEIPT.test(query.after)))fail(...INVALID);
   await this.services.take(c,'relay:inbox:'+who.sessionId,120,MINUTE,RATE);
   const rows=await q(this.db,`SELECT seq::text AS receipt,"messageId","fromDeviceId","createdAt",expires,size,ciphertext FROM rssd_relay_envelopes
-   WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3 AND expires>$4 ORDER BY seq LIMIT ${asked+1}`,siteId,who.id,deviceId,this.services.now());
+   WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3 AND expires>$4 AND seq>$5::bigint ORDER BY seq LIMIT ${asked+1}`,siteId,who.id,deviceId,this.services.now(),query?.after??'0');
   // An answer of a bounded size: as many as fit, and always the first.
   const envelopes=[];let bytes=0;
   for(const row of rows.slice(0,asked)){
@@ -131,7 +134,7 @@ class SiteRelay{
  // The device has what it fetched: those envelopes are deleted at once. A receipt that is not its own is passed over.
  async ack(siteId,headers,body){
   const {c,who,deviceId}=await this.caller(siteId,headers),receipts=fields(body,['receipts']).receipts;
-  if(!Array.isArray(receipts)||!receipts.length||receipts.length>200||receipts.some(receipt=>typeof receipt!=='string'||!/^[1-9][0-9]{0,17}$/.test(receipt)))fail(...INVALID);
+  if(!Array.isArray(receipts)||!receipts.length||receipts.length>200||receipts.some(receipt=>typeof receipt!=='string'||!RECEIPT.test(receipt)))fail(...INVALID);
   await this.services.take(c,'relay:ack:'+who.sessionId,120,MINUTE,RATE);
   const deleted=await x(this.db,`DELETE FROM rssd_relay_envelopes WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3 AND seq IN (SELECT value::bigint FROM jsonb_array_elements_text($4::jsonb))`,siteId,who.id,deviceId,JSON.stringify(receipts));
   return {body:{deleted:Number(deleted)}};

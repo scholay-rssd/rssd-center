@@ -28,7 +28,7 @@
 // read. Only the owner grants one, by hand: nothing is bought, and a visitor
 // cannot give one to themselves. Sites that share a pool do not share it.
 const {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash}=require('node:crypto');
-const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{LinuxdoConnect}=require('./platform-linuxdo.cjs'),{forget:forgetDevices}=require('./site-devices.cjs');
+const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{LinuxdoConnect}=require('./platform-linuxdo.cjs'),{forget:forgetDevices,ENDED}=require('./site-devices.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20;
@@ -45,7 +45,8 @@ const OFFERED={relay:'relay',sync:'storage'};
 const SCRYPT={N:16384,r:8,p:1,length:32};
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
-const fail=(message,status,code)=>p.fail(message,status,code);
+// `detail` is told to the caller beside the code and the message.
+const fail=(message,status,code,detail)=>{throw Object.assign(new p.ProtocolError(message,status,code),detail?{detail}:{});};
 const derive=(password,salt,{N,r,p:parallel,length})=>new Promise((resolve,reject)=>scrypt(password.normalize('NFKC'),salt,length,{N,r,p:parallel},(error,key)=>error?reject(error):resolve(key)));
 
 async function hashPassword(password){
@@ -264,7 +265,7 @@ class SiteAccounts{
  // The devices those sign-ins had registered go with them, and what waited for them at the device relay.
  async revokeAll(accountId){
   const revoked=await this.locked(accountId,async db=>{
-   const revoked=await x(db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE "accountId"=$1 AND "revokedAt" IS NULL',accountId);
+   const revoked=await x(db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE "accountId"=$1 AND "revokedAt" IS NULL`,accountId);
    await x(db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1 AND kind=$2',accountId,'client');
    await forgetDevices(db,accountId,this.services.now());
    return revoked;
@@ -384,11 +385,12 @@ class SiteAccounts{
   return {name:cookieName(c.siteId),value:token,maxAge:SESSION_MS};
  }
  // Every change must come from the site's own pages, with the visitor's token.
- // Sessions that have ended are not kept, and an account holds at most MAX_SESSIONS, web and client together: the oldest make way.
+ // Sessions that have ended are not kept, but for the sign-in of a removed device, which can be told so until its
+ // refresh token would have run out. An account holds at most MAX_SESSIONS, web and client together: the oldest make way.
  async prune(accountId,now){
-  await x(this.db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1 AND ("revokedAt" IS NOT NULL OR expires<=$2)',accountId,now);
+  await x(this.db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1 AND ("revokedAt" IS NOT NULL AND "endReason" IS NULL OR expires<=$2)',accountId,now);
   // Least recently used first: a client that refreshes every day is not the one to go.
-  await x(this.db,`DELETE FROM rssd_account_sessions WHERE id IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1 ORDER BY "lastSeenAt" DESC,"createdAt" DESC,id OFFSET $2)`,accountId,MAX_SESSIONS);
+  await x(this.db,`DELETE FROM rssd_account_sessions WHERE id IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1 AND "revokedAt" IS NULL ORDER BY "lastSeenAt" DESC,"createdAt" DESC,id OFFSET $2)`,accountId,MAX_SESSIONS);
   await x(this.db,'DELETE FROM rssd_account_spent_tokens WHERE expires<=$1 OR "sessionId" NOT IN (SELECT id FROM rssd_account_sessions)',now);
   // A sign-in that made way takes its device with it.
   if(await forgetDevices(this.db,accountId,now))this.changed(accountId);
@@ -510,7 +512,7 @@ class SiteAccounts{
  async signOut(siteId,headers,cookies){
   const c=await this.context(siteId,headers);this.page(c,headers,cookies);
   const account=await this.signedIn(c,c.config.pool,cookies);
-  if(account)await x(this.db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',account.sessionId);
+  if(account)await x(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1`,account.sessionId);
   return {clearCookie:cookieName(siteId),body:{signedIn:false,account:null}};
  }
  async setPassword(c,accountId,secret,action,siteId){
@@ -613,8 +615,9 @@ class SiteAccounts{
    await x(db,'DELETE FROM rssd_account_identities WHERE "accountId"=$1',account.id);
    // A membership is not carried over to an account made afterwards, even one with the same address.
    await x(db,'DELETE FROM rssd_account_memberships WHERE "accountId"=$1',account.id);
-   // Its devices on every site of the pool, what waits for them or was sent by them, and what storage holds for it.
+   // Its devices on every site of the pool, those it removed, what waits for them or was sent by them, and what storage holds for it.
    await x(db,'DELETE FROM rssd_account_devices WHERE "accountId"=$1',account.id);
+   await x(db,'DELETE FROM rssd_account_removed_devices WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_relay_envelopes WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_storage_objects WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_storage_accounts WHERE "accountId"=$1',account.id);
@@ -704,7 +707,7 @@ class SiteAccounts{
    // The same person, again: a new session in place of the old, which shows a sign-in with the platform just now.
    await seen();
    const sessionCookie=await this.open(c,{id:me.id},mapped.passwordHash,platform);
-   await x(this.db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',me.sessionId);
+   await x(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1`,me.sessionId);
    await this.audit(c.orgId,'account:'+me.id,'account.identity-sign-in',{accountId:me.id,...told});
    return {sessionCookie};
   }
@@ -801,40 +804,61 @@ class SiteAccounts{
   await this.audit(c.orgId,'account:'+account.id,'account.client-sign-in',{accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId});
   return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:await this.told(siteId,account)}};
  }
- // A refresh token is used once: each use replaces it, and the access token that came with it. Every token a
- // sign-in has used up is remembered. One of those shown again has been copied or replayed, so that client's
- // sign-in ends and the user signs in again.
+ // A refresh replaces both tokens. The answer may never reach the client, so the refresh token it used stays good
+ // until the new pair is first used, either token of it (`settle`, and below): asked again with that token, the
+ // Center gives another pair in place of the one nobody used. So one pair is good at any time. Every other refresh
+ // token a sign-in has had is used up and remembered. One of those shown again has been copied or replayed, so
+ // that client's sign-in ends and the user signs in again.
  async refresh(c,siteId,input){
   if(typeof input.refreshToken!=='string'||!/^rssd_rt_[-_A-Za-z0-9]{43}$/.test(input.refreshToken)||typeof input.clientId!=='string')fail(...GRANT);
-  const old=p.hash(input.refreshToken),access=opaque('rssd_at_'),refresh=opaque('rssd_rt_'),now=this.services.now();
+  const shown=p.hash(input.refreshToken),access=opaque('rssd_at_'),refresh=opaque('rssd_rt_'),now=this.services.now();
   // The tokens are replaced and the account read in one transaction: if the read fails nothing was replaced, and
-  // the client asks again with the token it holds, where it would otherwise be signed out as a replay.
+  // the client asks again with the token it holds. Of two calls at the same moment one waits for the other here.
   const row=await this.store.transaction(async db=>{
-   const moved=await one(db,`WITH moved AS (UPDATE rssd_account_sessions s SET "tokenHash"=$1,"accessHash"=$3,"accessExpires"=$4,expires=$5,"lastSeenAt"=$6::timestamptz FROM rssd_accounts a
-     WHERE s."tokenHash"=$2 AND s.kind='client' AND s."siteId"=$7 AND s."clientId"=$8 AND s."revokedAt" IS NULL AND s.expires>$9 AND a.id=s."accountId" AND a."orgId"=$10 AND a."poolId"=$11 AND a.status='active'
-     RETURNING a.id,a.email,s.id AS "sessionId"),
-    kept AS (INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires) SELECT $2,"sessionId",$5 FROM moved)
-    SELECT id,email,"sessionId" FROM moved`,p.hash(refresh),old,p.hash(access),now+ACCESS_MS,now+REFRESH_MS,new Date(now).toISOString(),siteId,input.clientId,now,c.orgId,c.config.pool);
-   return moved&&{...moved,account:await this.told(siteId,moved,db)};
+   const held=await one(db,`SELECT s.id AS "sessionId",s."tokenHash",s."previousHash",a.id,a.email FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
+    WHERE (s."tokenHash"=$1 AND s.expires>$2 OR s."previousHash"=$1 AND s."previousExpires">$2) AND s.kind='client' AND s."siteId"=$3 AND s."clientId"=$4 AND s."revokedAt" IS NULL
+     AND a."orgId"=$5 AND a."poolId"=$6 AND a.status='active' FOR UPDATE OF s`,shown,now,siteId,input.clientId,c.orgId,c.config.pool);
+   if(!held)return null;
+   // Used up by this call. The newest token was shown: the one kept from before it, if there still is one, since the
+   // newest pair is now in use. The one kept from before was shown: the newest, whose pair nobody used.
+   const spent=held.tokenHash===shown?held.previousHash:held.tokenHash;
+   if(spent)await x(db,'INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires) VALUES ($1,$2,$3)',spent,held.sessionId,now+REFRESH_MS);
+   // The token that was shown is the one kept now, to its own end: asking again does not make it last longer.
+   await x(db,`UPDATE rssd_account_sessions SET "previousHash"=$2,"previousExpires"=CASE WHEN "tokenHash"=$2 THEN expires ELSE "previousExpires" END,
+     "tokenHash"=$3,expires=$4,"accessHash"=$5,"accessExpires"=$6,"lastSeenAt"=$7::timestamptz WHERE id=$1`,
+    held.sessionId,shown,p.hash(refresh),now+REFRESH_MS,p.hash(access),now+ACCESS_MS,new Date(now).toISOString());
+   return {...held,account:await this.told(siteId,held,db)};
   });
   if(!row){
-   const replayed=await one(this.db,`UPDATE rssd_account_sessions s SET "revokedAt"=CURRENT_TIMESTAMP FROM rssd_account_spent_tokens t
-    WHERE t.hash=$1 AND s.id=t."sessionId" AND s.kind='client' AND s."siteId"=$2 AND s."revokedAt" IS NULL RETURNING s."accountId",s."clientId"`,old,siteId);
+   const replayed=await one(this.db,`UPDATE rssd_account_sessions s SET ${ENDED} FROM rssd_account_spent_tokens t
+    WHERE t.hash=$1 AND s.id=t."sessionId" AND s.kind='client' AND s."siteId"=$2 AND s."revokedAt" IS NULL RETURNING s."accountId",s."clientId"`,shown,siteId);
    if(replayed){
     await this.ended(replayed.accountId);
     await this.audit(c.orgId,'account:'+replayed.accountId,'account.client-token-replayed',{accountId:replayed.accountId,poolId:c.config.pool,siteId,clientId:replayed.clientId});
    }
+   // The sign-in of a device that was removed is told so, whichever of its refresh tokens it shows.
+   else if(await one(this.db,`SELECT s.id FROM rssd_account_sessions s WHERE s."endReason"='device_removed' AND s.expires>$2 AND s.kind='client' AND s."siteId"=$3
+     AND (s."tokenHash"=$1 OR s."previousHash"=$1 OR s.id IN (SELECT t."sessionId" FROM rssd_account_spent_tokens t WHERE t.hash=$1))`,shown,now,siteId))
+    fail('这台设备已经从账号里移除',GRANT[1],GRANT[2],{reason:'device_removed'});
    fail(...GRANT);
   }
-  if(!(c.config.clients||[]).some(item=>item.id===input.clientId)){await x(this.db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',row.sessionId);await this.ended(row.id);fail(...GRANT);}
+  if(!(c.config.clients||[]).some(item=>item.id===input.clientId)){await x(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1`,row.sessionId);await this.ended(row.id);fail(...GRANT);}
   return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:row.account}};
  }
- // The client signs out: its own tokens end, nothing else.
+ // The first request with a new access token shows that the answer to its refresh arrived: the refresh token before
+ // it is used up. Nothing is written when the pair was replaced in the meantime, or another request was first.
+ settle(sessionId,accessHash){
+  return x(this.db,`WITH was AS (SELECT id,"previousHash" FROM rssd_account_sessions WHERE id=$1 AND "accessHash"=$2 AND "previousHash" IS NOT NULL FOR UPDATE),
+    kept AS (INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires) SELECT "previousHash",id,$3 FROM was)
+   UPDATE rssd_account_sessions s SET "previousHash"=NULL,"previousExpires"=NULL FROM was WHERE s.id=was.id`,sessionId,accessHash,this.services.now()+REFRESH_MS);
+ }
+ // The client signs out: its own tokens end, nothing else. It may hold the token before the newest, if the answer
+ // to its last refresh was lost.
  async tokenRevoke(siteId,headers,body){
   const c=await this.context(siteId,headers),input=fields(body,['refreshToken']);
   await this.limit(c,'account:token:'+c.clientIp,60,15*MINUTE);
   if(typeof input.refreshToken==='string'&&/^rssd_rt_[-_A-Za-z0-9]{43}$/.test(input.refreshToken)){
-   const ended=await one(this.db,`UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE "tokenHash"=$1 AND kind='client' AND "siteId"=$2 AND "revokedAt" IS NULL RETURNING "accountId"`,p.hash(input.refreshToken),siteId);
+   const ended=await one(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE ("tokenHash"=$1 OR "previousHash"=$1) AND kind='client' AND "siteId"=$2 AND "revokedAt" IS NULL RETURNING "accountId"`,p.hash(input.refreshToken),siteId);
    if(ended)await this.ended(ended.accountId);
   }
   return {body:{signedIn:false}};
@@ -845,9 +869,13 @@ class SiteAccounts{
   if(typeof value!=='string'||!/^Bearer /i.test(value))return undefined;
   const token=value.slice(7);
   if(!/^rssd_at_[-_A-Za-z0-9]{43}$/.test(token))return null;
-  return one(this.db,`SELECT a.id,a.email,s."clientId",s.id AS "sessionId",s."lastSeenAt" FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
+  const hash=p.hash(token),find=()=>one(this.db,`SELECT a.id,a.email,s."clientId",s.id AS "sessionId",s."lastSeenAt",s."previousHash" IS NOT NULL AS unsettled FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
    WHERE s."accessHash"=$1 AND s."siteId"=$2 AND s.kind='client' AND s."revokedAt" IS NULL AND s."accessExpires">$3 AND a."orgId"=$4 AND a."poolId"=$5 AND a.status='active'`,
-   p.hash(token),c.siteId,this.services.now(),c.orgId,pool);
+   hash,c.siteId,this.services.now(),c.orgId,pool);
+  const row=await find();
+  if(!row?.unsettled||await this.settle(row.sessionId,hash))return row;
+  // Someone else changed the pair just now. If it was replaced, this token is no good any more and nothing was done with it.
+  return find();
  }
  // Notes that a client's sign-in is in use, to within five minutes: what the account's other devices are shown as
  // "last seen", and what decides which sign-in makes way when an account has too many.

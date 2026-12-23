@@ -77,16 +77,17 @@ class SiteEvents{
   const now=this.services.now(),list=pick=>JSON.stringify([...new Set(streams.map(pick))]);
   const sessions=list(stream=>stream.sessionId),accounts=list(stream=>stream.accountId),sites=list(stream=>stream.siteId);
   const [live,offered,waiting,stored,devices]=await Promise.all([
-   q(this.db,`SELECT s.id,d."deviceId",COALESCE(v.enabled,false) AS offered FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId" AND a.status='active'
+   q(this.db,`SELECT s.id,s."revokedAt" IS NULL AND s.expires>$2 AND a.status='active' AS good,s."endReason" AS reason,d."deviceId",COALESCE(v.enabled,false) AS offered
+    FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
     LEFT JOIN rssd_site_services v ON v."siteId"=s."siteId" AND v.service='account' LEFT JOIN rssd_account_devices d ON d."sessionId"=s.id
-    WHERE s.id IN ${LISTED} AND s.kind='client' AND s."revokedAt" IS NULL AND s.expires>$2`,sessions,now),
+    WHERE s.id IN ${LISTED} AND s.kind='client'`,sessions,now),
    q(this.db,`SELECT "siteId",service FROM rssd_site_services WHERE "siteId" IN ${LISTED} AND enabled AND service IN ('relay','storage')`,sites),
    q(this.db,`SELECT "siteId","accountId","toDeviceId",max(seq) AS seq FROM rssd_relay_envelopes WHERE "accountId" IN ${LISTED} AND expires>$2 GROUP BY "siteId","accountId","toDeviceId"`,accounts,now),
    q(this.db,`SELECT "siteId","accountId",epoch,rev FROM rssd_storage_accounts WHERE "accountId" IN ${LISTED}`,accounts),
    q(this.db,`SELECT d."siteId",d."accountId",md5(string_agg(d."deviceId"||':'||d.seq::text,',' ORDER BY d."deviceId")) AS mark FROM rssd_account_devices d JOIN rssd_account_sessions s ON s.id=d."sessionId" AND s."revokedAt" IS NULL AND s.expires>$2
     WHERE d."accountId" IN ${LISTED} GROUP BY d."siteId",d."accountId"`,accounts,now)]);
   const at=(...parts)=>parts.join('\n');
-  return {live:new Map(live.map(row=>[row.id,{deviceId:row.deviceId||null,offered:row.offered}])),offered:new Set(offered.map(row=>at(row.siteId,row.service))),
+  return {live:new Map(live.map(row=>[row.id,{good:row.good,reason:row.reason,deviceId:row.deviceId||null,offered:row.offered}])),offered:new Set(offered.map(row=>at(row.siteId,row.service))),
    waiting:new Map(waiting.map(row=>[at(row.siteId,row.accountId,row.toDeviceId),Number(row.seq)])),
    stored:new Map(stored.map(row=>[at(row.siteId,row.accountId),{epoch:row.epoch,cursor:Number(row.rev)}])),
    devices:new Map(devices.map(row=>[at(row.siteId,row.accountId),row.mark])),at};
@@ -95,7 +96,8 @@ class SiteEvents{
  tell(stream,survey){
   if(!stream.open){this.drop(stream);return;}
   const standing=survey.live.get(stream.sessionId);
-  if(!standing){this.end(stream,'signed_out');return;}
+  // A device that was removed is told so. Any other end, and a sign-in that is not there any more, is just that.
+  if(!standing?.good){this.end(stream,standing?.reason==='device_removed'?'device_removed':'signed_out');return;}
   // The site's accounts are switched off: the sign-in is as it was, and has nothing to listen to until they are on again.
   if(!standing.offered){this.end(stream,'unavailable');return;}
   const deviceId=standing.deviceId,key=survey.at(stream.siteId,stream.accountId);

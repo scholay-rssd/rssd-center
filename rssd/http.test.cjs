@@ -362,9 +362,10 @@ test('device, relay and storage routes take a client\'s token, answer no-store a
  const signed=(site,headers)=>{assert.equal(site,'fixture');assert.equal(headers['x-rssd-site-token'],'fixture-token');if(headers.authorization!=='Bearer rssd_at_fixture')refuse('登录已过期',401,'account_token_invalid');};
  const asked=[];
  const service={
+  siteAccounts:{token:async(site,headers,body)=>{assert.equal(site,'fixture');refuse(body.refreshToken==='removed'?'这台设备已经从账号里移除':'请重新登录',400,'account_grant_invalid',body.refreshToken==='removed'?{reason:'device_removed'}:undefined);}},
   siteDevices:{
    register:async(site,headers,body)=>{signed(site,headers);if(body.signedRecord==='stale')refuse('设备记录不是最新的',409,'account_device_stale',{seq:'7'});return {body:{device:{deviceId:'kzdvvj2umnduyauf35o36k6kw4',current:true}}};},
-   list:async(site,headers)=>{signed(site,headers);return {body:{devices:[]}};},
+   list:async(site,headers)=>{signed(site,headers);return {body:{account:'a1',devices:[]}};},
    remove:async(site,headers,body)=>{signed(site,headers);return {body:{removed:body.deviceId==='kzdvvj2umnduyauf35o36k6kw4'}};}},
   siteRelay:{
    send:async(site,headers,body)=>{signed(site,headers);if(body.to==='full')refuse('对方设备暂存已满',409,'relay_inbox_full');return {body:{id:body.id,stored:true,expiresAt:'2026-12-30T09:41:07.000Z'}};},
@@ -387,11 +388,14 @@ test('device, relay and storage routes take a client\'s token, answer no-store a
  };
  assert.deepEqual(await call('/account/device',{signedRecord:'AQ'}),[201,{device:{deviceId:'kzdvvj2umnduyauf35o36k6kw4',current:true}}]);
  assert.deepEqual(await call('/account/device',{signedRecord:'stale'}),[409,{error:{code:'account_device_stale',message:'设备记录不是最新的',seq:'7'}}]);
- assert.deepEqual(await call('/account/devices'),[200,{devices:[]}]);
+ assert.deepEqual(await call('/account/devices'),[200,{account:'a1',devices:[]}]);
  assert.deepEqual(await call('/account/devices/remove',{deviceId:'kzdvvj2umnduyauf35o36k6kw4'}),[201,{removed:true}]);
+ // A refresh that is refused says why only when the device was removed.
+ assert.deepEqual(await call('/account/token',{refreshToken:'removed'}),[400,{error:{code:'account_grant_invalid',message:'这台设备已经从账号里移除',reason:'device_removed'}}]);
+ assert.deepEqual(await call('/account/token',{refreshToken:'other'}),[400,{error:{code:'account_grant_invalid',message:'请重新登录'}}]);
  assert.deepEqual(await call('/relay/send',{to:'a',id:'m',ciphertext:'AA'}),[201,{id:'m',stored:true,expiresAt:'2026-12-30T09:41:07.000Z'}]);
  assert.deepEqual(await call('/relay/send',{to:'full',id:'m',ciphertext:'AA'}),[409,{error:{code:'relay_inbox_full',message:'对方设备暂存已满'}}]);
- assert.deepEqual(await call('/relay/inbox?limit=5'),[200,{envelopes:[],more:false}]);
+ assert.deepEqual(await call('/relay/inbox?limit=5&after=1842'),[200,{envelopes:[],more:false}]);
  assert.deepEqual(await call('/relay/ack',{receipts:['1','2']}),[201,{deleted:2}]);
  assert.deepEqual(await call('/storage/status'),[200,{epoch:1,cursor:0}]);
  assert.deepEqual(await call('/storage/changes?after=3&collection=phrases'),[200,{epoch:2,cursor:4,more:false,changes:[]}]);
@@ -399,7 +403,7 @@ test('device, relay and storage routes take a client\'s token, answer no-store a
  assert.deepEqual(await call('/storage/write',{epoch:2,writes:[{collection:'phrases',id:'a',base:0,ciphertext:'AA'}]}),[201,{epoch:2,cursor:1,results:[{collection:'phrases',id:'a',version:1}]}]);
  assert.deepEqual(await call('/storage/reset',{epoch:2}),[201,{epoch:3,cursor:5}]);
  // What a client asks in the address is passed on as it came: a number there is text.
- assert.deepEqual(asked,[{limit:'5'},{after:'3',collection:'phrases'},{after:'3',epoch:'1'}]);
+ assert.deepEqual(asked,[{limit:'5',after:'1842'},{after:'3',collection:'phrases'},{after:'3',epoch:'1'}]);
  // Without a token each is refused in the one shape.
  for(const [path,body] of [['/account/devices'],['/relay/inbox'],['/storage/status'],['/account/device',{}],['/relay/send',{}],['/storage/write',{}]])
   assert.deepEqual(await call(path,body,{authorization:'Bearer other'}),[401,{error:{code:'account_token_invalid',message:'登录已过期'}}]);

@@ -28,6 +28,8 @@ const {ProtocolError}=from('protocol.cjs'),{RssdStore}=from('store.cjs'),{SiteSe
 const {SiteDevices}=from('site-devices.cjs'),{SiteRelay}=from('site-relay.cjs'),{SiteStorage}=from('site-storage.cjs'),{SiteEvents}=from('site-events.cjs'),{SiteAi,errorBody}=from('site-ai.cjs');
 
 const SITE='local-site',HOME='https://local-site.invalid',POOL='local',WORKSPACE='local',MAX_BODY=4*1024*1024;
+// What xsime.com tells its visitors of the model behind its AI, so that a client can be seen with the real words.
+const DISCLOSED={disclosedModel:'通义千问大模型',disclosedFiling:'ZheJiang-TongYiQianWen-20230901'};
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 // The routes a client or a page calls, as the Center's controllers answer them (apps/backend/src/rssd/rssd.site-*.controller.ts):
@@ -142,7 +144,7 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
  const set={account:await accounts.save(owner,SITE,{...on,settings:{pool:POOL,registration:true,clients}})};
  set.relay=await relay.save(owner,SITE,{...on,settings:{}});set.storage=await storage.save(owner,SITE,{...on,settings:{}});
  await ai.saveUpstream(owner,{baseUrl:'http://model.local-site.invalid/v1'});
- set.ai=await ai.save(owner,SITE,{...on,upstreamToken:'sk-local-site-model',settings:{models:['local'],defaultModel:'local',disclosedModel:'本机联调模型'}});
+ set.ai=await ai.save(owner,SITE,{...on,upstreamToken:'sk-local-site-model',settings:{models:['local'],defaultModel:'local',...DISCLOSED}});
 
  // What the Center does once a minute, and here also when its clock is moved.
  const sweep=async()=>{await devices.sweep();await relay.sweep();await storage.sweep();await ai.forgetOld();};

@@ -176,6 +176,26 @@ test('a device\'s inbox holds so many envelopes and so many bytes, and an answer
  const rest=await big.phone.inbox();assert.equal(rest.envelopes.length,1);assert.equal(rest.more,false);
 });
 
+test('a device that leaves envelopes where they are reads on behind them',async()=>{
+ const f=await start(),site=await f.site(),{user,mac,phone,b}=await pair(f,site),sent=[];
+ const send=async()=>{const id=messageId();await mac.send({to:b.id,id,ciphertext:bytes(8)});sent.push(id);};
+ for(let index=0;index<5;index++)await send();
+ const names=answer=>answer.envelopes.map(item=>item.id);
+ const first=await phone.inbox({limit:'2'});assert.deepEqual(names(first),sent.slice(0,2));assert.equal(first.more,true);
+ // It takes none of the first two, and still reaches the rest, page by page.
+ const second=await phone.inbox({limit:'2',after:first.envelopes[1].receipt});assert.deepEqual(names(second),sent.slice(2,4));assert.equal(second.more,true);
+ const third=await phone.inbox({limit:'2',after:second.envelopes[1].receipt});assert.deepEqual(names(third),sent.slice(4));assert.equal(third.more,false);
+ assert.deepEqual(await phone.inbox({after:third.envelopes[0].receipt}),{envelopes:[],more:false});
+ // What it took is acknowledged and gone; what it left is there at the next round, which starts without `after`.
+ await phone.ack([...second.envelopes,...third.envelopes].map(item=>item.receipt));assert.deepEqual(names(await phone.inbox()),sent.slice(0,2));
+ // A receipt stays a place to read on from after it was acknowledged, and what arrives later is behind every earlier one.
+ await send();assert.deepEqual(names(await phone.inbox({after:third.envelopes[0].receipt})),sent.slice(5));
+ // One that names no envelope of this device is a number like any other: it opens nothing.
+ const other=await pair(f,site);assert.deepEqual(await other.phone.inbox({after:'1'}),{envelopes:[],more:false});
+ assert.deepEqual(names(await phone.inbox({after:'999999999999999999'})),[]);
+ for(const after of ['','0','-1','01','1.5','1e3','x','1'.repeat(19),['1','2']])await refused(phone.inbox({after}),'relay_invalid_request',400);
+});
+
 test('sends are counted for the account, by the minute and by the site\'s day; fetches for the device',async()=>{
  const f=await start(),site=await f.site({relaySettings:{sendsPerMinute:4,sendsPerDay:6}}),{mac,phone,a,b}=await pair(f,site);
  const send=(from,to)=>from.send({to,id:messageId(),ciphertext:bytes(8)});
