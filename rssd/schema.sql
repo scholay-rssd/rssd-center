@@ -350,7 +350,7 @@ CREATE TABLE IF NOT EXISTS rssd_ai_usage (
 -- (rssd/platform-linuxdo.cjs). Rows from before this column are a visitor's or an account's, by "signedIn".
 ALTER TABLE rssd_ai_usage ADD COLUMN IF NOT EXISTS "callerKind" TEXT;
 -- What a caller asked and the model answered, kept only for a caller whose app says the user agreed to it
--- (rssd/site-ai.cjs). subject is the same hash as in rssd_ai_usage; "noticeVersion" is the version of the notice agreed to.
+-- (rssd/site-ai.cjs). subject is the same hash as in rssd_ai_usage, and "noticeVersion" is the version of the notice agreed to.
 -- Rows are deleted after 183 days, and at once when the caller takes the agreement back.
 CREATE TABLE IF NOT EXISTS rssd_ai_conversations (
  id BIGSERIAL PRIMARY KEY,"siteId" TEXT NOT NULL,at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,subject TEXT NOT NULL,
