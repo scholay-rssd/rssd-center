@@ -402,7 +402,7 @@ class SiteAi{
   admin(ctx);const size=p.integer(Number(limit),'limit',1,200),from=before===undefined?null:p.integer(Number(before),'before',1,Number.MAX_SAFE_INTEGER);
   if(!await this.services.row(ctx,siteId,'ai'))fail('AI service not found',404,'not_found');
   await this.forgetOld();
-  const rows=await q(this.db,`SELECT id,at,subject,"callerKind",model,notice,question,answer FROM rssd_ai_conversations WHERE "siteId"=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`,siteId,from,size);
+  const rows=await q(this.db,`SELECT id,at,subject,"callerKind",model,"noticeVersion",question,answer FROM rssd_ai_conversations WHERE "siteId"=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`,siteId,from,size);
   return {siteId,keptDays:KEPT_DAYS,conversations:rows.map(row=>({...row,id:Number(row.id),subject:row.subject.slice(0,12)}))};
  }
  // Deletes what has been kept longer than KEPT_DAYS; at most once an hour.
@@ -567,7 +567,7 @@ class SiteAi{
      siteId,c.day,c.hash('usage:'+who.subject),Boolean(who.account),payload.model,Boolean(own),usage?.input||0,usage?.output||0,who.kind);
    }catch(error){console.error('RSSD site AI usage was not recorded:',error?.message);}
    if(keep&&question&&reader.answer)try{
-    await x(self.db,'INSERT INTO rssd_ai_conversations ("siteId",subject,"callerKind",model,notice,question,answer) VALUES ($1,$2,$3,$4,$5,$6,$7)',siteId,kept,who.kind,payload.model,consent,question,reader.answer);
+    await x(self.db,'INSERT INTO rssd_ai_conversations ("siteId",subject,"callerKind",model,"noticeVersion",question,answer) VALUES ($1,$2,$3,$4,$5,$6,$7)',siteId,kept,who.kind,payload.model,consent,question,reader.answer);
     await self.forgetOld();
    }catch(error){console.error('RSSD site AI conversation was not kept:',error?.message);}
   };

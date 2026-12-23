@@ -560,7 +560,7 @@ test('a conversation is kept only for a caller whose app says the user agreed, a
  await read(await b.ask({conversation_consent:'notice-1',messages:[{role:'system',content:'规则'},{role:'user',content:'早先的话'},{role:'assistant',content:'答'},{role:'user',content:[{type:'text',text:'我想问事业'},{type:'image_url',image_url:{url:'data:image/png;base64,AAAA'}}]}]}));
  assert.equal(f.model.calls.at(-1).body.conversation_consent,undefined);
  let rows=await kept();assert.equal(rows.length,1);
- assert.equal(rows[0].question,'我想问事业');assert.equal(rows[0].answer,'好');assert.equal(rows[0].notice,'notice-1');assert.equal(rows[0].callerKind,'visitor');assert.equal(rows[0].model,'fast');
+ assert.equal(rows[0].question,'我想问事业');assert.equal(rows[0].answer,'好');assert.equal(rows[0].noticeVersion,'notice-1');assert.equal(rows[0].callerKind,'visitor');assert.equal(rows[0].model,'fast');
  // Neither the system text, earlier turns, the picture nor the visitor's cookie is in the row.
  const text=JSON.stringify(rows);assert(!text.includes('规则')&&!text.includes('早先')&&!text.includes('AAAA')&&!text.includes(b.session.cookie.value.split('.')[0]));
  // An answer that is not streamed is kept the same way.
