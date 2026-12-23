@@ -11,6 +11,10 @@ const sites: Record<string, string> = {
   "study": "/rssd-ui/sites/study-bw-v8.webp",
   "xsiching": "/rssd-ui/sites/xsiching-bw-v8.webp"
 };
+// The Scholay sites without a mark of their own carry the Scholay one.
+for (const id of ["scholay-help", "scholay-journal", "scholay-mba", "scholay-med", "scholay-univ"]) sites[id] = sites.academic;
+// The design workspace publishes to the piggytuck site.
+sites.design = sites.piggytuck;
 // Our own mark for the one destination kind that is not a connected account.
 const own: Record<string, string> = { discourse: "/rssd-ui/platforms/discourse.svg" };
 // A connected account is named by the application's platform identifier, and
