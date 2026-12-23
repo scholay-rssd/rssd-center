@@ -146,8 +146,10 @@ automatic second creation. Updates compare the previous accepted raw body before
 changing the same first post. Public readback is checked without API credentials.
 The contract follows the [Discourse API](https://docs.discourse.org/), including
 external-ID lookup and original-text conflict checks. Tests use a synthetic forum.
-The existing Postiz social publishing service continues independently; its
-demand-pool adapter is still being integrated.
+Postiz destinations send a work's per-platform text to a connected social channel
+through the Postiz service that runs with the Center; see
+[POSTIZ-CONNECTOR.md](./POSTIZ-CONNECTOR.md). The Postiz service's own scheduling
+continues independently.
 
 Publication intents are distinct from published receipts. Until destination
 dispatch and verified readback are configured, a queued intent is not a public

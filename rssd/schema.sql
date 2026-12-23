@@ -292,6 +292,13 @@ CREATE TABLE IF NOT EXISTS rssd_source_activity (
  failures INTEGER NOT NULL DEFAULT 0,"httpStatus" INTEGER,error TEXT,entries INTEGER,dates JSONB NOT NULL DEFAULT '[]'::jsonb,
  etag TEXT,"lastModified" TEXT,PRIMARY KEY ("orgId","urlHash")
 );
+-- Connector state: when a connector that keeps no ledger of its own last succeeded and last failed, and why
+-- (see connectors.cjs, CONNECTORS.md). "orgId" '*' is a connector of the whole Center, such as outgoing mail.
+-- failures counts the failures in a row and is 0 after a success.
+CREATE TABLE IF NOT EXISTS rssd_connector_state (
+ "orgId" TEXT NOT NULL,connector TEXT NOT NULL,"lastSuccessAt" TIMESTAMPTZ(3),"lastFailureAt" TIMESTAMPTZ(3),"lastError" TEXT,
+ failures INTEGER NOT NULL DEFAULT 0,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",connector)
+);
 -- Operations messages: allowlisted maintenance actions relayed to one device (see ops-messages.cjs, OPS-MESSAGES.md).
 CREATE TABLE IF NOT EXISTS rssd_ops_messages (
  "orgId" TEXT NOT NULL,id TEXT NOT NULL,"requestId" TEXT NOT NULL,"requestHash" TEXT NOT NULL,

@@ -34,13 +34,15 @@ async function configuration(file=process.env.RSSD_MINICOD_CONFIG){
  return {orgId:config.orgId,apiKey:config.apiKey,endpoint:url.origin+url.pathname.replace(/\/*$/,'/')};
 }
 
+const FAULTS=new Set(['minicod_unavailable','minicod_quota']),ANSWERED=new Set(['minicod_plan','minicod_invalid','minicod_not_found','minicod_gone']);
 const short=(value,max)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,max):'';
 const caller=ctx=>ctx.workerId||ctx.userId||'owner';
 function allowed(ctx){if(!ctx?.orgId||!ctx.admin&&!ctx.workerId)p.fail('Minicod 查询需要设备或管理员身份',403,'forbidden');}
 
 class RssdMinicod{
- constructor({configFile,fetchImpl,now=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
-  this.configFile=configFile;this.fetchImpl=fetchImpl;this.now=now;this.sleep=sleep;this.calls=[];
+ // `log` (a ConnectorLog, see connectors.cjs) is told how each call to Minicod went.
+ constructor({configFile,fetchImpl,now=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),log=null}={}){
+  this.configFile=configFile;this.fetchImpl=fetchImpl;this.now=now;this.sleep=sleep;this.calls=[];this.log=log;
  }
  async read(ctx){
   let config;
@@ -82,6 +84,16 @@ class RssdMinicod{
   const config=await this.read(ctx);
   if(!config)p.fail('中心还没有配置 Minicod',503,'minicod_unavailable');
   await this.slot(ctx);
+  // For the connector list: Minicod failed when it could not be reached or read, or refused the Center's key or
+  // quota. A query it answered, even with "not found" or "invalid", shows the connector working.
+  try{const answer=await this.ask(config,operation,body);void this.log?.success(ctx.orgId,'minicod');return answer;}
+  catch(error){
+   if(FAULTS.has(error?.code))void this.log?.failure(ctx.orgId,'minicod',error.message);
+   else if(ANSWERED.has(error?.code))void this.log?.success(ctx.orgId,'minicod');
+   throw error;
+  }
+ }
+ async ask(config,operation,body){
   let response,text;
   try{
    response=await (this.fetchImpl||fetch)(new URL('v1/'+operation,config.endpoint),{method:'POST',redirect:'error',signal:AbortSignal.timeout(TIMEOUT_MS),
