@@ -149,6 +149,11 @@ out since. A client that stands ahead of its account would otherwise be told of
 nothing until the number has caught up, and miss those changes for good. The
 second signs everyone out: a sign-in that was ended since the backup, such as
 that of a device its owner removed, would otherwise be good again.
+
+What clients stored since the backup is not in it, and they are not told. The
+devices that have it keep it. An object comes back to the Center when one of
+them next changes it: that write is refused once with what the Center has, as
+any write is that another device was ahead of.
 # SQLite operational ledgers
 
 Add `sqlite` entries with a unique `label` and existing host `source` path for

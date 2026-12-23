@@ -120,6 +120,15 @@ async function beside(pool){
   },
   end:async(how='ROLLBACK')=>{if(!open)return;open=false;await client.query(how);client.release();}};
 }
+// Takes a key's turn (SiteServices.inTurn), so that calls which have come as far as that wait behind it: `waiting(n)`
+// resolves once `n` of them do, and `end` lets them go on.
+function ahead(services,key){
+ const inTurn=services.inTurn.bind(services);let go,behind=0;
+ const mine=inTurn(key,()=>new Promise(resolve=>{go=resolve;}));
+ services.inTurn=(name,work)=>{if(name===key)behind++;return inTurn(name,work);};
+ return {waiting:async(n=1)=>{for(let tries=0;behind<n;tries++){if(tries===300)throw Error('Nobody waits for this turn');await new Promise(resolve=>setTimeout(resolve,10));}},
+  end:async()=>{delete services.inTurn;go();await mine;}};
+}
 // Whether a call answers within a time that is ample unless it waits for somebody.
 const prompt=(promise,ms=3000)=>{let timer;return Promise.race([promise.then(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]).finally(()=>clearTimeout(timer));};
 
@@ -129,4 +138,4 @@ function drain(stream){
  for(const chunk of stream.queue.splice(0)){const [,event,data]=/^event: (.*)\ndata: (.*)\n\n$/.exec(chunk.toString('utf8'));out.push([event,JSON.parse(data)]);}
  return out;
 }
-module.exports={open,setup,beside,prompt,refused,newSite,address,bytes,messageId,device,drain,CLIENT,PASSWORD,NOW,MINUTE,HOUR,DAY};
+module.exports={open,setup,beside,ahead,prompt,refused,newSite,address,bytes,messageId,device,drain,CLIENT,SECRET,PASSWORD,NOW,MINUTE,HOUR,DAY};

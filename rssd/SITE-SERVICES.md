@@ -708,10 +708,12 @@ cookie to a client.
   token beside it.
 - From the first use of one of those pairs on, the token they were given for
   and the refresh tokens of the others are used up.
-- The Center remembers every refresh token a sign-in has used up
-  (`rssd_account_spent_tokens`, hashes). If one of them is presented again,
-  it was copied or replayed, so that client's sign-in ends and `rssd_audit`
-  records `account.client-token-replayed`. The user signs in again.
+- The Center remembers a refresh token for at least 90 days after it was used
+  up (`rssd_account_spent_tokens`, hashes). If it is presented again in that
+  time, it was copied or replayed, so that client's sign-in ends and
+  `rssd_audit` records `account.client-token-replayed`. The user signs in
+  again. Once it is forgotten it is refused like a token the Center never gave,
+  and nothing ends.
 - In the first two minutes after it was used up it may also be a request of the
   client's own that was late on its way. It gets `account_rate_limited` (429)
   then, and nothing ends. A client that gets it looks whether another part of
@@ -774,8 +776,9 @@ device relay and of storage:
 - An answer of 500 or above, and none at all, says nothing of what became of
   the request: what it asked for may have been done. A client waits and asks
   again, and learns it from that answer: an envelope that is there already is
-  `stored: false`, an object that was written comes back as a
-  `storage_conflict` with the client's own bytes.
+  `stored: false`, and an object that was written is a `storage_conflict` with
+  the client's own bytes (in `current`, or in `changes` where a long answer
+  leaves that out).
 - Bytes travel as base64url without padding, in requests and in answers.
 - A request body over 4 MiB does not reach these services. The Center answers
   it with its own 413, which is not in the shape above.
@@ -866,10 +869,11 @@ A device lasts as long as its sign-in. Its record and every envelope waiting
 for it are deleted when:
 
 - it is removed with `devices/remove`, by itself or from another device of the
-  account. That ends its sign-in: its tokens are dead at once. The removed
-  client can tell this from any other end: its stream says so (`end`,
-  Notifications), and so does the answer to its next refresh (`error.reason`,
-  Clients), until the token it shows would have run out;
+  account. That ends its sign-in: its tokens are dead at once, also for a call
+  of its that is still waiting at the Center. The removed client can tell this
+  from any other end: its stream says so (`end`, Notifications), and so does
+  the answer to its next refresh (`error.reason`, Clients), until the token it
+  shows would have run out;
 - its client signs out (`token/revoke`);
 - the account's password is changed or reset, the owner signs the account out
   everywhere or disables it, or the account is deleted;
@@ -1113,15 +1117,25 @@ An object in `changes`:
   their bytes.
 - `collection` narrows the answer to one collection. A client that asks by
   collection keeps one cursor for each.
-- `epoch`, when given, is the one the client holds. If the Center's is another
-  the answer is `storage_epoch_changed` (409) with `error.epoch`.
+- `epoch` is the one the client keeps with its cursor, and it sends the two
+  together. If the Center's is another the answer is `storage_epoch_changed`
+  (409) with `error.epoch`.
+- A list from `0`, read to its end, has everything there is. An object that the
+  client holds unchanged since its last sync and that such a list does not have
+  was deleted, and its tombstone is gone. The client compares after every such
+  list, also when `0` is the cursor it was given while the account had nothing.
+  It goes by content: an object that is written again once its tombstone is
+  gone begins at version 1, so a version the client knows may be of other
+  bytes. A list it broke off begins again at `0`, unless it still knows what
+  the first part had.
 - A cursor older than a tombstone that has been cleared away is
-  `storage_cursor_expired` (410): the client may have missed deletions. It
-  asks again from `0`, and takes an object it holds unchanged since its last
-  sync, and that the full list does not have, as deleted. It compares what the
-  list does have by content: an object that is written again once its tombstone
-  is gone begins at version 1, so a version the client knows may be of other
-  bytes. This may also happen in the middle of a list, which then begins again.
+  `storage_cursor_expired` (410): the client may have missed deletions, and
+  asks again from `0`. This may also happen in the middle of a list. The answer
+  has `error.epoch` as well. Where that is not the client's epoch, the storage
+  was emptied, and nothing is to be taken for deleted.
+- A client that was away reads `changes` to the end before it writes. A
+  version it remembers may be of other bytes by now (as above), and its write
+  would then replace what it has never seen.
 
 `write` takes `epoch`, which must be the Center's (`storage_epoch_changed`
 otherwise), and a list. Each entry is `{collection, id, base, ciphertext}` to
@@ -1188,7 +1202,7 @@ encrypted backups for up to eight weeks (`rssd/backup.py`).
 | `storage_invalid_request` | 400 | |
 | `storage_membership_required` | 403 | Writing needs a membership with `sync` |
 | `storage_epoch_changed` | 409 | The account's storage was emptied since; `error.epoch` is the epoch now |
-| `storage_cursor_expired` | 410 | Ask again from 0 |
+| `storage_cursor_expired` | 410 | Ask again from 0; `error.epoch` is the epoch now |
 | `storage_rate_limited` | 429 | |
 
 ## How long records are kept

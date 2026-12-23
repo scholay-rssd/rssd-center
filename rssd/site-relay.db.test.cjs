@@ -1,8 +1,8 @@
 'use strict';
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
-const {open,setup,beside,refused,newSite,device,bytes,messageId,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
-const {SiteRelay,settings}=require('./site-relay.cjs');
+const {open,setup,beside,ahead,refused,newSite,device,bytes,messageId,SECRET,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
+const {SiteServices}=require('./site-services.cjs'),{SiteRelay,settings}=require('./site-relay.cjs');
 let base;
 before(async()=>{base=await open();});
 after(async()=>{if(base)await base.close();});
@@ -98,6 +98,7 @@ test('a device that is just signing in again is still there to be sent to',async
  const f=await start(),site=await f.site(),{user,mac,phone,b}=await pair(f,site),again=await user.signIn(),held=await beside(base.pool);
  try{
   // What `register` does when the device comes back under another sign-in, stopped before it is done.
+  await held.query('SELECT id FROM rssd_accounts WHERE id=$1 FOR UPDATE',user.accountId);
   await held.query('UPDATE rssd_account_devices SET "sessionId"=$1 WHERE "accountId"=$2 AND "deviceId"=$3',await again.sessionId(),user.accountId,b.id);
   const sent=mac.send({to:b.id,id:messageId(),ciphertext:bytes(8)});await held.blocked();
   await held.query('UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',await phone.sessionId());
@@ -105,6 +106,25 @@ test('a device that is just signing in again is still there to be sent to',async
   assert.equal((await sent).stored,true);
  }finally{await held.end();}
  assert.equal((await again.inbox()).envelopes.length,1);
+});
+
+test('a device that was removed sends nothing with what it had asked before',async()=>{
+ const f=await start(),site=await f.site({relaySettings:{sendsPerMinute:1}}),{user,mac,phone,a,b}=await pair(f,site),ask=client=>refused(client.send({to:a.id,id:messageId(),ciphertext:bytes(8)}),'account_token_invalid',401);
+ // The phone's call had passed the look at its token and waits for its turn when the phone is removed.
+ const turn=ahead(f.services,'relay:'+site.siteId+':'+user.accountId),late=ask(phone);await turn.waiting();
+ assert.deepEqual(await mac.remove(b.id),{removed:true});await turn.end();await late;
+ // The same when it is its turn while the sign-in is being ended.
+ const pad=await user.signIn(),held=await beside(base.pool);await pad.register(device({platform:'ios'}).record(1));
+ try{
+  await held.query('SELECT id FROM rssd_accounts WHERE id=$1 FOR UPDATE',user.accountId);
+  const asked=ask(pad);await held.blocked();
+  await held.query('UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',await pad.sessionId());
+  await held.end('COMMIT');await asked;
+ }finally{await held.end();}
+ assert.deepEqual((await mac.inbox()).envelopes,[]);
+ // Neither is counted among those the account has sent: the one it may send in this minute is still there for another device.
+ const tablet=await user.signIn();await tablet.register(device({platform:'android'}).record(1));
+ const sent=await tablet.send({to:a.id,id:messageId(),ciphertext:bytes(8)});assert.deepEqual((await mac.inbox()).envelopes.map(item=>item.id),[sent.id]);
 });
 
 test('sending is a member\'s; a device still receives what was stored once the membership is over',async()=>{
@@ -219,9 +239,11 @@ test('a device that leaves envelopes where they are reads on behind them',async(
 test('two devices send to one at the same moment: reading on behind a receipt passes neither',async()=>{
  const f=await start(),site=await f.site({relaySettings:{sendsPerMinute:600}}),{user,mac,phone,b}=await pair(f,site);
  const tablet=await user.signIn();await tablet.register(device({platform:'ios'}).record(1));
+ // The two come to different processes of the Center, as while one takes over from another: only the database keeps them apart.
+ const other=new SiteServices(base.store,{secret:SECRET,now:f.now}),elsewhere=store=>new SiteRelay(store,other,{accounts:f.accounts,devices:f.devices});
  // The mac's envelope has its receipt and is not to be seen yet: its transaction is held open after the INSERT.
  let written,finish;const inserted=new Promise(resolve=>{written=resolve;}),held=new Promise(resolve=>{finish=resolve;});
- const slow=new SiteRelay({db:base.db,transaction:fn=>base.store.transaction(async db=>{const done=await fn(db);written();await held;return done;})},f.services,{accounts:f.accounts,devices:f.devices});
+ const slow=elsewhere({db:base.db,transaction:fn=>base.store.transaction(async db=>{const done=await fn(db);written();await held;return done;})});
  const ids=[messageId(),messageId()],early=slow.send(site.siteId,mac.headers(),{to:b.id,id:ids[0],ciphertext:bytes(8)});await inserted;
  // The tablet's, begun after it, waits for it. If it did not, the phone would be given a higher receipt first,
  // read on behind that one and never meet the mac's.
@@ -233,7 +255,7 @@ test('two devices send to one at the same moment: reading on behind a receipt pa
  assert.deepEqual([...first.envelopes,...second.envelopes].map(item=>item.id),ids);
 
  // The same without a hand on it: each sends thirty at once while the phone reads on behind what it was given.
- const sent=[],seen=[];let after=second.envelopes[0].receipt,sending=true,asked=0;
+ const relays=[[elsewhere(base.store),mac],[f.relay,tablet]],sent=[],seen=[];let after=second.envelopes[0].receipt,sending=true,asked=0;
  const reading=(async()=>{
   for(;;){
    // The last look begins after the last envelope was stored.
@@ -243,7 +265,7 @@ test('two devices send to one at the same moment: reading on behind a receipt pa
    if(last&&!page.more)return;
   }
  })();
- await Promise.all([mac,tablet].flatMap(from=>Array.from({length:30},async()=>{const id=messageId();assert.equal((await from.send({to:b.id,id,ciphertext:bytes(8)})).stored,true);sent.push(id);})));
+ await Promise.all(relays.flatMap(([relay,from])=>Array.from({length:30},async()=>{const id=messageId();assert.equal((await relay.send(site.siteId,from.headers(),{to:b.id,id,ciphertext:bytes(8)})).body.stored,true);sent.push(id);})));
  sending=false;await reading;
  assert.equal(sent.length,60);assert.deepEqual([...seen].sort(),[...sent].sort());
 });

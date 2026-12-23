@@ -629,21 +629,17 @@ class SiteAccounts{
   await this.locked(account.id,async db=>{
    // The relay names an account this way (site-ai.cjs, `subject`), hashed by each site for itself.
    for(const site of sites)await x(db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',site.siteId,site.hash('usage:account:'+account.id));
-   await x(db,'DELETE FROM rssd_account_spent_tokens WHERE "sessionId" IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1)',account.id);
-   await x(db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1',account.id);
+   // The sign-ins before the tokens they used up, as a refresh takes them: neither then holds what the other waits for.
+   const signIns=await q(db,'DELETE FROM rssd_account_sessions WHERE "accountId"=$1 RETURNING id',account.id);
+   await x(db,'DELETE FROM rssd_account_spent_tokens WHERE "sessionId" IN (SELECT jsonb_array_elements_text($1::jsonb))',JSON.stringify(signIns.map(row=>row.id)));
    await x(db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1',account.id);
    // The same person signing in with the platform afterwards starts a new account.
    await x(db,'DELETE FROM rssd_account_identities WHERE "accountId"=$1',account.id);
    // A membership is not carried over to an account made afterwards, even one with the same address.
    await x(db,'DELETE FROM rssd_account_memberships WHERE "accountId"=$1',account.id);
-   await x(db,'DELETE FROM rssd_account_notices WHERE "accountId"=$1',account.id);
-   // Its devices on every site of the pool, those it removed, what waits for them or was sent by them, and what storage holds for it.
-   await x(db,'DELETE FROM rssd_account_devices WHERE "accountId"=$1',account.id);
-   await x(db,'DELETE FROM rssd_account_removed_devices WHERE "accountId"=$1',account.id);
-   await x(db,'DELETE FROM rssd_relay_envelopes WHERE "accountId"=$1',account.id);
-   await x(db,'DELETE FROM rssd_storage_objects WHERE "accountId"=$1',account.id);
-   await x(db,'DELETE FROM rssd_storage_accounts WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_account_email_codes WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3',c.orgId,c.config.pool,stored.email);
+   // With its row go the versions of the notice it agreed to, its devices on every site of the pool, those it removed,
+   // the envelopes that wait for them or were sent by them, and what storage holds for it (ON DELETE CASCADE, schema.sql).
    await x(db,'DELETE FROM rssd_accounts WHERE id=$1',account.id);
   });
   this.changed(account.id);
@@ -884,10 +880,10 @@ class SiteAccounts{
   return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:row.account}};
  }
  // The first request with a new access token shows that the answer to its refresh arrived: the refresh token before
- // it is used up, and so are those given beside it. Nothing is written when the pair was replaced in the meantime,
- // or another request was first.
+ // it is used up, and so are those given beside it. Nothing is written when the pair was replaced or the sign-in
+ // ended in the meantime, or another request was first.
  settle(sessionId,accessHash){
-  return x(this.db,`WITH was AS (SELECT id,"previousHash" FROM rssd_account_sessions WHERE id=$1 AND "accessHash"=$2 AND "previousHash" IS NOT NULL FOR UPDATE),
+  return x(this.db,`WITH was AS (SELECT id,"previousHash" FROM rssd_account_sessions WHERE id=$1 AND "accessHash"=$2 AND "previousHash" IS NOT NULL AND "revokedAt" IS NULL FOR UPDATE),
     kept AS (INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires) SELECT "previousHash",id,$3 FROM was),
     beside AS (UPDATE rssd_account_spent_tokens t SET offered=false,expires=$3 FROM was WHERE t."sessionId"=was.id AND t.offered)
    UPDATE rssd_account_sessions s SET "previousHash"=NULL,"previousExpires"=NULL FROM was WHERE s.id=was.id`,sessionId,accessHash,this.services.now()+REFRESH_MS);
@@ -915,7 +911,8 @@ class SiteAccounts{
    hash,c.siteId,this.services.now(),c.orgId,pool);
   const row=await find();
   if(!row?.unsettled||await this.settle(row.sessionId,hash))return row;
-  // Someone else changed the pair just now. If it was replaced, this token is no good any more and nothing was done with it.
+  // Someone else changed the sign-in just now. If its pair was replaced or it has ended, this token is no good any more
+  // and nothing was done with it.
   return find();
  }
  // Notes that a client's sign-in is in use, to within five minutes: what the account's other devices are shown as

@@ -79,6 +79,10 @@ function fields(body,names){
 }
 const OVER=['登录已过期',401,'account_token_invalid'];
 const LIVE='s."revokedAt" IS NULL AND s.expires>';
+// Whether a client's sign-in is still good. With `hold` it stays so until the transaction ends. Without it that is
+// true only of what others do to it (a removed device, a new password, "sign out everywhere"), and only where the
+// transaction has the account's row: they hold that row for themselves.
+const live=(db,sessionId,now,hold=false)=>one(db,`SELECT s.id FROM rssd_account_sessions s WHERE s.id=$1 AND ${LIVE}$2${hold?' FOR UPDATE':''}`,sessionId,now);
 // What ending a sign-in writes, wherever it is done: its tokens are no good from here on, and the name its device gave goes at once.
 const ENDED='"revokedAt"=CURRENT_TIMESTAMP,"deviceName"=NULL';
 // How many removed devices are remembered for one account on one site.
@@ -107,8 +111,6 @@ class SiteDevices{
   await this.accounts.seen(account);
   return {c,account};
  }
- // Whether a sign-in is still good, looked at under the account's lock: nothing starts or ends one without it.
- live(db,sessionId,now){return one(db,`SELECT s.id FROM rssd_account_sessions s WHERE s.id=$1 AND ${LIVE}$2`,sessionId,now);}
  shown(row,sessionId){return {deviceId:row.deviceId,signedRecord:row.record,platform:row.platform,name:row.name,registeredAt:iso(row.createdAt),lastSeenAt:iso(row.lastSeenAt),current:row.sessionId===sessionId};}
  row(db,siteId,accountId,deviceId){
   return one(db,`SELECT d."deviceId",d.record,d.platform,d.name,d."createdAt",d."sessionId",s."lastSeenAt" FROM rssd_account_devices d JOIN rssd_account_sessions s ON s.id=d."sessionId"
@@ -124,9 +126,10 @@ class SiteDevices{
   const now=this.services.now(),at=new Date(now).toISOString(),stale=seq=>({refused:['设备记录不是最新的',409,'account_device_stale',{seq}]});
   // What the answer shows is read before the lock is let go: the device may be removed right after.
   const kept=async(db,how)=>({how,row:await this.row(db,siteId,account.id,given.deviceId)});
-  // Under the account's lock, as everything that starts or ends a sign-in: none of those can slip in around it.
+  // Under the account's lock, and with the sign-in held: a client that signs out does not take that lock. Whatever
+  // ends the sign-in comes wholly before this, or after it and then deletes the device.
   const done=await this.accounts.locked(account.id,async db=>{
-   if(!await this.live(db,account.sessionId,now))return {refused:OVER};
+   if(!await live(db,account.sessionId,now,true))return {refused:OVER};
    // The account removed this device: its key does not come back. The sign-in stays free, for the key the client makes next.
    if(await one(db,'SELECT "deviceId" FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3',siteId,account.id,given.deviceId))return {refused:['这台设备已经从账号里移除',409,'account_device_removed']};
    // What is left of sign-ins that have ended is not a device the account has.
@@ -181,7 +184,7 @@ class SiteDevices{
   const now=this.services.now();
   const done=await this.accounts.locked(account.id,async db=>{
    // A sign-in that has ended since removes nothing any more: its own device may be the one that was just removed.
-   if(!await this.live(db,account.sessionId,now))return {refused:OVER};
+   if(!await live(db,account.sessionId,now))return {refused:OVER};
    // The device first: a `send` that holds its row finishes before this, and its envelope goes with the rest.
    const row=await one(db,'DELETE FROM rssd_account_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3 RETURNING "sessionId",platform',siteId,account.id,deviceId);
    // Remembered also when the device is not here just now: one that lost its sign-in still has its key.
@@ -217,4 +220,4 @@ class SiteDevices{
   return gone.length;
  }
 }
-module.exports={SiteDevices,record,relayAddress,deviceIdOf,forget,unpadded,sizeOf,DEVICE_ID,PLATFORMS,ENDED};
+module.exports={SiteDevices,record,relayAddress,deviceIdOf,forget,live,unpadded,sizeOf,DEVICE_ID,PLATFORMS,ENDED};

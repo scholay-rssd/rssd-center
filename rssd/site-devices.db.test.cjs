@@ -1,7 +1,7 @@
 'use strict';
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
-const {open,setup,beside,refused,device,bytes,messageId,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
+const {open,setup,beside,prompt,refused,device,bytes,messageId,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
 let base;
 before(async()=>{base=await open();});
 after(async()=>{if(base)await base.close();});
@@ -143,6 +143,66 @@ test('a call that a removal overtakes changes nothing, and one that comes before
  const pad=await user.signIn(),c=device({platform:'android'}),audit=f.accounts.audit;
  f.accounts.audit=async(...args)=>{f.accounts.audit=audit;await mac.remove(c.id);return audit.apply(f.accounts,args);};
  assert.equal((await pad.register(c.record(1))).deviceId,c.id);assert.deepEqual(ids(await mac.devices()),[a.id]);
+ // The first call with a new pair of tokens waits for the sign-in's row, and the sign-in ends before the call has it.
+ const later=await user.signIn(),ending=await beside(base.pool);await later.refresh();
+ try{
+  await ending.query('UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',await later.sessionId());
+  const used=refused(later.devices(),'account_token_invalid',401);await ending.blocked();
+  await ending.end('COMMIT');await used;
+ }finally{await ending.end();}
+});
+
+test('a client that signs out while it registers leaves no device behind',async()=>{
+ const f=await start(),site=await f.site(),user=await site.browser(),b=device({platform:'ios'});
+ const left=()=>rows('SELECT "deviceId" FROM rssd_account_devices WHERE "accountId"=$1',user.accountId);
+ // The sign-in is just ending: the registration waits for that and is refused.
+ const mac=await user.signIn(),ending=await beside(base.pool);
+ try{
+  await ending.query('UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',await mac.sessionId());
+  const asked=refused(mac.register(device().record(1)),'account_token_invalid',401);await ending.blocked();
+  await ending.end('COMMIT');await asked;
+ }finally{await ending.end();}
+ assert.deepEqual(await left(),[]);
+ // The registration has looked at the sign-in and stops at a device it has to clear away. Signing out waits for it.
+ const old=await user.signIn(),phone=await user.signIn(),a=device();await old.register(a.record(1));
+ await rows('UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',await old.sessionId());
+ const held=await beside(base.pool);
+ try{
+  await held.query('SELECT "deviceId" FROM rssd_account_devices WHERE "accountId"=$1 FOR UPDATE',user.accountId);
+  const registered=phone.register(b.record(1));await held.blocked();
+  const out=phone.signOut();assert.equal(await prompt(out,200),false);
+  await held.end();assert.equal((await registered).deviceId,b.id);await out;
+ }finally{await held.end();}
+ assert.deepEqual(await left(),[]);await refused(phone.devices(),'account_token_invalid',401);
+});
+
+test('deleting an account and a refresh at the same moment wait for each other, and nothing of the sign-in is left',async()=>{
+ const f=await start(),site=await f.site(),user=await site.browser(),mac=await user.signIn(),phone=await user.signIn();
+ // The phone lost an answer, so a pair of its tokens is on offer beside the newest.
+ const first=phone.tokens.refreshToken;await phone.refreshWith(first);await phone.refresh();
+ const id=await phone.sessionId(),held=await beside(base.pool);
+ try{
+  // The refresh has the first claim to the sign-in, the deletion the next.
+  await held.query('SELECT id FROM rssd_account_sessions WHERE id=$1 FOR UPDATE',id);
+  const refreshed=phone.refresh();await held.blocked();
+  const deleted=f.accounts.deleteAccount(site.siteId,mac.headers(),{},{password:PASSWORD});assert.equal(await prompt(deleted,500),false);
+  await held.end();assert.match((await refreshed).refreshToken,/^rssd_rt_/);assert.equal((await deleted).body.deleted,true);
+ }finally{await held.end();}
+ assert.deepEqual(await rows('SELECT hash FROM rssd_account_spent_tokens WHERE "sessionId"=$1',id),[]);
+ await refused(phone.refresh(),'account_grant_invalid',400);
+});
+
+test('what the site services hold of an account goes with its row, though the Center that deletes it does not know their tables',async()=>{
+ const f=await start(),site=await f.site(),user=await site.browser(),mac=await user.signIn(),phone=await user.signIn(),a=device(),b=device({platform:'ios'}),c=device();
+ await user.member();await mac.register(a.record(1));await phone.register(b.record(1));await mac.remove(c.id);
+ await mac.send({to:b.id,id:messageId(),ciphertext:bytes(8)});await mac.write([{collection:'settings',id:'main',base:0,ciphertext:bytes(8)}]);
+ await f.accounts.agreed(site.siteId,user.accountId,'2',new Date(f.now()).toISOString());
+ // Every table with an account in it that this row is enough for, and one row of each.
+ const tables=(await rows(`SELECT c.conrelid::regclass::text AS name FROM pg_constraint c WHERE c.contype='f' AND c.confrelid='rssd_accounts'::regclass AND c.confdeltype='c' ORDER BY 1`)).map(row=>row.name);
+ assert.deepEqual(tables,['rssd_account_devices','rssd_account_notices','rssd_account_removed_devices','rssd_relay_envelopes','rssd_storage_accounts','rssd_storage_objects']);
+ const held=async()=>{const out=[];for(const table of tables)out.push((await rows(`SELECT count(*)::integer AS n FROM ${table} WHERE "accountId"=$1`,user.accountId))[0].n);return out;};
+ assert.deepEqual(await held(),[2,1,1,1,1,1]);
+ await rows('DELETE FROM rssd_accounts WHERE id=$1',user.accountId);assert.deepEqual(await held(),[0,0,0,0,0,0]);
 });
 
 test('a removed device does not come back under its key, and the sign-in that tried registers with new ones',async()=>{

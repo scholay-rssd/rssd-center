@@ -1,7 +1,7 @@
 'use strict';
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const {open,setup,beside,prompt,refused,newSite,bytes,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
+const {open,setup,beside,ahead,prompt,refused,newSite,device,bytes,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
 const {settings}=require('./site-storage.cjs');
 let base;
 before(async()=>{base=await open();});
@@ -438,6 +438,17 @@ test('the timer and what goes on meanwhile: a write to the same objects, a membe
  assert.deepEqual([(await mac.status()).objects,(await mac.status()).writable,(await mac.status()).deleteAt],[1,true,null]);
 });
 
+test('an account whose clearing fails does not keep the others from theirs',async()=>{
+ const f=await start(),site=await f.site(),pairs=[await pair(f,site),await pair(f,site),await pair(f,site)],mine=pairs.map(({user})=>user.accountId);
+ for(const {mac} of pairs){await mac.write([put('p','a',0)]);await mac.write([gone('p','a',1)]);}
+ f.advance(91*DAY);let failing;
+ f.storage.hold=(db,siteId,accountId)=>{if(mine.includes(accountId)&&(failing??=accountId)===accountId)throw Error('not this one');return Object.getPrototypeOf(f.storage).hold.call(f.storage,db,siteId,accountId);};
+ const kept=async()=>{const out=[];for(const {user} of pairs)if((await standing(user)).tombstones)out.push(user.accountId);return out;};
+ // The backend's timer logs that something failed, and everybody else's are cleared.
+ await assert.rejects(f.storage.sweep(),/not this one/);assert.deepEqual(await kept(),[failing]);
+ delete f.storage.hold;f.advance(HOUR);await f.storage.sweep();assert.deepEqual(await kept(),[]);
+});
+
 test('storage is for a client\'s sign-in on a site that has it switched on',async()=>{
  const f=await start(),site=await f.site(),{user,mac}=await pair(f,site),body={epoch:1,writes:[put('c','a',0)]};
  const call=headers=>f.storage.write(site.siteId,headers,body);
@@ -472,6 +483,24 @@ test('an account that is deleted leaves nothing, and a write that was on its way
   await refused(f.storage.reset(site.siteId,phone.headers(),{epoch:1}),'account_token_invalid',401);
  }finally{f.storage.caller=caller;}
  assert.equal(await standing(user),null);assert.deepEqual(await rows('SELECT "objectId" FROM rssd_storage_objects WHERE "accountId"=$1',user.accountId),[]);
+});
+
+test('a device that was removed neither writes nor empties the storage with what it had asked before',async()=>{
+ const f=await start(),site=await f.site(),{user,mac,phone}=await pair(f,site),a=device(),b=device({platform:'ios'});
+ await mac.register(a.record(1));await phone.register(b.record(1));await mac.write([put('settings','main',0)]);
+ const over=call=>refused(call,'account_token_invalid',401),calls=client=>[over(client.write([put('settings','late',0)])),over(client.reset())];
+ // The phone's calls had passed the look at their token and wait for their turn when the phone is removed.
+ const turn=ahead(f.services,'storage:'+site.siteId+':'+user.accountId),late=calls(phone);await turn.waiting(2);
+ assert.deepEqual(await mac.remove(b.id),{removed:true});await turn.end();await Promise.all(late);
+ // The same when it is their turn while the sign-in is being ended.
+ const pad=await user.signIn(),held=await beside(base.pool);
+ try{
+  await held.query('SELECT id FROM rssd_accounts WHERE id=$1 FOR UPDATE',user.accountId);
+  const asked=calls(pad);await held.blocked();
+  await held.query('UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',await pad.sessionId());
+  await held.end('COMMIT');await Promise.all(asked);
+ }finally{await held.end();}
+ assert.deepEqual((await mac.changes()).changes.map(item=>item.id),['main']);assert.equal((await mac.status()).epoch,1);
 });
 
 test('the owner switches storage on for a site that has accounts, sets its limits and sees what it holds',async()=>{

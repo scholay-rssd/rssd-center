@@ -5,7 +5,7 @@
 // how long it is worth delivering. Sender and receiver are devices of the same account on the same site
 // (site-devices.cjs), and sending needs a membership that entitles to `relay`.
 // Nothing of an envelope is logged or audited. Contract: SITE-SERVICES.md, The device relay.
-const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{sizeOf,DEVICE_ID}=require('./site-devices.cjs');
+const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{sizeOf,live,DEVICE_ID}=require('./site-devices.cjs');
 
 const MINUTE=60000,DAY=86400000,ANSWER_BYTES=1048576;
 // How often one sign-in may call each of the three routes.
@@ -17,7 +17,7 @@ const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const fail=(message,status,code)=>p.fail(message,status,code);
 // What `inbox` gives an envelope and `ack` and `after` take back: its number, as a string.
 const RECEIPT=/^[1-9][0-9]{0,17}$/;
-const INVALID=['请求格式不正确',400,'relay_invalid_request'],RATE={message:'操作过于频繁，请稍后再试',code:'relay_rate_limited'};
+const INVALID=['请求格式不正确',400,'relay_invalid_request'],OVER=['登录已过期',401,'account_token_invalid'],RATE={message:'操作过于频繁，请稍后再试',code:'relay_rate_limited'};
 const iso=value=>new Date(value).toISOString();
 
 function settings(input,previous={}){
@@ -64,7 +64,7 @@ class SiteRelay{
  // Who calls: a client's sign-in that has registered its device. A site saved before a setting existed has that setting's default.
  async caller(siteId,headers){
   const c=await this.services.authorized(siteId,'relay',headers),who=await this.accounts.identify(c,headers,{});
-  if(!who?.client)fail('登录已过期',401,'account_token_invalid');
+  if(!who?.client)fail(...OVER);
   await this.accounts.seen(who);
   const deviceId=await this.devices.of(siteId,who.sessionId);
   if(!deviceId)fail('请先登记这台设备',409,'relay_device_required');
@@ -95,14 +95,17 @@ class SiteRelay{
   try{
    for(const [key,max,windowMs] of counted){await this.services.take(c,key,max,windowMs,RATE);taken.push(key);}
    done=await this.services.inTurn('relay:'+siteId+':'+who.id,()=>this.store.transaction(async db=>{
+    // It may have waited for its turn, and the sending device been removed meanwhile. A removal holds the account's row
+    // for itself: with the row held here, shared, it comes wholly before this look at the sign-in or after the envelope.
+    if(!await one(db,'SELECT id FROM rssd_accounts WHERE id=$1 FOR SHARE',who.id)||!await live(db,who.sessionId,now))return {refused:OVER};
     // The receiving device's row is held while its inbox is counted: two envelopes cannot both take the last place,
     // and a device that is being removed is either still there for this envelope to go with it, or already gone.
     // It is held before the envelope gets its receipt and until the envelope is there to be seen. So the receipts of
     // one device's envelopes follow the order in which they appear, and none turns up behind an `after` (inbox) that
     // has passed it. Keep the lock ahead of the INSERT.
-    // Its sign-in is looked at after that: a device that is just signing in again gets another one in the meantime.
+    // Its sign-in may be over and the row still there, until the timer comes by or its client has finished signing out.
     const to=await one(db,'SELECT "sessionId" FROM rssd_account_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3 FOR UPDATE',siteId,who.id,input.to);
-    if(!to||!await one(db,'SELECT id FROM rssd_account_sessions WHERE id=$1 AND "revokedAt" IS NULL AND expires>$2',to.sessionId,now))return {refused:['没有这台设备',404,'relay_recipient_unknown']};
+    if(!to||!await live(db,to.sessionId,now))return {refused:['没有这台设备',404,'relay_recipient_unknown']};
     const same=['"siteId"=$1 AND "accountId"=$2 AND "fromDeviceId"=$3 AND "messageId"=$4',siteId,who.id,deviceId,input.id];
     // One that waited past its time is not a repeat's first: it makes way.
     await x(db,'DELETE FROM rssd_relay_envelopes WHERE '+same[0]+' AND expires<=$5',...same.slice(1),now);

@@ -425,10 +425,12 @@ CREATE TABLE IF NOT EXISTS rssd_account_memberships (
  PRIMARY KEY ("siteId","accountId")
 );
 CREATE INDEX IF NOT EXISTS rssd_account_memberships_account ON rssd_account_memberships ("accountId");
+-- What the tables from here on hold of an account goes with the account's row, whoever deletes that (ON DELETE CASCADE).
+-- An older Center, put back for a while, deletes accounts too and does not know these tables.
 -- The versions of a site's notice an account agreed to when it registered or signed in on the site's page, each as
 -- the page named it, with the first and the latest time. The newest 20 of a site are kept. They go with the account.
 CREATE TABLE IF NOT EXISTS rssd_account_notices (
- "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,version TEXT NOT NULL,"firstAt" TIMESTAMPTZ(3) NOT NULL,"lastAt" TIMESTAMPTZ(3) NOT NULL,
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL REFERENCES rssd_accounts(id) ON DELETE CASCADE,version TEXT NOT NULL,"firstAt" TIMESTAMPTZ(3) NOT NULL,"lastAt" TIMESTAMPTZ(3) NOT NULL,
  PRIMARY KEY ("siteId","accountId",version)
 );
 CREATE INDEX IF NOT EXISTS rssd_account_notices_account ON rssd_account_notices ("accountId");
@@ -436,7 +438,7 @@ CREATE INDEX IF NOT EXISTS rssd_account_notices_account ON rssd_account_notices 
 -- device, on one site, and the row goes when its sign-in ends. `record` is the record as it was registered, as
 -- base64url. `platform`, `name` and `seq` are read from it.
 CREATE TABLE IF NOT EXISTS rssd_account_devices (
- "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,"deviceId" TEXT NOT NULL,"sessionId" TEXT NOT NULL UNIQUE,
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL REFERENCES rssd_accounts(id) ON DELETE CASCADE,"deviceId" TEXT NOT NULL,"sessionId" TEXT NOT NULL UNIQUE,
  record TEXT NOT NULL,platform TEXT NOT NULL,name TEXT NOT NULL,seq BIGINT NOT NULL,
  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY ("siteId","accountId","deviceId")
@@ -445,7 +447,7 @@ CREATE INDEX IF NOT EXISTS rssd_account_devices_account ON rssd_account_devices 
 -- The devices an account has removed on a site, by id: their keys do not register there again. The newest 200 are
 -- kept, and they go with the account.
 CREATE TABLE IF NOT EXISTS rssd_account_removed_devices (
- "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,"deviceId" TEXT NOT NULL,"removedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL REFERENCES rssd_accounts(id) ON DELETE CASCADE,"deviceId" TEXT NOT NULL,"removedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY ("siteId","accountId","deviceId")
 );
 CREATE INDEX IF NOT EXISTS rssd_account_removed_devices_account ON rssd_account_removed_devices ("accountId");
@@ -470,7 +472,7 @@ ALTER TABLE rssd_account_spent_tokens ADD COLUMN IF NOT EXISTS offered BOOLEAN N
 -- again after a crash, below what the devices were already given.
 CREATE SEQUENCE IF NOT EXISTS rssd_relay_receipts;
 CREATE UNLOGGED TABLE IF NOT EXISTS rssd_relay_envelopes (
- seq BIGINT PRIMARY KEY DEFAULT nextval('rssd_relay_receipts'),"siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,"fromDeviceId" TEXT NOT NULL,"toDeviceId" TEXT NOT NULL,
+ seq BIGINT PRIMARY KEY DEFAULT nextval('rssd_relay_receipts'),"siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL REFERENCES rssd_accounts(id) ON DELETE CASCADE,"fromDeviceId" TEXT NOT NULL,"toDeviceId" TEXT NOT NULL,
  "messageId" TEXT NOT NULL,size INTEGER NOT NULL,ciphertext TEXT NOT NULL,expires BIGINT NOT NULL,
  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  UNIQUE ("siteId","accountId","fromDeviceId","messageId")
@@ -483,7 +485,7 @@ CREATE INDEX IF NOT EXISTS rssd_relay_envelopes_expiry ON rssd_relay_envelopes (
 -- numbers its changes, `purgedRev` is the newest change whose tombstone is gone (a cursor older than that may
 -- have missed a deletion), the totals count what is not deleted, and `lapsedAt` is since when it may not write.
 CREATE TABLE IF NOT EXISTS rssd_storage_accounts (
- "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 1,rev BIGINT NOT NULL DEFAULT 0,"purgedRev" BIGINT NOT NULL DEFAULT 0,
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL REFERENCES rssd_accounts(id) ON DELETE CASCADE,epoch INTEGER NOT NULL DEFAULT 1,rev BIGINT NOT NULL DEFAULT 0,"purgedRev" BIGINT NOT NULL DEFAULT 0,
  objects INTEGER NOT NULL DEFAULT 0,tombstones INTEGER NOT NULL DEFAULT 0,bytes BIGINT NOT NULL DEFAULT 0,"lapsedAt" TIMESTAMPTZ(3),
  "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("siteId","accountId")
 );
@@ -491,7 +493,7 @@ CREATE INDEX IF NOT EXISTS rssd_storage_accounts_account ON rssd_storage_account
 -- An object, or the tombstone of one (`deleted`, no bytes). `version` is the object's own count of writes,
 -- `rev` the account's change number at its last write.
 CREATE TABLE IF NOT EXISTS rssd_storage_objects (
- "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,collection TEXT NOT NULL,"objectId" TEXT NOT NULL,version BIGINT NOT NULL,rev BIGINT NOT NULL,
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL REFERENCES rssd_accounts(id) ON DELETE CASCADE,collection TEXT NOT NULL,"objectId" TEXT NOT NULL,version BIGINT NOT NULL,rev BIGINT NOT NULL,
  deleted BOOLEAN NOT NULL DEFAULT false,size INTEGER NOT NULL DEFAULT 0,ciphertext TEXT,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY ("siteId","accountId",collection,"objectId")
 );
