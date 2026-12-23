@@ -8,9 +8,23 @@
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{randomBytes}=require('node:crypto');
 const {LinuxdoPlatform}=require('./platform-linuxdo.cjs');
 
-const MINUTE=60000,DAY=86400000;
-const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false};
+const MINUTE=60000,HOUR=3600000,DAY=86400000;
+// The last four count a signed-in caller over a period of its own instead of over the site's day; null leaves one out of use.
+const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false,
+ monthlySignedIn:null,memberFiveHours:null,memberWeekly:null,memberMonthly:null};
 const LIMITS={dailySignedIn:100000,dailyMember:100000,dailyAnonymous:100000,dailyAnonymousPerAddress:100000,perMinute:600,maxOutputTokens:1000000,maxBodyBytes:4194304,maxConcurrent:1000};
+const PERIOD_LIMITS={monthlySignedIn:3000000,memberFiveHours:100000,memberWeekly:1000000,memberMonthly:3000000};
+// The periods an allowance is counted over, and what a caller who is out of one is told. A day is the site's
+// calendar day: its counter is named for the day and kept two days. The others are the caller's own: each runs
+// for its length from the first request counted in it, and the first request after it starts the next.
+const PERIODS={
+ day:{ms:2*DAY,code:'ai_daily_limit',message:'今天的次数已用完，请明天再来'},
+ month:{ms:30*DAY,code:'ai_monthly_limit',message:'30 天内的次数已用完，请过些天再来'},
+ week:{ms:7*DAY,code:'ai_weekly_limit',message:'7 天内的次数已用完，请过几天再来'},
+ fiveHours:{ms:5*HOUR,code:'ai_five_hour_limit',message:'5 小时内的次数已用完，请稍后再来'},
+};
+// The counter an allowance is kept in.
+const counter=(c,who,period)=>'ai:'+period+':'+(period==='day'?c.day+':':'')+who.subject;
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const fail=(message,status,code)=>p.fail(message,status,code);
@@ -57,6 +71,10 @@ function settings(input,previous={}){
  if(!value.models.includes(value.defaultModel))fail('The default model must be one of the site\'s models',400,'invalid_request');
  if(value.visionModel!==null&&!value.models.includes(value.visionModel))fail('The picture model must be one of the site\'s models',400,'invalid_request');
  for(const key of Object.keys(LIMITS))p.integer(value[key],key,key.startsWith('daily')?0:1,LIMITS[key]);
+ for(const key of Object.keys(PERIOD_LIMITS))if(value[key]!==null)p.integer(value[key],key,0,PERIOD_LIMITS[key]);
+ // A member's periods lie one inside the other, so a shorter one cannot allow more than a longer one does.
+ const nested=[value.memberFiveHours,value.memberWeekly,value.memberMonthly].filter(limit=>limit!==null);
+ if(nested.some((limit,index)=>index&&limit<nested[index-1]))fail('A member\'s limit for a shorter period cannot be above its limit for a longer one',400,'invalid_request');
  if(typeof value.ownKey!=='boolean')fail('ownKey must be true or false',400,'invalid_request');
  return Object.fromEntries(known.map(key=>[key,value[key]]));
 }
@@ -344,14 +362,32 @@ class SiteAi{
   return {siteId,days:span,usage:rows.map(row=>({...row,inputTokens:Number(row.inputTokens),outputTokens:Number(row.outputTokens)}))};
  }
 
- // A signed-in caller's daily allowance: `dailyMember` for an account whose membership on this site entitles it to
- // `ai`, and never less than any other signed-in caller has. A site saved before that setting existed has its default.
- signedInLimit(c,account){return account.entitlements?.includes('ai')?Math.max(c.config.dailyMember??DEFAULTS.dailyMember,c.config.dailySignedIn):c.config.dailySignedIn;}
- // Who is asking, and against which daily allowance.
+ // What a signed-in caller is counted against, the longest period first. A member (an account whose membership on
+ // this site entitles it to `ai`) is counted over each member period the site has set, and where it has set none,
+ // over the day against `dailyMember`. Any other account is counted over `monthlySignedIn` where the site has set
+ // it, else over the day. A member never has less than another signed-in caller has over the same period.
+ // A site saved before a setting existed has that setting's default.
+ signedIn(c,account){
+  const set=key=>c.config[key]??null,monthly=set('monthlySignedIn');
+  if(!account.entitlements?.includes('ai'))return [monthly===null?{period:'day',limit:c.config.dailySignedIn}:{period:'month',limit:monthly}];
+  const month=set('memberMonthly'),periods=[['month',month===null||monthly===null?month:Math.max(month,monthly)],['week',set('memberWeekly')],['fiveHours',set('memberFiveHours')]];
+  const own=periods.filter(([,limit])=>limit!==null).map(([period,limit])=>({period,limit}));
+  return own.length?own:[{period:'day',limit:Math.max(c.config.dailyMember??DEFAULTS.dailyMember,c.config.dailySignedIn)}];
+ }
+ // Who is asking, and against which allowances.
  async caller(c,headers,cookies){
   const account=await this.identify(c,headers,cookies),visitor=this.services.visitor(c,cookies);
-  if(account)return {account,visitor,kind:'account',subject:'account:'+account.id,limit:this.signedInLimit(c,account)};
-  return {account:null,visitor,kind:'visitor',subject:visitor?'visitor:'+visitor:null,limit:c.config.dailyAnonymous};
+  if(account)return {account,visitor,kind:'account',subject:'account:'+account.id,allowances:this.signedIn(c,account)};
+  return {account:null,visitor,kind:'visitor',subject:visitor?'visitor:'+visitor:null,allowances:[{period:'day',limit:c.config.dailyAnonymous}]};
+ }
+ // Where a caller stands in each of its allowances, the shortest period first, as `session` tells it.
+ // `resetsAt` is when what is counted in a period is forgotten; null while nothing is counted in it.
+ async standing(c,who){
+  const all=await Promise.all(who.allowances.map(async({period,limit})=>{
+   const {count,expires}=await this.services.read(c,counter(c,who,period));
+   return {period,limit,remaining:Math.max(0,limit-count),resetsAt:count?new Date(period==='day'?this.services.dayEnds(c):expires).toISOString():null};
+  }));
+  return all.reverse();
  }
  async session(siteId,headers,cookies){
   const c=await this.services.authorized(siteId,'ai',headers);let who=await this.caller(c,headers,cookies),cookie;
@@ -361,10 +397,11 @@ class SiteAi{
    const issued=this.services.issueVisitor(c);cookie=issued.cookie;
    who={...who,visitor:issued.visitor,subject:who.subject||'visitor:'+issued.visitor};
   }
-  const used=await this.services.count(c,'ai:day:'+c.day+':'+who.subject);
+  // `limit` and `remaining` are those of the allowance that runs out first: how many requests the caller has left now.
+  const windows=await this.standing(c,who),nearest=windows.reduce((least,next)=>next.remaining<least.remaining?next:least);
   // Which models the site uses is the owner's business: callers are not told, and a request
   // that names none of them gets the site's default.
-  return {cookie,body:{csrf:who.visitor?this.services.csrf(c,who.visitor):null,signedIn:Boolean(who.account),day:c.day,limit:who.limit,remaining:Math.max(0,who.limit-used),
+  return {cookie,body:{csrf:who.visitor?this.services.csrf(c,who.visitor):null,signedIn:Boolean(who.account),day:c.day,limit:nearest.limit,remaining:nearest.remaining,windows,
    ownKey:c.config.ownKey}};
  }
 
@@ -393,8 +430,8 @@ class SiteAi{
   try{if(query)refuse();identity=await verifier.identify({authorization:headers.authorization,home:c.home,path,method:'POST',settings:setting});}
   catch(error){if(error?.code==='platform_auth_failed')await this.services.take(c,failures,1000,MINUTE,{message:'请求过于频繁，请稍后重试',code:'ai_rate_limited'});throw error;}
   const account=await this.bound(c,identity.platform,identity.subject);
-  const who=account?{account,visitor:null,kind:'account',subject:'account:'+account.id,limit:this.signedInLimit(c,account)}
-   :{account:null,visitor:null,kind:'platform:'+identity.platform,subject:'platform:'+identity.platform+':'+identity.subject,limit:setting.daily};
+  const who=account?{account,visitor:null,kind:'account',subject:'account:'+account.id,allowances:this.signedIn(c,account)}
+   :{account:null,visitor:null,kind:'platform:'+identity.platform,subject:'platform:'+identity.platform+':'+identity.subject,allowances:[{period:'day',limit:setting.daily}]};
   return this.relay(c,who,body,{signal,shape:FORMATS.chat,format:'chat'});
  }
 
@@ -407,16 +444,19 @@ class SiteAi{
   // A paid answer names the model the caller asked for; an own-key answer keeps the caller's own.
   const mask=shape.answer(payload.stream===true,own?payload.model:reportedModel(body?.model),Boolean(own));
   await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
-  // What this request used of the daily allowances; given back if no answer comes.
-  const taken=[],daily={message:'今天的次数已用完，请明天再来',code:'ai_daily_limit'};
-  const take=async(key,max)=>{await this.services.take(c,key,max,2*DAY,daily);taken.push(key);};
+  // What this request used of the caller's allowances; given back if no answer comes.
+  const taken=[];
+  const take=async(key,max,period)=>{await this.services.take(c,key,max,PERIODS[period].ms,PERIODS[period]);taken.push(key);};
   const release=()=>Promise.all(taken.splice(0).map(key=>this.services.giveBack(c,key)));
   if(!own){
-   if(who.limit<=0)fail(who.kind==='visitor'?'请登录后使用':'今天的次数已用完，请明天再来',who.kind==='visitor'?403:429,who.kind==='visitor'?'ai_sign_in_required':'ai_daily_limit');
+   const closed=who.allowances.find(allowance=>allowance.limit<=0);
+   if(closed&&who.kind==='visitor')fail('请登录后使用',403,'ai_sign_in_required');
+   if(closed)fail(PERIODS[closed.period].message,429,PERIODS[closed.period].code);
    try{
     // Clearing cookies gives a new visitor, so anonymous use is also counted by address.
-    if(who.kind==='visitor')await take('ai:address:'+c.day+':'+c.clientIp,c.config.dailyAnonymousPerAddress);
-    await take('ai:day:'+c.day+':'+who.subject,who.limit);
+    if(who.kind==='visitor')await take('ai:address:'+c.day+':'+c.clientIp,c.config.dailyAnonymousPerAddress,'day');
+    // A request must fit in every period. The longest is tried first, so a caller who is out of more than one hears of the longest wait.
+    for(const {period,limit} of who.allowances)await take(counter(c,who,period),limit,period);
    }catch(error){await release();throw error;}
   }
   const site=this.bySite.get(siteId)||0;

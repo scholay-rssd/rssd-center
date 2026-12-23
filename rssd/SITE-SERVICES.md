@@ -44,7 +44,7 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/ai/`; a s
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `ownKey`. The site's models are not named |
+| GET /api/ai/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `day`, `limit`, `remaining`, `windows`, `ownKey` (see Allowances). The site's models are not named |
 | POST /api/ai/chat | chat | An OpenAI-compatible chat completions body. The answer is the upstream's, streamed as it arrives, except that on a paid request its `model` field carries the name the caller asked for (or `default`) instead of the site's model |
 | POST /api/ai/messages | messages | The same relay for callers that speak the messages format: a `system` field, and content as text or a list of `text` and `image` blocks. The Center turns it into a chat request, sends that upstream, and turns the answer back into that format's answer or events, naming the model the caller asked for. Refusals take that format's shape: `{type: "error", error: {type, code, message}}` |
 
@@ -94,8 +94,10 @@ refuses for lack of budget the visitor gets `ai_site_budget`.
 | `models`, `defaultModel` | required | A paid request asking for any other model gets the default. Callers are never told these names, so a client can send a fixed name of its own and leave the choice to the site |
 | `visionModel` | none | One of `models`, or null. When set, a paid request with a picture (a message part of type `image_url`, `input_image` or `image`) always uses it, and a request without a picture never does: asking for it by name gets the default. When null, the request's own choice stands |
 | `identity` | none | Text of at most 4000 characters, or null. Put first as a system message in every paid request (joined ahead of the caller's own leading system text when that is plain text), so a model asked who it is answers as the site wants instead of naming itself. Never added to own-key requests |
-| `dailySignedIn` | 30 | Requests a day for a signed-in caller |
-| `dailyMember` | 200 | Requests a day for a signed-in caller whose account holds a membership on this site that entitles to `ai` (see Membership, under Accounts). A member never has less than any other signed-in caller: where this is the smaller number, `dailySignedIn` applies. A site saved before this setting existed has the default |
+| `dailySignedIn` | 30 | Requests a day for a signed-in caller without a membership, where `monthlySignedIn` is not set |
+| `dailyMember` | 200 | Requests a day for a signed-in caller whose account holds a membership on this site that entitles to `ai` (see Membership, under Accounts). A member never has less than any other signed-in caller: where this is the smaller number, `dailySignedIn` applies. A site saved before this setting existed has the default. It does not apply where the site has set a member period |
+| `monthlySignedIn` | none | Requests in 30 days for a signed-in caller without a membership: an integer, or null. When set, such a caller is counted over that period alone and `dailySignedIn` no longer applies to it. 0 closes the paid relay to it |
+| `memberFiveHours`, `memberWeekly`, `memberMonthly` | none | Requests in 5 hours, in 7 days and in 30 days for a member, each an integer or null. When any is set, a member is counted over every one that is set, at once, and `dailyMember` no longer applies. A shorter period may not allow more than a longer one. A member's 30 days never allow less than `monthlySignedIn` |
 | `dailyAnonymous` | 3 | Requests a day for a visitor; 0 closes anonymous use |
 | `dailyAnonymousPerAddress` | 30 | All visitors from one address, so clearing cookies does not reset the allowance |
 | `perMinute` | 10 | Requests a minute for one caller |
@@ -110,12 +112,56 @@ upstream cannot be reached or refuses, or the Center is at its limit) does not
 use up an allowance. `RSSD_AI_MAX_STREAMS` (40) caps answers in progress for the
 whole Center; beyond a cap the caller gets `ai_busy` (503) at once.
 
+### Allowances
+
+A caller is counted against one allowance or several, each over a period:
+
+| Period | Length | Whose | Out of it |
+| --- | --- | --- | --- |
+| `day` | The site's calendar day | A visitor (`dailyAnonymous`), a platform user, and a signed-in caller the site has set no other period for (`dailySignedIn`, `dailyMember`) | `ai_daily_limit` |
+| `fiveHours` | 5 hours | A member, where `memberFiveHours` is set | `ai_five_hour_limit` |
+| `week` | 7 days | A member, where `memberWeekly` is set | `ai_weekly_limit` |
+| `month` | 30 days | A member, where `memberMonthly` is set; any other signed-in caller, where `monthlySignedIn` is set | `ai_monthly_limit` |
+
+A period other than the day is the caller's own. It begins with the first
+request counted in it and runs for its length; the first request after that
+begins the next one. It does not follow the calendar week or month.
+
+A request is let through only when it fits in every allowance the caller has,
+and then counts in each. One that does not fit counts in none, and the refusal
+names the longest period that is used up. A request that gets no answer is
+given back in every period.
+
+`session` lists them in `windows`, the shortest period first:
+
+```json
+{"csrf": null, "signedIn": true, "day": "2026-12-23", "limit": 100, "remaining": 37,
+ "windows": [
+  {"period": "fiveHours", "limit": 100, "remaining": 37, "resetsAt": "2026-12-23T11:02:10.000Z"},
+  {"period": "week", "limit": 1000, "remaining": 640, "resetsAt": "2026-12-30T06:02:10.000Z"},
+  {"period": "month", "limit": 3000, "remaining": 2640, "resetsAt": "2027-01-22T06:02:10.000Z"}],
+ "ownKey": false}
+```
+
+| Field | |
+| --- | --- |
+| `period` | `day`, `fiveHours`, `week` or `month`. More may follow: a page or a client shows the ones it knows and ignores the others |
+| `limit` | Requests the period allows |
+| `remaining` | Requests left in it |
+| `resetsAt` | When what is counted in the period is forgotten: ISO 8601 in UTC, always written as above (`YYYY-MM-DDTHH:MM:SS.sssZ`), or `null` while nothing is counted in it. For `day` it is the end of the site's day |
+
+The `limit` and `remaining` beside `windows` are those of the allowance with
+the least remaining, so `remaining` is how many requests the caller can make
+now. A caller counted by the day has the one entry `day` and the numbers it
+always had. A Center older than `windows` sends none: a page or a client then
+reads `limit` and `remaining` as the day's.
+
 ### A visitor's own key
 
 With `ownKey` on, a request may carry `api_key` and `base_url`. `base_url` must
 equal one of the organization's `ownKeyEndpoints`. The key is used for that one
 request and is never stored or logged. Such a request keeps its own model and
-limits, does not count against the daily allowances, and is still limited by
+limits, does not count against any allowance, and is still limited by
 the minute and recorded as usage.
 
 ### What is stored
@@ -135,7 +181,8 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 | `ai_sign_in_required` | 403 | Anonymous use is closed |
 | `ai_invalid_request`, `ai_request_rejected` | 400 | Malformed, or refused by the model. On a paid request the model's own words are not passed on: they may name it |
 | `ai_request_too_large` | 413 | |
-| `ai_rate_limited`, `ai_daily_limit`, `ai_site_budget` | 429 | |
+| `ai_rate_limited`, `ai_site_budget` | 429 | |
+| `ai_daily_limit`, `ai_five_hour_limit`, `ai_weekly_limit`, `ai_monthly_limit` | 429 | Out of the allowance for that period (see Allowances); `session` says when it starts again |
 | `ai_busy` | 503 | |
 | `ai_upstream_unreachable`, `ai_upstream_error`, `ai_upstream_rejected` | 502 | |
 | `ai_own_key_disabled`, `ai_own_key_endpoint` | 403 | |
@@ -147,12 +194,14 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 ### Signed-in callers
 
 The account service tells the relay who a caller is: a request that carries a
-live account session of the same site counts against `dailySignedIn`, by
-account, on whatever browser. An account that holds a membership on this site
-has `dailyMember` as its limit instead, and `session` answers with that `limit`
-and the `remaining` that follows from it. The count is the same one either way:
-a membership granted or ended in the middle of a day changes the limit, not
-what was used. Where the site's account service is off, every
+live account session of the same site is counted by account, on whatever
+browser: against `dailySignedIn`, or against `monthlySignedIn` where the site
+has set it. An account that holds a membership on this site is counted against
+the member allowances instead: the member periods the site has set, else
+`dailyMember`. `session` answers with the allowances that apply (see
+Allowances). A count is the account's own whichever limit it is read against:
+a membership granted or ended changes the limits, not what was used, and the
+30 days of a member and of any other account are one count. Where the site's account service is off, every
 caller is anonymous. A browser request still needs the visitor cookie, the
 site's `Origin` and the CSRF value. A client that presents its user's access
 token (see Clients, under Accounts) is not a browser page and needs neither.
@@ -301,7 +350,8 @@ unknown, the password wrong or the account disabled. Registering an address
 that is taken does say so.
 
 Because an address is not confirmed, an account is cheap to make, and every
-account has its own `dailySignedIn` allowance at the AI relay. The registration
+account has its own signed-in allowance at the AI relay (`dailySignedIn`, or
+`monthlySignedIn`). The registration
 limit is what bounds that: one network address can reach five accounts' worth a
 day. The site's upstream budget remains the ceiling on cost.
 
@@ -498,7 +548,7 @@ came through. It is `null`, or:
 | --- | --- |
 | `plan` | `member`, the only plan |
 | `until` | When it runs out: ISO 8601 in UTC, always written as above (`YYYY-MM-DDTHH:MM:SS.sssZ`), or `null` for one that does not |
-| `entitlements` | What the plan gives on this site. `ai`: the larger daily allowance at the AI relay (`dailyMember`). More will follow (`relay`, `sync`), and a plan's list may grow without anyone being granted again |
+| `entitlements` | What the plan gives on this site. `ai`: the member allowances at the AI relay (`dailyMember`, or the member periods where the site has set them; see Allowances). More will follow (`relay`, `sync`), and a plan's list may grow without anyone being granted again |
 
 A page or a client acts on the entitlements it knows, ignores the others and
 reads nothing into `plan`. It learns of a change at its next `session`, `me`
@@ -581,9 +631,8 @@ cookie to a client.
 - A request with an `Authorization: Bearer` header is judged by that token
   alone, whatever cookies it carries. One whose token is not good is refused with
   `account_token_invalid`, at the AI relay too; it is never served as an
-  anonymous visitor. A signed-in client is counted against `dailySignedIn`,
-  or `dailyMember` for a member, like a signed-in browser, under the same
-  account.
+  anonymous visitor. A signed-in client is counted like a signed-in browser,
+  under the same account and against the same allowances.
 - Limits: 60 token calls in 15 minutes from one network address, 20 agreed
   sign-ins an hour for one account.
 
