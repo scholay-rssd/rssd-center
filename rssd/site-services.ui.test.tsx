@@ -233,13 +233,15 @@ test('the device relay and storage are switched on for a site from their own lis
 });
 
 test('how long records are kept is one setting: nothing is deleted before the owner saves it, and it can be taken back',async()=>{
- const records={days:null,suggested:190,audit:{count:1280,oldest:'2026-12-14T04:00:00.000Z'},usage:{count:0,oldest:null}};
+ const records={days:null,suggested:190,least:30,audit:{count:1280,oldest:'2026-12-14T04:00:00.000Z'},usage:{count:0,oldest:null},refusals:{count:2,oldest:'2026-12-20T04:00:00.000Z'},calls:{count:100000,oldest:'2026-12-15T04:00:00.000Z'},counted:100000};
  const {api,calls}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'Asia/Shanghai',ai:null,relay:null,storage:null}],records});
  render(<SiteServices api={api} registry={registry}/>);
  const form=await screen.findByRole('form',{name:'记录的保存期限'}),days=()=>within(form).getByLabelText(/^保存天数/) as HTMLInputElement;
  // The number is filled in and nothing has been sent: opening the page starts no deleting.
  expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(days().value).toBe('190');
- expect(form.textContent).toContain(`现有操作记录 1,280 条，最早的是 ${new Date('2026-12-14T04:00:00.000Z').toLocaleDateString('zh-CN')}；用量计数 0 条。`);
+ const day=(value:string)=>new Date(value).toLocaleDateString('zh-CN');
+ // The Center stops counting calls at a hundred thousand, and the page does not pass that off as the number.
+ expect(form.textContent).toContain(`现有操作记录 1,280 条，最早的是 ${day('2026-12-14T04:00:00.000Z')}；用量计数 0 条；拒答记录 2 条，最早的是 ${day('2026-12-20T04:00:00.000Z')}；调用日志 100,000 条以上，最早的是 ${day('2026-12-15T04:00:00.000Z')}。`);
  expect(within(form).queryByRole('button',{name:'停止清理'})).toBeNull();expect(calls.filter(([,method])=>method==='POST')).toEqual([]);
  expect(days().min).toBe('30');expect(days().max).toBe('3650');expect(days().required).toBe(true);
  // A first period deletes what is older, so it is asked about before it is sent. Another number is asked about anew.
@@ -259,12 +261,12 @@ test('how long records are kept is one setting: nothing is deleted before the ow
 });
 
 test('a period that could not be saved leaves the form as it was, with the reason',async()=>{
- const records={days:null,suggested:190,audit:{count:1,oldest:'2026-12-14T04:00:00.000Z'},usage:{count:912,oldest:'2026-12-14'}};
+ const records={days:null,suggested:190,least:30,audit:{count:1,oldest:'2026-12-14T04:00:00.000Z'},usage:{count:912,oldest:'2026-12-14'},refusals:{count:0,oldest:null},calls:{count:0,oldest:null},counted:100000};
  const {api}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:null,relay:null,storage:null}],records});
  render(<SiteServices api={async(path:string,...rest:any[])=>path==='/site-services/records'?Promise.reject(Error('Network down')):(api as any)(path,...rest)} registry={registry}/>);
  const form=await screen.findByRole('form',{name:'记录的保存期限'});
  // Both dates in one sentence are written the same way.
- expect(form.textContent).toContain(`用量计数 912 条，最早的是 ${new Date(2026,11,14).toLocaleDateString('zh-CN')}。`);
+ expect(form.textContent).toContain(`用量计数 912 条，最早的是 ${new Date(2026,11,14).toLocaleDateString('zh-CN')}；`);
  fireEvent.click(within(form).getByRole('button',{name:'保存并开始清理'}));fireEvent.click(within(form).getByRole('button',{name:'确认删除更早的记录'}));
  await waitFor(()=>expect(within(form).getByRole('alert').textContent).toBe('Network down'));
  expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(within(form).getByRole('button',{name:'保存并开始清理'})).toBeTruthy();

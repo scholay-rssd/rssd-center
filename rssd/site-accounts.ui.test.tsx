@@ -19,6 +19,7 @@ function center(start:{pools:any[];recent:any[];sites:any[]},accounts:any[]=[],u
   if(path==='/site-accounts')return JSON.parse(JSON.stringify(state));
   const byName=path.match(/^\/site-accounts\/search\?platform=([a-z]+)&name=(.+)$/);
   if(byName)return {accounts:JSON.parse(JSON.stringify(people.filter((a:any)=>(a.identities||[]).some((i:any)=>i.platform===byName[1]&&i.label===decodeURIComponent(byName[2])))))};
+  if(path.startsWith('/site-accounts/search?id='))return {accounts:JSON.parse(JSON.stringify(people.filter((a:any)=>a.id===decodeURIComponent(path.split('=')[1]))))};
   if(path.startsWith('/site-accounts/search?email='))return {accounts:JSON.parse(JSON.stringify(people.filter((a:any)=>a.email===decodeURIComponent(path.split('=')[1]))))};
   const service=path.match(/^\/site-services\/([^/]+)\/account$/);
   if(service){
@@ -240,6 +241,25 @@ test('the list of members leads to the account, and a membership that has run ou
  fireEvent.click(within(members()).getByRole('button',{name:'reader@mail.example'}));
  await screen.findByRole('group',{name:'reader@mail.example（readers）'});
  expect(calls.at(-1)[0]).toBe('/site-accounts/search?email=reader%40mail.example');expect(within(membershipOf('reader@mail.example','oracle')).getByText('会员，长期有效')).toBeTruthy();
+});
+
+test('what a site\'s AI kept of an account is deleted on one site at a time, after a second word, and the page says how much',async()=>{
+ const {api,calls}=center(twoSites(),[reader]),kept:any={ime:1234},sent:any[]=[];
+ const both=async(path:string,method?:string,body?:any)=>{const site=path.match(/^\/site-services\/([^/]+)\/ai\/conversations\/forget$/)?.[1];if(!site)return api(path,method,body);sent.push([path,method,body]);const deleted=kept[site]||0;kept[site]=0;return {siteId:site,deleted};};
+ // Only a site that has an AI service can have kept any.
+ render(<SiteAccounts api={both} registry={registry} withAi={['ime','elsewhere']}/>);
+ const form=await screen.findByRole('form',{name:'查找账号'});
+ // By the id that a compliance record or an exported file has.
+ fireEvent.change(within(form).getByLabelText('查找方式'),{target:{value:'id'}});fireEvent.change(within(form).getByLabelText('按账号编号查找账号'),{target:{value:' a1 '}});
+ fireEvent.click(within(form).getByRole('button',{name:'查找'}));await screen.findByRole('group',{name:'reader@mail.example（readers）'});expect(calls.at(-1)[0]).toBe('/site-accounts/search?id=a1');
+ const here=()=>within(card('reader@mail.example')).getByRole('group',{name:'ime 已保存的 AI 对话'}),press=(name:string)=>fireEvent.click(within(here()).getByRole('button',{name}));
+ expect(within(card('reader@mail.example')).queryByRole('group',{name:'oracle 已保存的 AI 对话'})).toBeNull();expect(within(card('reader@mail.example')).queryByRole('group',{name:'elsewhere 已保存的 AI 对话'})).toBeNull();
+ expect(within(here()).getByText(/拒答记录和审核副本不算在内/)).toBeTruthy();
+ press('删除已保存的 AI 对话');expect(within(here()).getByRole('alert').textContent).toBe('reader@mail.example 在 ime 已保存的 AI 对话会永久删除，找不回来。');expect(sent).toEqual([]);
+ press('取消');expect(within(here()).queryByRole('alert')).toBeNull();expect(sent).toEqual([]);
+ press('删除已保存的 AI 对话');press('确认删除');await screen.findByText('reader@mail.example 在 ime 已保存的 AI 对话删除了 1,234 条');
+ expect(sent).toEqual([['/site-services/ime/ai/conversations/forget','POST',{accountId:'a1'}]]);expect(within(here()).queryByRole('alert')).toBeNull();
+ press('删除已保存的 AI 对话');press('确认删除');await screen.findByText('reader@mail.example 在 ime 没有已保存的 AI 对话');
 });
 
 test('a long list of members is read a page at a time, and one the Center cut short says so',async()=>{

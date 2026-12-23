@@ -2,11 +2,13 @@
 // The "site services" section of settings: the sites that reach the Center
 // through their own domain, the AI upstream they share, each site's AI
 // settings and usage, its accounts, the device relay and storage its clients
-// use, and how long all of them keep their records. See rssd/SITE-SERVICES.md.
+// use, its compliance records, and how long all of them keep their records.
+// See rssd/SITE-SERVICES.md.
 import { useCallback, useEffect, useState } from 'react';
 import { Drawer } from './view/center/preview/parts';
 import type { RssdApi } from './api';
 import { SiteAccounts } from './site-accounts';
+import { callers, SiteCompliance } from './site-compliance';
 
 type Row = Record<string, any>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -16,7 +18,6 @@ const limits: [string, string, number][] = [
   ['perMinute', '每人每分钟', 1], ['maxOutputTokens', '单次回答最多 token', 1], ['maxConcurrent', '本站同时进行的回答', 1],
 ];
 // Who a count of requests belongs to. A row from before callers had a kind says only whether an account asked.
-const callers: Row = { visitor: '匿名访客', account: '登录用户', 'platform:linuxdo': 'LINUX DO 微应用用户' };
 const callerOf = (row: Row) => (row.ownKey ? '自带密钥 · ' : '') + (callers[row.callerKind || (row.signedIn ? 'account' : 'visitor')] || row.callerKind);
 const defaults: Row = { dailySignedIn: 30, dailyMember: 200, dailyAnonymous: 3, dailyAnonymousPerAddress: 30, perMinute: 10, maxOutputTokens: 8192, maxConcurrent: 10, ownKey: false };
 // Allowances counted over a period of the caller's own instead of over the site's day. Left empty, one is not in use.
@@ -202,7 +203,7 @@ function UsageDrawer({ api, site, onClose }: { api: RssdApi; site: Row; onClose:
   return <Drawer title="AI 用量" onClose={onClose}>
     <div className="cp-detail-body">
       <h2>{site.siteId} 近 30 天的 AI 用量</h2>
-      <p className="cp-muted">只记次数和 token 数，不保存问题和回答。花费以上游的账单为准。</p>
+      <p className="cp-muted">这里只有次数和 token 数。花费以上游的账单为准。</p>
       {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
       {rows && rows.length > 0 && <p>共 {total.requests.toLocaleString('zh-CN')} 次请求，输入 {total.inputTokens.toLocaleString('zh-CN')}、输出 {total.outputTokens.toLocaleString('zh-CN')} token。</p>}
       <div className="cp-table-wrap">
@@ -247,16 +248,20 @@ function Records({ api, records, onSaved }: { api: RssdApi; records: Row; onSave
   };
   // A first period, or a shorter one, deletes what is older and nothing brings it back: that is said before it is sent.
   const submit = (days: number) => { if (!asked && (!running || days < records.days)) setAsked(true); else save(days); };
-  const amount = (item: Row, oldest: string) => `${item.count.toLocaleString('zh-CN')} 条${item.count ? '，最早的是 ' + oldest : ''}`;
+  // A site with compliance records on needs a period, and one of six months at least.
+  const least: number = records.least ?? 30, needed = least > 30;
+  // `counted`: the Center counts no further than this.
+  const amount = (item: Row, oldest = item.oldest) => `${item.count.toLocaleString('zh-CN')} 条${item.count === records.counted ? '以上' : ''}${item.count ? '，最早的是 ' + new Date(oldest).toLocaleDateString('zh-CN') : ''}`;
   return <form className="ca-form ca-wide" aria-label="记录的保存期限" onSubmit={event => { event.preventDefault(); submit(Number(new FormData(event.currentTarget).get('days'))); }}>
     <h3>记录的保存期限</h3>
-    <p>账号的操作记录（注册、登录、发放会员、添加和移除设备、注销等）和 AI 用量计数。里面没有邮箱，也没有对话内容。账号注销以后它们还在，到期才删。</p>
-    <p className="cp-muted">现有操作记录 {amount(records.audit, records.audit.oldest && new Date(records.audit.oldest).toLocaleDateString('zh-CN'))}；用量计数 {amount(records.usage, records.usage.oldest && new Date(records.usage.oldest + 'T00:00').toLocaleDateString('zh-CN'))}。</p>
+    <p>账号的操作记录（注册、登录、发放会员、添加和移除设备、注销等）、AI 用量计数，以及打开了合规记录的站点的拒答记录和调用日志。账号注销以后它们还在，到期才删。审核副本不按这个期限，固定留 30 天。</p>
+    <p className="cp-muted">现有操作记录 {amount(records.audit)}；用量计数 {amount(records.usage, records.usage.oldest + 'T00:00')}；拒答记录 {amount(records.refusals)}；调用日志 {amount(records.calls)}。</p>
     {!running && <p className="cp-notice">还没有定期限，现在一条都不删。</p>}
+    {needed && <p className="cp-muted">有站点打开了合规记录，期限不能少于 {least} 天，也不能停止清理。</p>}
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
-    <label>保存天数<input name="days" type="number" required min={30} max={3650} step={1} defaultValue={records.days ?? records.suggested} key={String(records.days)} onChange={() => setAsked(false)} /><small>超过这个天数的永久删除，每小时清理一次。加密备份里的最多再留 8 周。</small></label>
-    {asked && <p role="alert" className="cp-notice ca-error">比这个天数更早的操作记录和用量计数，会在几分钟内永久删除，找不回来。</p>}
-    <div className="ca-actions">{running && <button type="button" disabled={busy} onClick={() => save(null)}>停止清理</button>}<button className="cp-primary" disabled={busy}>{asked ? '确认删除更早的记录' : running ? '保存期限' : '保存并开始清理'}</button></div>
+    <label>保存天数<input name="days" type="number" required min={least} max={3650} step={1} defaultValue={records.days ?? records.suggested} key={String(records.days)} onChange={() => setAsked(false)} /><small>超过这个天数的永久删除，每小时清理一次。加密备份里的最多再留 8 周。</small></label>
+    {asked && <p role="alert" className="cp-notice ca-error">比这个天数更早的记录，会在几分钟内永久删除，找不回来。</p>}
+    <div className="ca-actions">{running && !needed && <button type="button" disabled={busy} onClick={() => save(null)}>停止清理</button>}<button className="cp-primary" disabled={busy}>{asked ? '确认删除更早的记录' : running ? '保存期限' : '保存并开始清理'}</button></div>
   </form>;
 }
 
@@ -265,6 +270,8 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
   const [open, setOpen] = useState<{ kind: 'access' | 'ai' | 'usage' | CloudName; siteId?: string } | null>(null);
   const load = useCallback(() => api('/site-services').then(setData), [api]);
   useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
+  // The account a compliance record leads to, shown among the accounts.
+  const [account, setAccount] = useState<{ id: string } | null>(null);
   const site = data?.sites.find(item => item.siteId === open?.siteId);
   const saved = async (text: string) => { setNotice(text); await load(); };
   const spaceName = (id: string) => registry.find(w => w.id === id)?.name || id;
@@ -292,7 +299,7 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
       {!data && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
     </div>
     {data && <Upstream api={api} upstream={data.upstream} onSaved={saved} />}
-    {data && <SiteAccounts api={api} registry={registry} key={data.sites.map(item => item.siteId).join('|')} />}
+    {data && <SiteAccounts api={api} registry={registry} withAi={data.sites.filter(item => item.ai).map(item => item.siteId)} wanted={account} key={data.sites.map(item => item.siteId).join('|')} />}
     {data && data.sites.length > 0 && <section aria-label="设备间传递和同步存储">
       <div className="cp-section-heading"><div><h3>设备间传递和同步存储</h3><p>给站点的客户端用：同一个账号的设备之间传内容，以及把客户端加密过的数据存在云端。两项都建在本站的账号服务上，存的内容 Center 读不了。</p></div></div>
       <div className="cp-table-wrap">
@@ -309,8 +316,9 @@ export function SiteServices({ api, registry }: { api: RssdApi; registry: Row[] 
         </table>
       </div>
     </section>}
+    {data?.records && data.sites.length > 0 && <SiteCompliance api={api} sites={data.sites} days={data.records.days} onSaved={saved} onAccount={id => setAccount({ id })} />}
     {data?.records && data.sites.length > 0 && <Records api={api} records={data.records} onSaved={(text, records) => { setNotice(text); setData(now => now && { ...now, records }); }} />}
-    {open?.kind === 'access' && (!open.siteId || site) && <AccessDrawer api={api} site={site} onClose={() => setOpen(null)} onSaved={load} />}
+    {open?.kind === 'access' && (!open.siteId || site) && <AccessDrawer api={api} site={site} onClose={() => setOpen(null)} onSaved={() => { setAccount(null); return load(); }} />}
     {open?.kind === 'ai' && site && data && <AiDrawer api={api} site={site} registry={registry} upstream={data.upstream} onClose={() => setOpen(null)} onSaved={saved} />}
     {open?.kind === 'usage' && site && <UsageDrawer api={api} site={site} onClose={() => setOpen(null)} />}
     {(open?.kind === 'relay' || open?.kind === 'storage') && site && <CloudDrawer api={api} site={site} name={open.kind} registry={registry} onClose={() => setOpen(null)} onSaved={saved} />}
