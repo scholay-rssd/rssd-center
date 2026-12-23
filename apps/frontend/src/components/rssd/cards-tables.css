@@ -1,0 +1,49 @@
+/* Marks, chips and cards for the long tables (需求池, 作品库, RSS 源) and the 写作模板 page. */
+.rssd-desktop .ct-space{display:inline-flex;align-items:center;gap:7px;min-width:0;vertical-align:middle}
+.rssd-desktop .ct-space>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rssd-desktop .ct-space .cp-brand{padding:2px;border-radius:5px}
+.rssd-desktop .cp-state-filters button.ct-tab{display:inline-flex;align-items:center;gap:6px}
+.rssd-desktop .cp-state-filters button.ct-tab .cp-brand{padding:2px;border-radius:5px}
+.rssd-desktop .cp-demands-table td>small.ct-under{display:flex;flex-wrap:wrap;align-items:center;gap:4px 7px;font-size:11px;margin-top:6px}
+.rssd-desktop .ct-under .cp-brand{padding:2px;border-radius:5px}
+.rssd-desktop .ct-langs{display:inline-flex;flex-wrap:wrap;gap:4px;margin:0;padding:0;list-style:none;vertical-align:middle}
+.rssd-desktop .ct-lang{display:inline-flex;align-items:baseline;gap:4px;padding:0 6px;border:1px solid var(--cp-line);border-radius:4px;font-size:10.5px;line-height:1.7;color:var(--ink-2);white-space:nowrap}
+.rssd-desktop .ct-lang small{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rssd-desktop .ct-kind{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.rssd-desktop .ct-kind svg{flex:none;color:var(--muted)}
+.rssd-desktop .ct-device{display:inline-block;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;font-size:12px}
+.rssd-desktop .ct-shared{flex-wrap:nowrap}
+.rssd-desktop .ct-shared .ca-chip{padding-left:3px}
+.rssd-desktop .ct-shared .ca-chip .cp-brand{padding:1px;border-radius:50%}
+.rssd-desktop .ct-shared-marks{gap:4px;align-items:center}
+.rssd-desktop .ct-shared-marks li{display:inline-flex}
+.rssd-desktop .ct-shared-marks .cp-brand{padding:2px;border-radius:5px}
+.rssd-desktop .ct-shared-count{margin-left:4px;font-size:11px;color:var(--muted);white-space:nowrap}
+.rssd-desktop .ca-sources-list td:first-child{min-width:240px}
+.rssd-desktop .ct-space-cell{display:flex;align-items:center;gap:10px}
+.rssd-desktop .ct-space-cell>div{min-width:0}
+.rssd-desktop .ct-space-cell small{display:block;color:var(--muted);font-size:10px;margin-top:4px}
+
+.rssd-desktop .ct-templates{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,430px),1fr));gap:14px;align-items:start;margin-bottom:18px}
+.rssd-desktop .ct-template{gap:14px;padding-bottom:16px}
+.rssd-desktop .ct-template .ca-item-head{align-items:flex-start}
+.rssd-desktop .ct-template .ca-item-head>.ca-chip{flex:none}
+.rssd-desktop .ct-template>section{display:grid;gap:5px;min-width:0}
+.rssd-desktop .ct-template h4{margin:0;font-size:11px;font-weight:500;color:var(--muted)}
+.rssd-desktop .ct-elements{margin:0;padding-left:16px;font-size:12.5px;line-height:1.65;color:var(--ink)}
+.rssd-desktop .ct-metas{display:grid;gap:6px;padding:10px 0;border-top:1px solid var(--cp-line);border-bottom:1px solid var(--cp-line)}
+.rssd-desktop .ct-metas .ca-meta{align-items:flex-start;line-height:1.55;color:var(--ink-2)}
+.rssd-desktop .ct-metas .ca-meta svg{margin-top:3px;color:var(--muted)}
+.rssd-desktop .ct-metas .ca-meta>span{min-width:0;overflow-wrap:anywhere}
+.rssd-desktop .ct-skills{display:flex;flex-wrap:wrap;gap:6px}
+.rssd-desktop .ct-skills button{display:inline-flex;align-items:baseline;gap:6px;max-width:100%;padding:2px 9px;border:1px solid var(--cp-line);border-radius:999px;background:none;font-size:11.5px;line-height:1.6;color:var(--ink-2);cursor:pointer}
+.rssd-desktop .ct-skills button:hover:not(:disabled),.rssd-desktop .ct-skills button:focus-visible{color:var(--cp-accent);border-color:currentColor}
+.rssd-desktop .ct-skills button:disabled{cursor:default;opacity:.6}
+.rssd-desktop .ct-skills button small{font-size:10.5px;color:var(--muted)}
+.rssd-desktop .ct-rules>summary{display:flex;align-items:center;gap:5px;list-style:none;cursor:pointer;font-size:12px;color:var(--ink-2)}
+.rssd-desktop .ct-rules>summary::-webkit-details-marker{display:none}
+.rssd-desktop .ct-rules>summary small{font-size:11px;color:var(--muted)}
+.rssd-desktop .ct-rules>summary svg{flex:none;color:var(--muted);transition:transform .12s}
+.rssd-desktop .ct-rules[open]>summary svg{transform:rotate(90deg)}
+.rssd-desktop .ct-rules[open]>summary{margin-bottom:6px}
+.rssd-desktop .ct-template .ct-rule-text{margin:0;white-space:pre-wrap;font-size:12.5px;line-height:1.65;color:var(--ink)}

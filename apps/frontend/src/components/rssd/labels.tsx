@@ -4,10 +4,13 @@
 // cached feed only; nothing here starts a collection.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './center-admin.css';
+import './cards-labels.css';
 import { usePaged } from './view/center/preview/parts';
+import { LetterTile } from './view/center/preview/PreviewIcons';
+import Icon from './view/components/Icon';
 
 type Row = Record<string, any>;
-const ALL = 'all';
+const ALL = 'all', TOP = 10;
 const states: Record<string, string> = { ready: '已更新', stale: '等待更新', collecting: '采集中', error: '需要检查', budget_exhausted: '预算用尽', pending: '尚未采集' };
 const when = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const usd = (micros: number) => '$' + (micros / 1e6).toFixed(2);
@@ -29,14 +32,27 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
     }
     return { counts, totals };
   }, [feed]);
-  const names = new Map<string, string>((feed?.platforms || []).map((p: Row) => [p.id, p.name]));
   const term = search.trim().toLocaleLowerCase();
   const rows: Row[] = (feed?.latest || []).filter((s: Row) => platform === ALL || s.platformId === platform)
     .flatMap((s: Row) => s.rows.map((row: Row) => ({ ...row, platformId: s.platformId })))
     .filter((row: Row) => !term || row.term.toLocaleLowerCase().includes(term));
   // Where the terms begin: choosing a platform in the table below them brings the terms back into view.
   const list = useRef<HTMLDivElement>(null);
-  const paged = usePaged(rows, platform + '\n' + term);
+  // All platforms: one card each with its first terms. One platform: its whole list, a page at a time.
+  const single = platform !== ALL ? (feed?.platforms || []).find((p: Row) => p.id === platform) : null;
+  const paged = usePaged(single ? rows : [], platform + '\n' + term);
+  const cards: Row[] = single ? [] : (feed?.platforms || []).map((p: Row): Row => ({ ...p, snapshot: (feed?.latest || []).find((s: Row) => s.platformId === p.id) }))
+    .map((card: Row): Row => ({ ...card, rows: rows.filter(row => row.platformId === card.id) })).filter((card: Row) => term ? card.rows.length : true);
+  const kinds = new Set(rows.map(row => row.kind));
+  const stateClass = (status: string) => 'cp-state' + (status === 'ready' ? ' cp-claimed' : status === 'error' || status === 'budget_exhausted' ? ' cp-blocked' : '');
+  const item = (row: Row, full: boolean) => <li key={row.platformId + ':' + row.id}>
+    <span className="ca-hot-rank" data-top={(row.rank != null && row.rank <= 3) || undefined}>{row.rank ?? '—'}</span>
+    {row.url ? <a href={row.url} target="_blank" rel="noreferrer" title={row.term}>{row.term}</a> : <span title={row.term}>{row.term}</span>}
+    {full && kinds.size > 1 && <small>{row.kind}</small>}
+    {row.metric && <small className="cl-heat" title={row.metric.label}>{row.metric.value}{row.metric.unit || ''}</small>}
+    {full && <small className="cl-seen" title="这个热词在中心保留的最近几次快照里出现的次数">在榜 {seen.counts.get(row.platformId + ':' + row.id) || 1} / {seen.totals.get(row.platformId) || 1}</small>}
+    <button className="cp-text-button cl-copy" aria-label={'复制 ' + row.term} title="复制" onClick={() => copy(row.term)}><Icon name="copy" size={13} /></button>
+  </li>;
   const copy = (text: string) => { navigator.clipboard.writeText(text).then(() => setNotice('已复制：' + text)).catch(() => setNotice('复制失败，请手动选择热词文字')); };
   const budget = feed?.budget, collection = feed?.collection;
   return <section aria-label="平台热词">
@@ -58,19 +74,28 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
         </div>
         <label className="cp-search"><input aria-label="查找热词" type="search" placeholder="查找热词…" value={search} onChange={e => setSearch(e.target.value)} /></label>
       </div>
-      <div className="cp-table-wrap">
-        <table className="cp-demands-table" aria-label="热词">
-          <thead><tr><th>热词</th><th className="cp-fit">平台</th><th className="cp-fit">排名</th><th className="cp-fit">指标</th><th className="cp-fit">在榜次数</th><th className="cp-fit">操作</th></tr></thead>
-          <tbody>{paged.rows.map((row: Row) => <tr key={row.platformId + ':' + row.id}>
-            <td>{row.url ? <a href={row.url} target="_blank" rel="noreferrer"><strong>{row.term}</strong></a> : <strong>{row.term}</strong>}<small>{row.kind}</small></td>
-            <td>{names.get(row.platformId) || row.platformId}</td>
-            <td>{row.rank ?? '—'}</td>
-            <td>{row.metric ? `${row.metric.label} ${row.metric.value}${row.metric.unit || ''}` : '—'}</td>
-            <td title="这个热词在中心保留的最近几次快照里出现的次数">{seen.counts.get(row.platformId + ':' + row.id) || 1} / {seen.totals.get(row.platformId) || 1}</td>
-            <td><button className="cp-text-button" onClick={() => copy(row.term)}>复制</button></td>
-          </tr>)}</tbody>
-        </table>
-        {!rows.length && <div className="cp-empty"><h3>{feed.latest.length ? '没有匹配的热词' : '还没有可用的缓存'}</h3><p>{feed.latest.length ? '试试其他平台或搜索词。' : '采集服务启动并完成第一次采集后，热词会出现在这里。'}</p></div>}
+      <div className="cl-terms" role="region" aria-label="热词">
+        {!single && feed.latest.length > 0 && cards.length > 0 && <div className="ca-hot-grid">
+          {cards.map(card => <article key={card.id} className="ca-hot-card cl-card" aria-label={card.name}>
+            <header><LetterTile name={card.name} size={30} />
+              <div><h3>{card.name}</h3><small>{card.boardLabel}</small></div>
+              <span className={stateClass(card.status)}>{states[card.status] || card.status}</span></header>
+            {card.snapshot ? <p className="ca-meta" title="这份热词的采集时间"><Icon name="clock" size={13} /><time>{when(card.snapshot.observedAt)}</time><span>采集 · 共 {card.snapshot.rows.length} 个</span></p>
+              : <p className="ca-note">{card.message || '这个平台还没有缓存。'}</p>}
+            {card.rows.length > 0 && <ol>{card.rows.slice(0, TOP).map((row: Row) => item(row, false))}</ol>}
+            {card.snapshot && <button className="cp-text-button cl-more" onClick={() => setPlatform(card.id)}>
+              {term ? `查看 ${card.rows.length} 个匹配的热词` : `查看全部 ${card.rows.length} 个`}<Icon name="chevron-right" size={12} /></button>}
+          </article>)}
+        </div>}
+        {single && rows.length > 0 && <article className="ca-hot-card cl-card cl-full" aria-label={single.name}>
+          <header><LetterTile name={single.name} size={34} />
+            <div><h3>{single.name}</h3><small>{single.boardLabel}{kinds.size === 1 ? ' · ' + [...kinds][0] : ''}</small></div>
+            <span className={stateClass(single.status)}>{states[single.status] || single.status}</span>
+            <span className="ca-meta" title="这份热词的采集时间"><Icon name="clock" size={13} /><time>{when(feed.latest.find((s: Row) => s.platformId === single.id)?.observedAt)}</time><span>采集 · {term ? `${rows.length} 个匹配` : `共 ${rows.length} 个`}</span></span>
+            <button className="cp-text-button" onClick={() => setPlatform(ALL)}>返回全部平台</button></header>
+          <ol className="cl-columns">{paged.rows.map((row: Row) => item(row, true))}</ol>
+        </article>}
+        {!(single ? rows.length : feed.latest.length && cards.length) && <div className="cp-empty"><h3>{feed.latest.length ? '没有匹配的热词' : '还没有可用的缓存'}</h3><p>{feed.latest.length ? '试试其他平台或搜索词。' : '采集服务启动并完成第一次采集后，热词会出现在这里。'}</p></div>}
       </div>
       {paged.pager}
       <h3 className="ca-subheading">各平台采集状态</h3>
@@ -80,7 +105,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
           <tbody>{feed.platforms.map((p: Row) => <tr key={p.id}>
             <td><button className="cp-task-title" aria-pressed={platform === p.id} onClick={() => { setPlatform(platform === p.id ? ALL : p.id); list.current?.scrollIntoView?.({ block: 'start' }); }}>{p.name}</button></td>
             <td>{p.boardLabel}</td>
-            <td><span className={'cp-state' + (p.status === 'ready' ? ' cp-claimed' : p.status === 'error' || p.status === 'budget_exhausted' ? ' cp-blocked' : '')}>{states[p.status] || p.status}</span><small>{p.message}</small></td>
+            <td><span className={stateClass(p.status)}>{states[p.status] || p.status}</span><small>{p.message}</small></td>
             <td><time>{when(p.lastObservedAt)}</time></td>
             <td><time>{when(p.nextDueAt)}</time></td>
             <td>{feed.latest.find((s: Row) => s.platformId === p.id)?.rows.length ?? '—'}</td>

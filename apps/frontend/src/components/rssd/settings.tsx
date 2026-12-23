@@ -12,7 +12,10 @@ import { SiteServices } from './site-services';
 import { StoreOnlyTransferPanel } from './store-only-transfer-panel';
 import { OpsPermissions, opsSummary } from './ops-permissions';
 import { DeviceScope, ScopePicker, emptyScope, scopeBody, scopeOf, scopeReady, scopeSummary } from './device-scope';
+import Icon from './view/components/Icon';
+import { DEVICE_KINDS, DeviceMark } from './device-mark';
 import './center-admin.css';
+import './cards-devices.css';
 
 type Row = Record<string, any>;
 export const settingsSections = [['devices', '执行设备'], ['health', '运行状况'], ['guestbooks', '留言审核'], ['services', '站点服务'], ['account', '账号']] as const;
@@ -40,24 +43,22 @@ function Devices({ api, registry }: { api: RssdApi; registry: Row[] }) {
       <button className="cp-primary" disabled={busy} onClick={() => { setConnecting(true); setToken(''); setScope(emptyScope); }}>连接设备</button></div>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {notice && <p role="status" className="cp-notice">{notice}</p>}
-    <div className="cp-table-wrap">
-      <table className="cp-demands-table">
-        <thead><tr><th>设备</th><th className="cp-fit">状态</th><th>权限</th><th className="cp-fit">最后连接</th><th className="cp-fit">操作</th></tr></thead>
-        <tbody>{shown.map(row => <tr key={row.id}>
-          <td><strong>{row.name}</strong>{row.details?.message && <small>{row.details.message}</small>}</td>
-          <td><span className="cp-state">{row.revokedAt ? '已撤销' : stateNames[row.state] || row.state}</span></td>
-          <td>{permissionSummary(row, registry)}</td>
-          <td><time>{when(row.heartbeatAt)}</time></td>
-          <td>{!row.revokedAt && <span className="ca-row-actions">
-            <button className="cp-text-button" disabled={busy} onClick={() => { setError(''); setNotice(''); setEditing(row); }}>权限</button>
-            <button className="cp-text-button" disabled={busy} onClick={() => action(async () => { await api('/workers/' + row.id + '/revoke', 'POST', {}); await load(); })}>撤销连接</button>
-          </span>}</td>
-        </tr>)}</tbody>
-      </table>
-      {rows && !rows.length && <div className="cp-empty"><h3>尚未连接执行设备</h3><p>在无头执行端或桌面端填入连接凭据后，设备会出现在这里。</p></div>}
-      {revoked > 0 && <p><button type="button" className="cp-text-button" aria-expanded={showRevoked} onClick={() => setShowRevoked(value => !value)}>{showRevoked ? '收起已撤销的设备' : '显示已撤销的 ' + revoked + ' 台设备'}</button></p>}
-      {!rows && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
-    </div>
+    {shown.length > 0 && <ul className="ca-cards cd-devices" aria-label="设备">{shown.map(row => <li className="ca-item" data-revoked={row.revokedAt ? 'true' : undefined} key={row.id}>
+      <header className="ca-item-head"><DeviceMark kind={row.client?.kind} />
+        <div><h3>{row.name}</h3><small>{row.details?.message || (row.client ? (DEVICE_KINDS[row.client.kind] || row.client.kind) + ' ' + row.client.version : '执行设备')}</small></div>
+        <span className="cp-state">{row.revokedAt ? '已撤销' : stateNames[row.state] || row.state}</span></header>
+      <div className="cd-lines">
+        <span className="ca-meta"><Icon name="eye" size={13} /><span>{permissionSummary(row, registry)}</span></span>
+        <span className="ca-meta"><Icon name="clock" size={13} /><span>{row.heartbeatAt ? <>最后连接 <time>{when(row.heartbeatAt)}</time></> : when()}</span></span>
+      </div>
+      {!row.revokedAt && <footer className="ca-item-foot"><span className="ca-row-actions">
+        <button className="cp-text-button" disabled={busy} onClick={() => { setError(''); setNotice(''); setEditing(row); }}>权限</button>
+        <button className="cp-text-button" disabled={busy} onClick={() => action(async () => { await api('/workers/' + row.id + '/revoke', 'POST', {}); await load(); })}>撤销连接</button>
+      </span></footer>}
+    </li>)}</ul>}
+    {rows && !rows.length && <div className="cp-empty"><h3>尚未连接执行设备</h3><p>在无头执行端或桌面端填入连接凭据后，设备会出现在这里。</p></div>}
+    {revoked > 0 && <p><button type="button" className="cp-text-button" aria-expanded={showRevoked} onClick={() => setShowRevoked(value => !value)}>{showRevoked ? '收起已撤销的设备' : '显示已撤销的 ' + revoked + ' 台设备'}</button></p>}
+    {!rows && !error && <div className="cp-empty"><h3>正在读取…</h3></div>}
     {connecting && <Drawer title="连接设备" onClose={() => setConnecting(false)}>
       <div className="cp-detail-body">
         <h2>为执行设备生成连接凭据</h2>

@@ -3,6 +3,8 @@ import {randomUUID} from 'node:crypto';
 import {render,screen,cleanup,fireEvent,within} from '@testing-library/react';
 import {WritingTemplates,pictureRule} from '../apps/frontend/src/components/rssd/writing-templates';
 import {RssdCenter} from '../apps/frontend/src/components/rssd/live-center';
+// What an element says, without the decorative marks (a workspace's image or letter tile) drawn beside names.
+const said=(el:Element)=>{const copy=el.cloneNode(true) as Element;copy.querySelectorAll('[aria-hidden="true"]').forEach(mark=>mark.remove());return copy.textContent;};
 
 const mockFetch=jest.fn();
 jest.mock('@gitroom/helpers/utils/custom.fetch',()=>({useFetch:()=>mockFetch}));
@@ -38,10 +40,12 @@ test('each section shows its scope, elements, picture rule, the Center rule and 
  expect(screen.getByRole('link',{name:'c4bf607'}).getAttribute('href')).toBe('https://github.com/scholay-rssd/rssd/commit/c4bf60777109aa');
  // Only the account's own workspaces, under their Center names.
  const picker=screen.getByRole('group',{name:'工作空间'});
- expect(within(picker).getAllByRole('button').map(b=>b.textContent)).toEqual(['今日学术站','方法论']);
+ expect(within(picker).getAllByRole('button').map(said)).toEqual(['今日学术站','方法论']);
  const card=screen.getByRole('article',{name:'今日学术'});
  for(const text of ['一篇一个年度事项。','一项年度惯例事项及依据','适用人群和官方行动入口','只用官方来源的日期。','至少 1 张；来源图片或示意图；数据图须由数据算出；替代文字 20–60 字'])expect(within(card).getByText(text)).toBeTruthy();
  expect(within(card).getByText(/notebook-v2-flat v2/)).toBeTruthy();
+ // The family is a chip beside the section's name; a short section rule is shown in full, not folded.
+ expect(within(card).getByTitle('栏目类型').textContent).toBe('dated');expect(card.querySelector('details')).toBeNull();
  // A skill opens with its full text.
  fireEvent.click(within(card).getByRole('button',{name:/rssd-writing-dated/}));
  const drawer=screen.getByRole('dialog',{name:'rssd-writing-dated · 2026.12.17.1'});

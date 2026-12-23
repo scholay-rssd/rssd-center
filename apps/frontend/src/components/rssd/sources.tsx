@@ -4,6 +4,8 @@
 // entry. Sources only. The Center keeps no entry of a feed, so there is nothing of a source's content here.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loading, usePaged } from './view/center/preview/parts';
+import { WorkspaceIcon } from './view/center/preview/PreviewIcons';
+import { SpaceName } from './cards-tables';
 import './center-admin.css';
 
 type Row = Record<string, any>;
@@ -49,15 +51,15 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
   };
   // Every subscription with its workspace, its folder's path, which workspaces share its address and how the address stands.
   const { feeds, shared, summary, addresses, checks } = useMemo(() => {
-    const spaces: Row[] = board?.spaces || [], users = new Map<string, string[]>(), feeds: Row[] = [];
+    const spaces: Row[] = board?.spaces || [], users = new Map<string, Row[]>(), feeds: Row[] = [];
     const known = new Map<string, Row>((board?.activity?.addresses || []).map((item: Row) => [item.url, item]));
-    for (const s of spaces) for (const feed of s.feeds) users.set(feed.url, [...(users.get(feed.url) || []), s.name]);
+    for (const s of spaces) for (const feed of s.feeds) users.set(feed.url, [...(users.get(feed.url) || []), { id: s.spaceId, name: s.name }]);
     for (const s of spaces) {
       const folders = new Map<string, Row>(s.folders.map((folder: Row) => [folder.id, folder]));
       const path = (id: string | null, depth = 0): string => { const folder = id ? folders.get(id) : null; return !folder ? '' : folder.parentId && depth < 8 ? path(folder.parentId, depth + 1) + ' / ' + folder.name : folder.name; };
       for (const feed of s.feeds) {
         const check = feed.connectorId ? null : known.get(feed.url) || null;
-        feeds.push({ ...feed, spaceId: s.spaceId, spaceName: s.name, folder: path(feed.folderId), others: (users.get(feed.url) || []).filter(name => name !== s.name), check,
+        feeds.push({ ...feed, spaceId: s.spaceId, spaceName: s.name, folder: path(feed.folderId), others: (users.get(feed.url) || []).filter(other => other.id !== s.spaceId), check,
           state: feed.connectorId ? 'local' : check ? check.state : feed.archived ? 'archived' : 'unchecked' });
       }
     }
@@ -96,7 +98,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
       <div className="cp-filter-row" ref={list}>
         <div className="cp-state-filters" aria-label="按工作空间筛选">
           <button aria-pressed={space === ALL} onClick={() => choose(ALL)}>全部工作空间</button>
-          {summary.map((s: Row) => <button key={s.spaceId} aria-pressed={space === s.spaceId} onClick={() => choose(s.spaceId)}>{s.name}</button>)}
+          {summary.map((s: Row) => <button key={s.spaceId} className="ct-tab" aria-pressed={space === s.spaceId} onClick={() => choose(s.spaceId)}><WorkspaceIcon workspaceId={s.spaceId} name={s.name} size={18} />{s.name}</button>)}
         </div>
         <label className="cp-search"><input aria-label="查找源" type="search" placeholder="查找名称、地址或分组…" value={search} onChange={e => { setSearch(e.target.value); }} /></label>
       </div>
@@ -111,14 +113,17 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
           <thead><tr><th>源</th><th className="cp-fit">工作空间</th><th className="cp-fit">分组</th><th className="cp-fit">活性</th><th className="cp-fit">最近更新</th><th className="cp-fit">近 30 天</th><th>共用</th></tr></thead>
           <tbody>{paged.rows.map((feed: Row) => { const check: Row | null = feed.check; return <tr key={feed.spaceId + ':' + feed.id}>
             <td>{feed.siteUrl ? <a href={feed.siteUrl} target="_blank" rel="noreferrer"><strong>{feed.title}</strong></a> : <strong>{feed.title}</strong>}{feed.sourceType === 'podcast' && <span className="cp-state"> 播客</span>}{feed.archived && <span className="cp-state"> 已归档</span>}<small>{feed.url}</small></td>
-            <td>{feed.spaceName}</td>
+            <td><SpaceName id={feed.spaceId} name={feed.spaceName} /></td>
             <td>{feed.folder || '—'}</td>
             <td><span className={'cp-state' + (feed.state === 'active' ? ' cp-claimed' : feed.state === 'failed' ? ' cp-blocked' : '')} title={hints[feed.state] + (check ? `。最近探测：${when(check.checkedAt)}` : '')}>{states[feed.state] || feed.state}</span>
               {(feed.state === 'failed' || feed.state === 'refused') && <small>{reason(check?.error)}{check && check.failures > 1 ? `，已连续 ${check.failures} 次` : ''}{check?.okAt ? `；上次读到是 ${when(check.okAt)}` : ''}</small>}
               {feed.state === 'local' && <small>连接器 {feed.connectorId}</small>}</td>
             <td>{check?.latestEntryAt ? <>{ago(check.latestEntryAt)}<small>{day(check.latestEntryAt)}</small></> : '—'}</td>
             <td>{check && check.entries != null && check.latestEntryAt ? <>{check.recent30} 条<small>近 7 天 {check.recent7} 条</small></> : '—'}</td>
-            <td>{feed.others.length ? feed.others.join('、') : '—'}</td>
+            <td>{feed.others.length ? <ul className={'ca-chips ct-shared' + (feed.others.length > 2 ? ' ct-shared-marks' : '')} aria-label="共用的工作空间">{feed.others.map((other: Row, i: number) => feed.others.length > 2
+              ? <li key={other.id + ':' + i} title={other.name} aria-label={other.name}><WorkspaceIcon workspaceId={other.id} name={other.name} size={20} /></li>
+              : <li className="ca-chip" key={other.id + ':' + i}><WorkspaceIcon workspaceId={other.id} name={other.name} size={16} />{other.name}</li>)}
+              {feed.others.length > 2 && <li className="ct-shared-count">{feed.others.length} 个</li>}</ul> : '—'}</td>
           </tr>; })}</tbody>
         </table>
         {!rows.length && <div className="cp-empty"><h3>没有匹配的源</h3><p>试试其他工作空间、状态或搜索词。</p></div>}
@@ -130,7 +135,7 @@ export function CenterSources({ api }: { api: (path: string, method?: string, da
         <table className="cp-demands-table" aria-label="各工作空间的源">
           <thead><tr><th>工作空间</th><th className="cp-fit">订阅</th><th className="cp-fit">活跃</th><th className="cp-fit">更新较少</th><th className="cp-fit">久未更新</th><th className="cp-fit">读取失败</th><th className="cp-fit">被拦截</th><th className="cp-fit">本地连接器</th><th className="cp-fit">与其他空间共用</th><th className="cp-fit">已归档</th></tr></thead>
           <tbody>{summary.map((s: Row) => <tr key={s.spaceId}>
-            <td><button className="cp-task-title" aria-pressed={space === s.spaceId} onClick={() => { choose(s.spaceId); list.current?.scrollIntoView?.({ block: 'start' }); }}>{s.name}</button><small>{s.siteId}</small></td>
+            <td><div className="ct-space-cell"><WorkspaceIcon workspaceId={s.spaceId} name={s.name} size={26} /><div><button className="cp-task-title" aria-pressed={space === s.spaceId} onClick={() => { choose(s.spaceId); list.current?.scrollIntoView?.({ block: 'start' }); }}>{s.name}</button><small>{s.siteId}</small></div></div></td>
             <td>{s.total}</td><td>{s.active || '—'}</td><td>{s.quiet || '—'}</td><td>{s.dormant || '—'}</td><td>{s.failed || '—'}</td><td>{s.refused || '—'}</td><td>{s.local || '—'}</td><td>{s.shared || '—'}</td><td>{s.archived || '—'}</td>
           </tr>)}</tbody>
         </table>

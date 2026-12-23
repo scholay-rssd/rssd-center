@@ -42,13 +42,20 @@ test('releases are listed newest first with their commits, and each device shows
  expect(within(rows[0]).getByText('最新')).toBeTruthy();
  expect(within(rows[0]).getByRole('link',{name:'aaaaaaa'}).getAttribute('href')).toBe('https://github.com/scholay-rssd/rssd-obsidian/commit/'+'a'.repeat(40));
  expect(within(rows[0]).getByRole('link',{name:'bbbbbbb'}).getAttribute('href')).toBe('https://github.com/scholay-rssd/rssd/commit/'+'b'.repeat(40));
- const devices=screen.getByRole('table',{name:'设备'});
+ const devices=screen.getByRole('list',{name:'设备'});
  // The devices come first; the release history follows them.
  expect(Boolean(devices.compareDocumentPosition(table)&Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
- const byName=(name:string)=>within(devices).getByText(name).closest('tr') as HTMLElement;
+ const byName=(name:string)=>within(devices).getByText(name).closest('li') as HTMLElement;
  // A revoked device is not listed.
  expect(within(devices).queryByText('Old laptop')).toBeNull();
- expect(byName('MacBook vault').textContent).toContain('Obsidian 插件桌面版 · Obsidian 1.11.4');
+ expect(within(devices).getAllByRole('listitem').length).toBe(3);
+ expect(byName('MacBook vault').textContent).toContain('Obsidian 插件 · 桌面版 · Obsidian 1.11.4');
+ expect(byName('MacBook vault').textContent).toContain('版本 0.10.0');
+ expect(byName('MacBook vault').textContent).toContain('上报 '+new Date('2026-12-17T09:00:00.000Z').toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}));
+ expect(within(byName('MacBook vault')).getByText('最新').className).not.toContain('ca-state-attention');
+ expect(within(byName('iPhone vault')).getByText('可更新到 0.10.0').className).toContain('ca-state-attention');
+ expect(byName('iPhone vault').textContent).toContain('Obsidian 插件 · 移动版');
+ expect(byName('Linux runner').textContent).toContain('心跳 '+new Date('2026-12-17T10:00:00.000Z').toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}));
  expect(within(byName('MacBook vault')).getByText('最新')).toBeTruthy();
  expect(within(byName('iPhone vault')).getByText('可更新到 0.10.0')).toBeTruthy();
  expect(within(byName('Linux runner')).getByText('未上报')).toBeTruthy();
@@ -62,7 +69,7 @@ test('a Center with no plugin release still lists the devices',async()=>{
  mockFetch.mockImplementation(async()=>response({latest:null,releases:[]}));
  render(<PluginsDevices api={api}/>);
  expect(await screen.findByText('中心还没有发布插件',{selector:'h3'})).toBeTruthy();
- const devices=screen.getByRole('table',{name:'设备'});
+ const devices=screen.getByRole('list',{name:'设备'});
  expect(within(devices).queryByText('最新')).toBeNull();
  expect(within(devices).getByText('0.9.4')).toBeTruthy();
 });
@@ -81,5 +88,5 @@ test('the page sits under 配置 and ?view=plugins opens it',async()=>{
  render(<RssdCenter initialView="plugins"/>);
  const config=screen.getByRole('group',{name:'配置'});
  expect(within(config).getByRole('button',{name:'插件与设备'}).getAttribute('aria-current')).toBe('page');
- expect(await screen.findByRole('table',{name:'设备'})).toBeTruthy();
+ expect(await screen.findByRole('list',{name:'设备'})).toBeTruthy();
 });

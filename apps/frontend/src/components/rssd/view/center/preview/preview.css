@@ -1839,7 +1839,13 @@
 .cp-side-nav svg {
   flex: none;
 }
-.cp-side-nav button > span {
+.cp-side-nav button > .cp-side-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cp-side-nav button > .cp-side-count {
   margin-left: auto;
   font-size: 11px;
   font-weight: 400;
@@ -1870,6 +1876,69 @@
 .cp-side-tools {
   display: flex;
   gap: 6px;
+}
+.center-preview .cp-side-tools .cp-side-collapse {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  padding: 7px 0;
+}
+/* Shown inside another window that brings its own navigation: the panel alone. */
+.center-preview.cp-shell[data-nav="hidden"] {
+  display: block;
+}
+/* The icon-only sidebar. The compact bar below 860px has no use for it. */
+@media (min-width: 861px) {
+  .center-preview.cp-shell[data-nav="ribbon"] {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+  [data-nav="ribbon"] .cp-side {
+    gap: 14px;
+    padding: 16px 7px 12px;
+  }
+  [data-nav="ribbon"] .cp-side-brand {
+    display: flex;
+    justify-content: center;
+    padding: 2px 0;
+  }
+  [data-nav="ribbon"] .cp-side-brand > span,
+  [data-nav="ribbon"] .cp-side-group-title,
+  [data-nav="ribbon"] .cp-side-label,
+  [data-nav="ribbon"] .cp-side .cp-scope,
+  [data-nav="ribbon"] .cp-side .cp-execution,
+  [data-nav="ribbon"] .cp-side-tools > :not(.cp-side-collapse) {
+    display: none;
+  }
+  [data-nav="ribbon"] .cp-side-nav {
+    gap: 8px;
+  }
+  [data-nav="ribbon"] .cp-side-group + .cp-side-group {
+    padding-top: 8px;
+    border-top: 1px solid var(--cp-line);
+  }
+  .center-preview [data-nav="ribbon"] .cp-side-nav button,
+  .center-preview[data-nav="ribbon"] .cp-side-nav button {
+    position: relative;
+    justify-content: center;
+    padding: 9px 0;
+  }
+  [data-nav="ribbon"] .cp-side-nav button > .cp-side-count {
+    position: absolute;
+    top: 2px;
+    right: 1px;
+    margin: 0;
+    font-size: 9px;
+  }
+  [data-nav="ribbon"] .cp-side-tools {
+    justify-content: center;
+  }
+}
+@media (max-width: 860px) {
+  .center-preview .cp-side-tools .cp-side-collapse {
+    display: none;
+  }
 }
 .center-preview .cp-side-tools button {
   flex: 1;

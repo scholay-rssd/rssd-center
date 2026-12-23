@@ -72,3 +72,24 @@ export function useEmbed(initial?: string): { host: EmbedHost | ''; variables: R
   }, [initial]);
   return { host, variables };
 }
+
+export const NAVIGATIONS = ['hidden', 'ribbon'] as const;
+export type Navigation = (typeof NAVIGATIONS)[number];
+const REMEMBERED_NAV = 'rssd-nav';
+export const navigationOf = (value: unknown): Navigation | undefined => (NAVIGATIONS as readonly unknown[]).includes(value) ? value as Navigation : undefined;
+
+/**
+ * ?nav=hidden leaves only the panel, for a window that has its own navigation (an application or editor that
+ * shows one tab of the Center); ?nav=ribbon starts on the icon-only sidebar. Like ?embed=, the tab remembers
+ * it for its session; ?nav=full forgets it.
+ */
+export function useNavigation(initial?: string): Navigation | undefined {
+  const [navigation, setNavigation] = useState<Navigation | undefined>(navigationOf(initial));
+  useEffect(() => {
+    if (initial === 'full') { try { sessionStorage.removeItem(REMEMBERED_NAV); } catch { /* nothing kept */ } setNavigation(undefined); return; }
+    const current = navigationOf(initial) || navigationOf(remembered(REMEMBERED_NAV));
+    if (current) remember(REMEMBERED_NAV, current);
+    setNavigation(current);
+  }, [initial]);
+  return navigation;
+}

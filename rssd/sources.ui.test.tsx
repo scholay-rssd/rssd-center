@@ -1,6 +1,8 @@
 import React from 'react';
 import {render,screen,fireEvent,cleanup,within,waitFor} from '@testing-library/react';
 import {CenterSources} from '../apps/frontend/src/components/rssd/sources';
+// What an element says, without the decorative marks (a workspace's image or letter tile) drawn beside names.
+const said=(el:Element)=>{const copy=el.cloneNode(true) as Element;copy.querySelectorAll('[aria-hidden="true"]').forEach(mark=>mark.remove());return copy.textContent;};
 
 // Every feed here is made up.
 const feed=(id:string,extra:Record<string,unknown>={})=>({id,url:`https://example.test/${id}.xml`,siteUrl:'https://example.test/'+id,title:'Fixture '+id,folderId:null,sourceType:'rss',refreshIntervalMin:180,archived:false,connectorId:null,...extra});
@@ -29,13 +31,15 @@ test('the sources board counts each workspace, lists every subscription and name
   expect(screen.getByText('1 个被不止一个工作空间订阅')).toBeTruthy();
   expect(screen.getByText('指纹 abcdef012345')).toBeTruthy();
   // Workspace by workspace: subscriptions, then active, quiet, dormant, failing, refused, local, shared and archived ones.
-  const cells=(name:string)=>Array.from(spaces.getByRole('button',{name}).closest('tr')!.querySelectorAll('td')).slice(1).map(td=>td.textContent);
+  const cells=(name:string)=>Array.from(spaces.getByRole('button',{name}).closest('tr')!.querySelectorAll('td')).slice(1).map(said);
   expect(cells('研究站')).toEqual(['124','1','1','1','1','—','1','1','1']);expect(cells('萌宠')).toEqual(['2','1','—','—','—','1','—','1','—']);
   // A row carries the folder's path and who else subscribes. Nothing of what a source publishes is shown.
-  const row=(title:string)=>Array.from(feeds.getAllByText(title)[0].closest('tr')!.querySelectorAll('td')).map(td=>td.textContent);
+  const row=(title:string)=>Array.from(feeds.getAllByText(title)[0].closest('tr')!.querySelectorAll('td')).map(said);
   expect(Array.from(screen.getByRole('table',{name:'源'}).querySelectorAll('th')).map(th=>th.textContent)).toEqual(['源','工作空间','分组','活性','最近更新','近 30 天','共用']);
   expect(row('Fixture alpha').slice(0,4)).toEqual(['Fixture alphahttps://example.test/alpha.xml','研究站','新闻 / 深度','活跃']);
   expect(row('Fixture alpha')[4]).toMatch(/^3 天前/);expect(row('Fixture alpha').slice(5)).toEqual(['6 条近 7 天 2 条','萌宠']);
+  // A shared source names the other workspaces as chips, each with its mark.
+  expect(within(feeds.getAllByText('Fixture alpha')[0].closest('tr')!).getByRole('list',{name:'共用的工作空间'}).querySelectorAll('li').length).toBe(1);
   expect(row('Fixture beta')[0]).toContain('播客');expect(feeds.getByText('Fixture beta').closest('a')).toBeNull();
   expect(row('Fixture old')[0]).toContain('已归档');
   expect(feeds.getAllByText('Fixture alpha')[0].closest('a')!.getAttribute('href')).toBe('https://example.test/alpha');
@@ -59,7 +63,7 @@ test('the sources board counts each workspace, lists every subscription and name
 test('each source says how it stands: active, quiet, dormant, failing, or why it is not checked',async()=>{
   render(<CenterSources api={jest.fn(async()=>({...board,activity}))}/>);
   const feeds=within(await screen.findByRole('table',{name:'源'})),states=within(screen.getByLabelText('按活性筛选'));
-  const row=(title:string,nth=0)=>Array.from(feeds.getAllByText(title)[nth].closest('tr')!.querySelectorAll('td')).map(td=>td.textContent);
+  const row=(title:string,nth=0)=>Array.from(feeds.getAllByText(title)[nth].closest('tr')!.querySelectorAll('td')).map(said);
   // Six addresses were checked: one is active, one fails, one turned the Center away, one is dormant.
   expect(screen.getByText('活跃的源').parentElement!.textContent).toContain('1 / 6');expect(screen.getByText('1 个读取失败，1 个被拦截，1 个久未更新')).toBeTruthy();
   expect(screen.getByText('每个源约 12 小时探测一次')).toBeTruthy();
@@ -97,7 +101,7 @@ test('without checks every source waits, and the board says how to turn them on'
   const feeds=within(await screen.findByRole('table',{name:'源'}));
   expect(screen.getByText(/活性探测还没有开启/).textContent).toContain('RSSD_SOURCES_PROBE_ENABLED=1');
   expect(screen.getByText('活跃的源').parentElement!.textContent).toContain('0 / 0');expect(screen.getByText('还没有探测结果')).toBeTruthy();expect(screen.getByText('探测未开启')).toBeTruthy();
-  expect(Array.from(feeds.getAllByText('Fixture alpha')[0].closest('tr')!.querySelectorAll('td')).map(td=>td.textContent).slice(3,6)).toEqual(['尚未探测','—','—']);
+  expect(Array.from(feeds.getAllByText('Fixture alpha')[0].closest('tr')!.querySelectorAll('td')).map(said).slice(3,6)).toEqual(['尚未探测','—','—']);
   // An older Center answers without the activity at all: the list still shows.
   cleanup();render(<CenterSources api={jest.fn(async()=>board)}/>);
   expect(within(await screen.findByRole('table',{name:'源'})).getAllByRole('row').length).toBe(51);

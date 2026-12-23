@@ -97,6 +97,21 @@ Widths and spacing are decided in three places, not block by block:
   pool, the hot terms and the sources use it; the works library pages on the
   server.
 
+- **Cards.** A set of things of one kind that are each read on their own is a
+  card grid, not a table: workspaces, personas, devices, connectors,
+  destinations, the platforms of the hot terms, the sections of the writing
+  templates. `.ca-cards` is the grid and `.ca-item` the card, with
+  `.ca-item-head` (mark, title, small line, state), `.ca-chips`,
+  `.ca-figures`, `.ca-meta` and `.ca-item-foot` (`center-admin.css`). What
+  needs a look comes first and is outlined. A list that runs to hundreds of
+  rows stays a table (the task pool, the works library, the sources).
+- **Marks and icons.** Everything with a name carries a mark: a workspace its
+  site image (`WorkspaceIcon`; pass `name` so one without an image gets a
+  one-letter tile), a destination its platform image (`DestinationIcon`), and
+  a service, platform or persona a `LetterTile`. Lines of detail (time, mode,
+  version, state) start with an icon from `view/components/Icon.tsx`. A page's
+  own rules go in a `cards-*.css` file beside it.
+
 **Order on a page.** A page opens on what it is for: its heading (title, one
 line, the main action), at most one row of figures, then the filters and the
 main list. Everything else follows the list, under a `.ca-subheading` when it
@@ -126,6 +141,20 @@ workspaces board and `labels` the labels board; `workers`, `health` and
 `workspaceId` in an earlier link selects that workspace in the library or the
 shared overview, tasks, calendar and channels filter. Unknown workspaces fall
 back to the signed-in account's available workspaces; the link grants no access.
+
+## Sidebar modes
+
+The sidebar folds to icons only: the button at its foot (`收起侧边栏`) switches
+it, and the browser remembers the choice (`localStorage` `rssd-side`). Each
+tab then shows its name as a tooltip.
+
+A window that brings its own navigation (an application or an editor that shows
+one tab of the Center in a container) asks for the panel alone with
+`?nav=hidden`: the sidebar, and below 860px the navigation bar, are not drawn,
+and `view=` chooses the tab. `?nav=ribbon` starts on the icon-only sidebar.
+Like `embed`, the tab remembers `nav` for its session; `?nav=full` forgets it.
+`nav` and `embed` are independent and can be combined
+(`apps/frontend/src/components/rssd/embed.ts`).
 
 ## Embedded in Obsidian
 

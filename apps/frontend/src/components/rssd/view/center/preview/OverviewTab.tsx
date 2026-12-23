@@ -3,6 +3,9 @@ import type { LiveCenterActions } from "./live";
 import { demandLabels, type PreviewDemand, type PreviewSpace, type PreviewTab } from "./model";
 import { Empty, Icon, Loading } from "./parts";
 import { WorkspaceIcon } from "./PreviewIcons";
+import AppIcon from "../../components/Icon";
+import "../../../center-admin.css";
+import "./cards-overview.css";
 
 export default function OverviewTab({
   live,
@@ -91,77 +94,106 @@ export default function OverviewTab({
               {tr("个空间 · 交稿进度")}
             </span>
           </div>
-          <div className="cp-table-wrap">
-            <table className="cp-space-table">
-              <thead>
-                <tr>
-                  <th>{tr("工作空间")}</th>
-                  <th className="cp-fit">{tr("本周期目标")}</th>
-                  <th className="cp-fit">{tr("完成进度")}</th>
-                  <th className="cp-fit">{tr("待领取")}</th>
-                  <th>
-                    <span className="cp-sr-only">{tr("操作")}</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {spaces.map((s) => (
-                  <tr key={s.id}>
-                    <td>
+          <div className="ca-cards co-spaces" aria-label={tr("各工作空间")}>
+            {spaces.map((s) => {
+              const queued = queuedIn(s.id);
+              return (
+                <article className="ca-item" key={s.id}>
+                  <header className="ca-item-head">
+                    <WorkspaceIcon workspaceId={s.id} name={s.name} size={36} />
+                    <div>
                       <button
-                        className="cp-space-name"
+                        className="ca-item-title"
+                        title={tr("查看这个工作空间的需求")}
                         onClick={() => {
                           setScope([s.id]);
                           taskView("all");
                         }}
                       >
-                        <WorkspaceIcon workspaceId={s.id} />
-                        <span>
-                          {s.name}
-                          <small>{s.sections.join(" · ")}</small>
-                        </span>
+                        {s.name}
                       </button>
-                    </td>
-                    <td>
-                      {s.target}
-                      {tr("篇")}
-                    </td>
-                    <td>
-                      <div className="cp-progress">
-                        <progress
-                          value={s.completed}
-                          max={Math.max(1, s.target)}
-                        />
-                        <span>
-                          {s.completed} / {s.target}
-                        </span>
-                      </div>
-                    </td>
-                    <td>
-                      {queuedIn(s.id)}
-                    </td>
-                    <td>
+                      <small>
+                        {s.sections.length}
+                        {tr("个栏目")}
+                      </small>
+                    </div>
+                  </header>
+                  {s.sections.length > 0 && (
+                    <ul className="ca-chips" aria-label={tr("栏目")}>
+                      {s.sections.map((name) => (
+                        <li className="ca-chip" key={name}>
+                          {name}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {s.target ? (
+                    <div className="cp-progress" aria-label={tr("完成进度")}>
+                      <progress
+                        value={s.completed}
+                        max={Math.max(1, s.target)}
+                      />
+                      <span>
+                        {s.completed} / {s.target}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="ca-meta">
+                      <AppIcon name="circle" size={13} />
+                      {tr("未设生产目标")}
+                    </span>
+                  )}
+                  <dl className="ca-figures">
+                    <div>
+                      <dt>{tr("本周期目标")}</dt>
+                      <dd>
+                        {s.target}
+                        <small>{tr("篇")}</small>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{tr("已交稿")}</dt>
+                      <dd>{s.completed}</dd>
+                    </div>
+                    <div>
+                      <dt>{tr("待领取")}</dt>
+                      <dd>{queued}</dd>
+                    </div>
+                  </dl>
+                  <footer className="ca-item-foot">
+                    <span className="ca-row-actions">
+                      <button
+                        className="cp-text-button"
+                        onClick={() => {
+                          setScope([s.id]);
+                          taskView("all");
+                        }}
+                      >
+                        <AppIcon name="inbox" size={14} />
+                        {tr("查看需求")}
+                      </button>
                       <button
                         className="cp-text-button"
                         onClick={() => setTargetSpace(s.id)}
                       >
+                        <AppIcon name="settings" size={14} />
                         {tr("调整目标")}
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!spaces.length && live?.pending?.overview && (
-              <Loading label={tr("正在读取工作空间…")} rows={4} />
-            )}
-            {!spaces.length && !live?.pending?.overview && (
-              <Empty
-                title={tr("请选择工作空间")}
-                text={tr("从右上角选择一个或多个工作空间。")}
-              />
-            )}
+                    </span>
+                  </footer>
+                </article>
+              );
+            })}
           </div>
+          {!spaces.length && live?.pending?.overview && (
+            <Loading label={tr("正在读取工作空间…")} rows={4} />
+          )}
+          {!spaces.length && !live?.pending?.overview && (
+            <Empty
+              title={tr("请选择工作空间")}
+              text={tr("从右上角选择一个或多个工作空间。")}
+            />
+          )}
         </section>
         <aside className="cp-overview-aside">
           <div className="cp-section-heading">
@@ -185,7 +217,8 @@ export default function OverviewTab({
                   {tr(demandLabels[d.state])}
                 </span>
                 <strong>{d.title}</strong>
-                <small>
+                <small className="co-attention-source">
+                  <WorkspaceIcon workspaceId={d.workspaceId} name={spaceById[d.workspaceId].name} size={16} />
                   {spaceById[d.workspaceId].name} · {d.section}
                 </small>
                 <span>

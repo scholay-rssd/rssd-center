@@ -99,14 +99,23 @@ test('the library lists personas, uploads an export file in batches, and retires
  const f=center();
  const registry=[{id:'research',name:'Research',sections:[{id:'methods',name:'Methods',policy:{voice:{mode:'fixed',persona:'P0002',byline:'persona'}}},{id:'notes',name:'Notes',policy:{voice:{mode:'choose',range:'all',byline:'site'}}}]}];
  render(<PersonaLibrary api={f.api} registry={registry}/>);
- const row=(id:string)=>within(screen.getByText(id).closest('tr') as HTMLElement);
+ // One card per persona, named by its ID; the founder's name is its title.
+ const row=(id:string)=>within(screen.getByRole('article',{name:id}));
+ // A chip is the workspace's mark, then the text.
+ const sections=(id:string)=>row(id).queryAllByRole('listitem').map(item=>item.lastElementChild!.textContent);
+ const figure=(id:string,name:string)=>row(id).getByText(name).parentElement!.textContent;
  await screen.findByText('P0002');
- expect(row('P0002').getByText('Founder2')).toBeTruthy();
- expect(row('P0002').getByText('Research / Methods、Research / Notes')).toBeTruthy();
- expect(row('P0001').getByText('Research / Notes')).toBeTruthy();
- expect(row('P0003').getByText('已停用')).toBeTruthy();expect(row('P0003').getByText('—')).toBeTruthy();
+ expect(screen.getAllByRole('article').map(card=>card.getAttribute('aria-label'))).toEqual(['P0001','P0002','P0003']);
+ expect(row('P0002').getByRole('heading',{name:'Founder2'})).toBeTruthy();
+ expect(row('P0002').getByText('Core 2')).toBeTruthy();
+ expect(row('P0002').getByText('p0002.v1')).toBeTruthy();
+ expect(sections('P0002')).toEqual(['Research / Methods','Research / Notes']);
+ expect(sections('P0001')).toEqual(['Research / Notes']);
+ expect(row('P0003').getByText('已停用')).toBeTruthy();expect(row('P0003').getByText('—')).toBeTruthy();expect(sections('P0003')).toEqual([]);
+ expect(row('P0001').getByText('在用')).toBeTruthy();
  // The board counts what each persona wrote; one that never wrote says so.
- expect(row('P0001').getByText(/已写 4 篇 · 在写 1 篇/)).toBeTruthy();expect(row('P0001').getByText(/近 30 天 3 篇/)).toBeTruthy();
+ expect(figure('P0001','已写')).toBe('已写4篇');expect(figure('P0001','在写')).toBe('在写1篇');expect(figure('P0001','近 30 天')).toBe('近 30 天3篇');
+ expect(row('P0001').getByText(/最近 12月3日/)).toBeTruthy();
  expect(row('P0002').getByText('尚未使用')).toBeTruthy();
  const fact=(name:string)=>screen.getByText(name).parentElement!.textContent;
  expect(fact('在用人格')).toContain('2 / 3');expect(fact('近 30 天写作')).toContain('3');expect(fact('正在写')).toContain('1');expect(fact('从未用过')).toContain('1');
@@ -123,6 +132,20 @@ test('the library lists personas, uploads an export file in batches, and retires
  expect(f.calls.some(([path,method,body])=>path==='/mounts/personas/P0002/retire'&&method==='POST'&&body.retired===true)).toBe(true);
  fireEvent.click(row('P0003').getByRole('button',{name:'恢复'}));
  await waitFor(()=>expect(f.calls.some(([path,,body])=>path==='/mounts/personas/P0003/retire'&&body?.retired===false)).toBe(true));
+});
+
+test('a card shows six sections, folds the rest behind a count, and opens them on request',async()=>{
+ const f=center([persona(1)]);
+ const registry=[{id:'research',name:'Research',sections:Array.from({length:9},(_,i)=>({id:'s'+i,name:'Section'+i,policy:{voice:{mode:'random',range:'all',fallback:'P0001',byline:'persona'}}}))}];
+ render(<PersonaLibrary api={f.api} registry={registry}/>);
+ const card=within(await screen.findByRole('article',{name:'P0001'}));
+ // A section that names the persona as its fallback and also takes every persona is listed once.
+ const listed=()=>card.getAllByRole('listitem').map(item=>item.lastElementChild!.textContent);
+ expect(listed()).toEqual([...Array.from({length:6},(_,i)=>'Research / Section'+i),'+3']);
+ fireEvent.click(card.getByRole('button',{name:'+3'}));
+ expect(listed()).toEqual([...Array.from({length:9},(_,i)=>'Research / Section'+i),'收起']);
+ fireEvent.click(card.getByRole('button',{name:'收起'}));
+ expect(listed()).toHaveLength(7);
 });
 
 test('upload batches stay under the count and the size of one request',()=>{

@@ -2,6 +2,13 @@ import { tr } from "../../uiText";
 import type { LiveCenterActions } from "./live";
 import { demandLabels, type PreviewDemand, type PreviewSpace, type PreviewTab } from "./model";
 import { Empty, Loading, Icon, shortDate, usePaged } from "./parts";
+import { WorkspaceIcon } from "./PreviewIcons";
+import AppIcon from "../../components/Icon";
+import { Languages } from "../../../cards-tables";
+
+const kindIcons = { 写作: "text", 翻译: "globe", 补充更新: "refresh" } as const;
+/** A worker id short enough to read in a column; the whole id stays in the title. */
+const shortWorker = (id: string) => (id.length > 18 ? id.slice(0, 10) + "…" + id.slice(-4) : id);
 
 export default function DemandsTab({
   live,
@@ -119,12 +126,20 @@ export default function DemandsTab({
                   >
                     {d.title}
                   </button>
-                  <small>
-                    {spaceById[d.workspaceId].name} / {d.section} ·{" "}
-                    {d.languages.join(" / ")}
+                  <small className="ct-under">
+                    <WorkspaceIcon workspaceId={d.workspaceId} name={spaceById[d.workspaceId].name} size={18} />
+                    <span>
+                      {spaceById[d.workspaceId].name} / {d.section}
+                    </span>
+                    <Languages items={d.languages.map((locale) => ({ locale }))} />
                   </small>
                 </td>
-                <td>{tr(d.kind)}</td>
+                <td>
+                  <span className="ct-kind">
+                    <AppIcon name={kindIcons[d.kind] || "file"} size={14} />
+                    {tr(d.kind)}
+                  </span>
+                </td>
                 <td>
                   <span className={"cp-state cp-" + d.state}>
                     {tr(demandLabels[d.state])}
@@ -134,7 +149,11 @@ export default function DemandsTab({
                   <time dateTime={d.due}>{shortDate(d.due)}</time>
                 </td>
                 <td>
-                  {d.owner || (
+                  {d.owner ? (
+                    <span className="ct-device" title={d.owner}>
+                      {shortWorker(d.owner)}
+                    </span>
+                  ) : (
                     <span className="cp-muted">{tr(d.state === "blocked" ? "无" : "等待认领")}</span>
                   )}
                 </td>

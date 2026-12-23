@@ -65,7 +65,11 @@ test('a translation demand is derived from the stored language version of the op
     return response([]);
   });
   render(<Works onDeriveDemand={source=>derived.push(source)}/>);
-  fireEvent.click(await screen.findByRole('button',{name:'Fixture work'}));
+  const title=await screen.findByRole('button',{name:'Fixture work'}),cells=Array.from(title.closest('tr')!.querySelectorAll('td'));
+  // Each language is a chip with its revision, and the workspace is named beside its mark.
+  expect(Array.from(cells[1].querySelectorAll('li')).map(li=>li.textContent)).toEqual(['中文v1']);expect(cells[1].querySelector('li')!.getAttribute('title')).toBe('zh-CN');
+  expect(cells[2].querySelector('.ct-space>span:last-child')!.textContent).toBe('One');
+  fireEvent.click(title);
   fireEvent.click(await screen.findByRole('button',{name:'创建翻译需求'}));
   expect(derived).toEqual([{workspaceId:'one',sectionId:'methods',title:'Fixture work',kind:'translate',source:{workId:'w1',locale:'zh-CN',revision:1}}]);
 });

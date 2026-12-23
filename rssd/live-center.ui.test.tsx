@@ -168,7 +168,7 @@ test('a channel shows its platform logo from the identifier the Center reports, 
     :center(path));
   render(<RssdCenter initialView="channels"/>);
   // An unassigned account is listed under its own name twice, as the channel and as the account.
-  const logo=async(name:string)=>(await screen.findAllByText(name))[0].closest('tr')!.querySelector('img')?.getAttribute('src');
+  const logo=async(name:string)=>(await screen.findAllByText(name))[0].closest('article')!.querySelector('.ca-item-head img')?.getAttribute('src');
   expect(await logo('Company page')).toBe('/icons/platforms/linkedin-page.png');
   expect(await logo('Threads account')).toBe('/icons/platforms/threads.png');
   // A platform without a shipped icon falls back to the generic glyph instead of a broken image.

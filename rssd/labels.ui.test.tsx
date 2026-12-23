@@ -23,18 +23,40 @@ test('the labels board shows the collection, the budget, each platform and terms
   // Every platform has a row with its state, also one that has never been collected.
   const platforms=within(screen.getByRole('table',{name:'各平台采集状态'}));
   expect(platforms.getByText('已更新')).toBeTruthy();expect(platforms.getByText('等待更新')).toBeTruthy();expect(platforms.getByText('预算用尽')).toBeTruthy();
-  // All platforms' terms are listed together; a term names how often it was on the board.
-  const terms=within(screen.getByRole('table',{name:'热词'}));
-  expect(terms.getByText('fixture alpha')).toBeTruthy();expect(terms.getByText('fixture gamma')).toBeTruthy();
-  expect(terms.getByText('fixture alpha').closest('tr')!.textContent).toContain('2 / 2');
-  expect(terms.getByText('fixture beta').closest('tr')!.textContent).toContain('1 / 2');
+  // All platforms' terms are on the page together, one card per platform, each term under its own platform.
+  const terms=within(screen.getByRole('region',{name:'热词'}));
+  expect(terms.getAllByRole('article').map(card=>card.getAttribute('aria-label'))).toEqual(['微博','知乎','抖音']);
+  const weibo=within(terms.getByRole('article',{name:'微博'})),zhihu=within(terms.getByRole('article',{name:'知乎'}));
+  expect(weibo.getByText('fixture alpha')).toBeTruthy();expect(weibo.getByText('fixture beta')).toBeTruthy();expect(weibo.queryByText('fixture gamma')).toBeNull();
+  expect(zhihu.getByText('fixture gamma')).toBeTruthy();
+  // A card says its platform's state and when its terms were collected; a platform without a cache says why.
+  expect(weibo.getByText('已更新')).toBeTruthy();expect(weibo.getByText('共 2 个',{exact:false})).toBeTruthy();
+  expect(weibo.getByText(new Date('2026-12-06T04:00:00.000Z').toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}))).toBeTruthy();
+  expect(within(terms.getByRole('article',{name:'抖音'})).getByText('月预算不足，保留云端缓存')).toBeTruthy();
+  // A term keeps its rank, its heat, its link and its copy action.
+  const alpha=weibo.getByText('fixture alpha').closest('li')!;
+  expect(alpha.textContent).toContain('120万');expect(alpha.querySelector('.ca-hot-rank')!.textContent).toBe('1');
+  expect(weibo.getByText('fixture alpha').closest('a')!.getAttribute('href')).toBe('https://example.test/fixture alpha');
+  const writeText=jest.fn(async()=>{});Object.defineProperty(navigator,'clipboard',{value:{writeText},configurable:true});
+  fireEvent.click(weibo.getByRole('button',{name:'复制 fixture beta'}));
+  expect(writeText).toHaveBeenCalledWith('fixture beta');expect((await screen.findByRole('status')).textContent).toBe('已复制：fixture beta');
+  // Choosing a platform from its card shows its whole list; there a term names how often it was on the board.
+  fireEvent.click(weibo.getByRole('button',{name:'查看全部 2 个'}));
+  expect(within(screen.getByLabelText('按平台筛选')).getByRole('button',{name:'微博'}).getAttribute('aria-pressed')).toBe('true');
+  expect(terms.getAllByRole('listitem').length).toBe(2);expect(terms.queryByText('fixture gamma')).toBeNull();
+  expect(terms.getByText('fixture alpha').closest('li')!.textContent).toContain('2 / 2');
+  expect(terms.getByText('fixture beta').closest('li')!.textContent).toContain('1 / 2');
+  expect(terms.getByText('fixture alpha').closest('li')!.textContent).toContain('120万');
   expect(terms.getByText('fixture alpha').closest('a')!.getAttribute('href')).toBe('https://example.test/fixture alpha');
+  expect(terms.getByRole('button',{name:'复制 fixture alpha'})).toBeTruthy();
   // Narrowing by platform and by text.
   fireEvent.click(within(screen.getByLabelText('按平台筛选')).getByRole('button',{name:'知乎'}));
   expect(terms.queryByText('fixture alpha')).toBeNull();expect(terms.getByText('fixture gamma')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'全部平台'}));
+  expect(terms.getAllByRole('article').length).toBe(3);
   fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'BETA'}});
   expect(terms.getByText('fixture beta')).toBeTruthy();expect(terms.queryByText('fixture alpha')).toBeNull();
+  expect(terms.getAllByRole('article').map(card=>card.getAttribute('aria-label'))).toEqual(['微博']);
   fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'nothing'}});
   expect(screen.getByText('没有匹配的热词')).toBeTruthy();
   // Reading again asks the Center once more and starts nothing else.
@@ -46,30 +68,40 @@ test('the labels board shows the collection, the budget, each platform and terms
 test('a Center without the labels ledger says so',async()=>{
   render(<CenterLabels api={async()=>{throw Error('热词缓存尚未迁移到中心');}}/>);
   expect((await screen.findByRole('alert')).textContent).toContain('热词缓存尚未迁移到中心');
-  expect(screen.queryByRole('table')).toBeNull();
+  expect(screen.queryByRole('table')).toBeNull();expect(screen.queryByRole('region',{name:'热词'})).toBeNull();
 });
 
 test('a long list of terms is shown a page at a time, and narrowing it starts again from the first page',async()=>{
   const many=Array.from({length:120},(_,i)=>'term '+String(i+1).padStart(3,'0'));
   render(<CenterLabels api={async()=>({...feed,latest:[snapshot('s9','weibo','2026-12-06T04:00:00.000Z',many)],history:[]})}/>);
-  const terms=within(await screen.findByRole('table',{name:'热词'})),pager=within(screen.getByRole('navigation',{name:'翻页'}));
-  expect(terms.getAllByRole('row').length).toBe(51);expect(terms.getByText('term 050')).toBeTruthy();expect(terms.queryByText('term 051')).toBeNull();
+  // With every platform on the page a card holds its first ten terms and needs no pager; the whole list is one step away.
+  const terms=within(await screen.findByRole('region',{name:'热词'}));
+  expect(terms.getAllByRole('listitem').length).toBe(10);expect(terms.getByText('term 010')).toBeTruthy();expect(terms.queryByText('term 011')).toBeNull();
+  expect(screen.queryByRole('navigation',{name:'翻页'})).toBeNull();
+  fireEvent.click(terms.getByRole('button',{name:'查看全部 120 个'}));
+  const pager=within(screen.getByRole('navigation',{name:'翻页'}));
+  expect(terms.getAllByRole('listitem').length).toBe(50);expect(terms.getByText('term 050')).toBeTruthy();expect(terms.queryByText('term 051')).toBeNull();
   expect(pager.getByText('第 1 / 3 页')).toBeTruthy();expect((pager.getByRole('button',{name:'上一页'}) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(pager.getByRole('button',{name:'下一页'}));fireEvent.click(pager.getByRole('button',{name:'下一页'}));
-  expect(terms.getAllByRole('row').length).toBe(21);expect(terms.getByText('term 120')).toBeTruthy();
+  expect(terms.getAllByRole('listitem').length).toBe(20);expect(terms.getByText('term 120')).toBeTruthy();
   expect((pager.getByRole('button',{name:'下一页'}) as HTMLButtonElement).disabled).toBe(true);
   // A search that still fills more than a page starts on its first page; one that fits a page needs no pager.
   fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'term 0'}});
   expect(terms.getByText('term 001')).toBeTruthy();expect(screen.getByText('第 1 / 2 页')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'term 12'}});
-  expect(terms.getAllByRole('row').length).toBe(2);expect(screen.queryByRole('navigation',{name:'翻页'})).toBeNull();
+  expect(terms.getAllByRole('listitem').length).toBe(1);expect(screen.queryByRole('navigation',{name:'翻页'})).toBeNull();
+  // Back with every platform, a search shows each card's first matches and how many there are.
+  fireEvent.click(terms.getByRole('button',{name:'返回全部平台'}));
+  fireEvent.change(screen.getByLabelText('查找热词'),{target:{value:'term 0'}});
+  expect(terms.getAllByRole('listitem').length).toBe(10);expect(terms.getByRole('button',{name:'查看 99 个匹配的热词'})).toBeTruthy();
 });
 
 test('the page opens on the terms; each platform\'s collection state follows them, and choosing a platform there narrows the terms',async()=>{
   render(<CenterLabels api={async()=>feed}/>);
-  const terms=await screen.findByRole('table',{name:'热词'}),platforms=screen.getByRole('table',{name:'各平台采集状态'});
+  const terms=await screen.findByRole('region',{name:'热词'}),platforms=screen.getByRole('table',{name:'各平台采集状态'});
   expect(Boolean(terms.compareDocumentPosition(platforms)&Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   expect(Boolean(screen.getByRole('heading',{name:'各平台采集状态'}).compareDocumentPosition(platforms)&Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   fireEvent.click(within(platforms).getByRole('button',{name:'知乎'}));
   expect(within(terms).queryByText('fixture alpha')).toBeNull();expect(within(terms).getByText('fixture gamma')).toBeTruthy();
+  expect(within(terms).getAllByRole('article').map(card=>card.getAttribute('aria-label'))).toEqual(['知乎']);
 });
