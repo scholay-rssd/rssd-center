@@ -955,6 +955,10 @@ An envelope in `inbox`:
   passed over.
 - An envelope nobody fetched is not handed out after `expiresAt`, and the
   backend's timer deletes it within a minute.
+- The Center may lose what waits: a crash of its database empties every inbox.
+  Storing is not delivering, so a sending client keeps a message until the
+  receiving device itself has confirmed it, and sends it again when that does
+  not come.
 - `send` is counted once for one `id`: a repeat while the first waits changes
   nothing. Once the first was acknowledged the Center no longer knows the
   number, and a late repeat is a new envelope, which the receiver drops as
@@ -979,8 +983,10 @@ A device fetches and acknowledges at most 120 times a minute each.
 `rssd_relay_envelopes` holds a waiting envelope: the site, the account, the two
 device ids, the message's number, its size, the two times and the bytes. No
 log and no `rssd_audit` row is written for an envelope, and the bytes are
-never logged. A deleted envelope is still in the encrypted backups for up to
-eight weeks (`rssd/backup.py`).
+never logged. No backup holds an envelope, waiting or delivered: the table is
+unlogged, and the dumps leave the contents of such tables out
+(`rssd/BACKUP.md`). That is also why Postgres empties it when it starts again
+after a crash.
 
 | Code | Status | |
 | --- | --- | --- |

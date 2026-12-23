@@ -184,14 +184,15 @@ def snapshot(config, remote=None):
         with tempfile.TemporaryDirectory(prefix='partial-', dir=state) as temporary:
             work = pathlib.Path(temporary); os.chmod(work, 0o700)
             manifest = {'version': 1, 'createdAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'databases': [], 'files': [], 'objects': []}
-            # pg_dumpall includes database definitions and Postiz/Temporal roles.
+            # pg_dumpall includes database definitions and Postiz/Temporal roles. The contents of unlogged tables
+            # stay out: the device relay keeps the envelopes that wait for a device in one (SITE-SERVICES.md).
             for database in config['databases']:
                 label = database['label']
                 if not re.fullmatch(r'[a-z][a-z0-9-]{0,60}', label): raise ValueError('Invalid database label')
                 output = work / (label + '.sql')
                 with open(output, 'xb') as stream:
                     os.chmod(output, 0o600)
-                    run(['docker', 'exec', database['container'], 'sh', '-c', 'exec pg_dumpall -U "$POSTGRES_USER"'], stdout=stream)
+                    run(['docker', 'exec', database['container'], 'sh', '-c', 'exec pg_dumpall --no-unlogged-table-data -U "$POSTGRES_USER"'], stdout=stream)
                 manifest['databases'].append({'path': output.name, 'sha256': digest(output)})
             # The legacy labels budget remains an independent SQLite ledger.
             # Online backup includes committed WAL data without copying live files.

@@ -47,6 +47,13 @@ test('an envelope waits for its device, is handed out until acknowledged, and is
  assert.deepEqual(await rows(`SELECT action FROM rssd_audit WHERE "orgId"=$1 AND action LIKE 'relay%'`,f.owner.orgId),[]);
 });
 
+test('what waits is in the one unlogged table there is, so that no dump holds it, and its numbers are not lost with it',async()=>{
+ const kind=async name=>(await rows('SELECT relpersistence AS kind FROM pg_class WHERE oid=to_regclass($1)',name))[0]?.kind;
+ // Anything else in an unlogged table would be missing from the backups (rssd/backup.py) without anyone having said so.
+ assert.deepEqual(await rows(`SELECT relname AS name FROM pg_class WHERE relkind='r' AND relpersistence='u' AND relname LIKE 'rssd%' AND relnamespace='public'::regnamespace`),[{name:'rssd_relay_envelopes'}]);
+ assert.equal(await kind('rssd_relay_receipts'),'p');
+});
+
 test('a repeat of a waiting envelope is counted once; after it was acknowledged its number is forgotten',async()=>{
  const f=await start(),site=await f.site({relaySettings:{sendsPerMinute:3}}),{mac,phone,a,b}=await pair(f,site),id=messageId(),body=bytes(40);
  const first=await mac.send({to:b.id,id,ciphertext:body,expiresAt:iso(f.now()+DAY)});

@@ -69,7 +69,12 @@ Configuration is copied into every snapshot, so it must stay small.
 Do not include the backup state directory within any source directory. Article
 export requires the RSSD schema; enable it after installing the center migration.
 All Postiz databases and roles are dumped, including existing channel identities
-and receipts. Configuration is allowlisted. Article revisions are archived in
+and receipts. The contents of unlogged tables are left out
+(`--no-unlogged-table-data`). There is one such table, `rssd_relay_envelopes`:
+sealed messages that wait for a device, which are kept in no backup
+(`SITE-SERVICES.md`, The device relay). It is empty after a restore. Any other
+dump made of this database, by the host's own script or before a switch, needs
+the same option. Configuration is allowlisted. Article revisions are archived in
 incremental JSONL batches; media is content addressed. Every object is encrypted
 before upload. The recovery manifest records plaintext and ciphertext hashes.
 

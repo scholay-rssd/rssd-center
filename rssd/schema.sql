@@ -453,8 +453,14 @@ CREATE INDEX IF NOT EXISTS rssd_account_sessions_previous ON rssd_account_sessio
 -- The device relay (rssd/site-relay.cjs): an envelope waiting for one device of an account, sealed by another.
 -- `ciphertext` is the envelope's bytes as base64url, which the Center never reads. `size` is their number.
 -- A row goes when its device acknowledges it, when it expires, or with its device.
-CREATE TABLE IF NOT EXISTS rssd_relay_envelopes (
- seq BIGSERIAL PRIMARY KEY,"siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,"fromDeviceId" TEXT NOT NULL,"toDeviceId" TEXT NOT NULL,
+-- The table is UNLOGGED so that no backup holds an envelope: the dumps are made without the contents of such tables
+-- (rssd/BACKUP.md). Postgres empties it when it starts again after a crash. The sending device still has the message
+-- then, and sends it again.
+-- The numbers come from an ordinary sequence. A SERIAL column's own would be unlogged with the table and start from 1
+-- again after a crash, below what the devices were already given.
+CREATE SEQUENCE IF NOT EXISTS rssd_relay_receipts;
+CREATE UNLOGGED TABLE IF NOT EXISTS rssd_relay_envelopes (
+ seq BIGINT PRIMARY KEY DEFAULT nextval('rssd_relay_receipts'),"siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,"fromDeviceId" TEXT NOT NULL,"toDeviceId" TEXT NOT NULL,
  "messageId" TEXT NOT NULL,size INTEGER NOT NULL,ciphertext TEXT NOT NULL,expires BIGINT NOT NULL,
  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  UNIQUE ("siteId","accountId","fromDeviceId","messageId")
