@@ -73,3 +73,34 @@ test('outside an embedding window the page keeps its own switch and ignores them
   post({type:EMBED_THEME_MESSAGE,theme});
   expect(root.style.getPropertyValue('--accent')).toBe('');
 });
+
+test('?nav=hidden leaves only the panel and the tab remembers it; ?nav=full brings the sidebar back',async()=>{
+  const first=render(<RssdCenter nav="hidden" initialView="workspaces"/>);
+  await screen.findByRole('heading',{name:'工作空间'});
+  expect(screen.queryByRole('navigation',{name:'中心功能'})).toBeNull();
+  expect((first.container.querySelector('.cp-shell') as HTMLElement).dataset.nav).toBe('hidden');
+  first.unmount();
+  const second=render(<RssdCenter initialView="workspaces"/>);
+  await waitFor(()=>expect((second.container.querySelector('.cp-shell') as HTMLElement).dataset.nav).toBe('hidden'));
+  second.unmount();
+  render(<RssdCenter nav="full"/>);
+  await screen.findByRole('navigation',{name:'中心功能'});
+});
+
+test('the sidebar folds to icons and remembers it in this browser',async()=>{
+  localStorage.clear();
+  const first=render(<RssdCenter/>);
+  const shell=()=>document.querySelector('.cp-shell') as HTMLElement;
+  await screen.findByRole('navigation',{name:'中心功能'});
+  expect(shell().dataset.nav).toBeUndefined();
+  act(()=>{screen.getByRole('button',{name:'收起侧边栏'}).click();});
+  expect(shell().dataset.nav).toBe('ribbon');
+  // Every tab keeps its name for a pointer and a screen reader.
+  expect(screen.getByRole('button',{name:'工作空间'}).getAttribute('title')).toBe('工作空间');
+  first.unmount();
+  render(<RssdCenter/>);
+  await waitFor(()=>expect(shell().dataset.nav).toBe('ribbon'));
+  act(()=>{screen.getByRole('button',{name:'展开侧边栏'}).click();});
+  expect(shell().dataset.nav).toBeUndefined();
+  localStorage.clear();
+});

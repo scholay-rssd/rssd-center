@@ -17,6 +17,7 @@ import OverviewTab from "./OverviewTab";
 import { Drawer, Icon } from "./parts";
 import SampleAssistant, { type SampleTurn } from "./SampleAssistant";
 import { BrandMark, NavigationIcon, WorkspaceIcon } from "./PreviewIcons";
+import AppIcon from "../../components/Icon";
 import "./preview.css";
 
 const tabs: Array<[PreviewTab, string]> = [
@@ -33,13 +34,26 @@ export default function CenterPreview({
   initialTab = "overview",
   initialWorkspace,
   initialCalendarView,
+  navigation,
 }: {
   live?: LiveCenterActions;
+  /** Set by the window that shows this page: "hidden" leaves only the panel, "ribbon" starts on the icon-only sidebar. */
+  navigation?: "hidden" | "ribbon";
   initialTab?: PreviewTab;
   initialWorkspace?: string;
   /** The calendar's starting mode; the agenda starts today. */
   initialCalendarView?: CalendarView;
 }) {
+  // The icon-only sidebar: the reader's own choice, kept in this browser; a window that asks for it starts there.
+  const [ribbon, setRibbon] = useState(navigation === "ribbon");
+  useEffect(() => {
+    if (navigation) return;
+    try { setRibbon(localStorage.getItem("rssd-side") === "ribbon"); } catch { /* no storage: the full sidebar */ }
+  }, [navigation]);
+  const toggleRibbon = () => setRibbon((old) => {
+    try { localStorage.setItem("rssd-side", old ? "full" : "ribbon"); } catch { /* kept for this visit only */ }
+    return !old;
+  });
   const [data, setData] = useState(() => live?.data || createPreviewData()),
     [tab, setTab] = useState<PreviewTab>(initialTab);
   const [scope, setScope] = useState<string[]>(() =>
@@ -214,8 +228,8 @@ export default function CenterPreview({
     setNotice(tr("示例数据已重置。"));
   };
   return (
-    <main className="center-preview cp-shell">
-      <aside className="cp-side">
+    <main className="center-preview cp-shell" data-nav={navigation === "hidden" ? "hidden" : ribbon ? "ribbon" : undefined}>
+      {navigation !== "hidden" && <aside className="cp-side">
         <div className="cp-side-brand">
           <BrandMark />
           <span>
@@ -233,11 +247,12 @@ export default function CenterPreview({
                 <button
                   key={id}
                   aria-current={tab === id ? "page" : undefined}
+                  title={ribbon ? tr(label) : undefined}
                   onClick={() => changeTab(id)}
                 >
                   <NavigationIcon tab={id} />
-                  {tr(label)}
-                  {id === "demands" && <span>{demandCount("queued")}</span>}
+                  <span className="cp-side-label">{tr(label)}</span>
+                  {id === "demands" && <span className="cp-side-count">{demandCount("queued")}</span>}
                 </button>
               ))}
             </div>
@@ -289,13 +304,16 @@ export default function CenterPreview({
             </button>
           )}
           <div className="cp-side-tools">
+            <button className="cp-side-collapse" aria-pressed={ribbon} aria-label={tr(ribbon ? "展开侧边栏" : "收起侧边栏")} title={tr(ribbon ? "展开侧边栏" : "收起侧边栏")} onClick={toggleRibbon}>
+              <AppIcon name="panel-left" size={15} />
+            </button>
             {live?.tools}
             <button disabled={live?.loading} onClick={reset}>
               {tr(live ? (live.loading ? "读取中…" : "刷新") : "重置预览")}
             </button>
           </div>
         </div>
-      </aside>
+      </aside>}
       <div className="cp-main" data-tab={tab}>
       {live?.error&&<p role="alert" className="cp-notice">{live.error}</p>}
       {live?.execution && live.execution.notes.length > 0 && tab !== "legacy" && (

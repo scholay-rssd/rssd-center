@@ -4,6 +4,8 @@
 // site), and its section rules. A workspace is created here.
 import { useEffect, useState } from 'react';
 import { Drawer } from './view/center/preview/parts';
+import { WorkspaceIcon } from './view/center/preview/PreviewIcons';
+import Icon from './view/components/Icon';
 import type { RssdApi } from './api';
 import { WorkspacePolicy } from './configuration';
 import { VOICE_MODE_NAMES, voiceModeOf } from './persona-voice';
@@ -101,22 +103,22 @@ export function WorkspacesBoard({ api, registry, overview = null, reload, onGoal
       <button className="cp-primary" disabled={busy} onClick={() => setCreating(true)}>新建工作空间</button></div>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     {notice && <p role="status" className="cp-notice">{notice}</p>}
-    {!active && <div className="cp-table-wrap">
-      <table className="cp-demands-table" aria-label="工作空间">
-        <thead><tr><th>工作空间</th><th>栏目</th><th className="cp-fit">本周期交稿</th><th className="cp-fit">待领取</th><th className="cp-fit">进行中</th><th className="cp-fit">待处理</th><th className="cp-fit">作品</th><th className="cp-fit">操作</th></tr></thead>
-        <tbody>{registry.map(w => {
-          const state = standing(overview, w.id), figure = (n: number | string) => overview ? n : '…';
-          return <tr key={w.id}>
-            <td><button className="cp-task-title" onClick={() => { setSelected(w.id); setRules(false); setNotice(''); }}>{w.name}</button><small>{w.id}{w.siteId ? ' · ' + w.siteId : ''}{w.writable === false ? ' · 迁移核对中' : ''}</small></td>
-            <td>{w.sections.length} 个<small>{w.sections.map((s: Row) => s.name).join(' · ')}</small></td>
-            <td>{overview ? (state.target ? <div className="cp-progress"><progress value={state.completed} max={Math.max(1, state.target)} /><span>{state.completed} / {state.target}</span></div> : <span className="cp-muted">未设目标</span>) : '…'}</td>
-            <td>{figure(state.queued)}</td><td>{figure(state.claimed)}</td>
-            <td>{state.blocked > 0 ? <span className="cp-state cp-blocked">{state.blocked}</span> : figure(0)}</td>
-            <td>{figure(count(state.works))}</td>
-            <td><span className="ca-row-actions"><button className="cp-text-button" onClick={() => { setSelected(w.id); setRules(false); setNotice(''); }}>看板</button><button className="cp-text-button" onClick={() => { setSelected(w.id); setRules(true); setNotice(''); }}>栏目规则</button></span></td>
-          </tr>;
-        })}</tbody>
-      </table>
+    {!active && <div className="ca-cards" aria-label="工作空间">
+      {registry.map(w => {
+        const state = standing(overview, w.id), figure = (n: number | string) => overview ? n : '…', open = (rules: boolean) => { setSelected(w.id); setRules(rules); setNotice(''); };
+        return <article className="ca-item" key={w.id}>
+          <header className="ca-item-head"><WorkspaceIcon workspaceId={w.id} name={w.name} size={36} />
+            <div><button className="ca-item-title" onClick={() => open(false)}>{w.name}</button><small>{w.id}{w.siteId ? ' · ' + w.siteId : ''}</small></div>
+            {w.writable === false && <span className="cp-state">迁移核对中</span>}</header>
+          <ul className="ca-chips" aria-label="栏目">{w.sections.map((s: Row) => <li className="ca-chip" key={s.id}>{s.name}</li>)}</ul>
+          {overview && (state.target ? <div className="cp-progress" aria-label="本周期交稿"><progress value={state.completed} max={Math.max(1, state.target)} /><span>{state.completed} / {state.target}</span></div> : <span className="ca-meta"><Icon name="circle" size={13} />未设生产目标</span>)}
+          <dl className="ca-figures">
+            <div><dt>待领取</dt><dd>{figure(state.queued)}</dd></div><div><dt>进行中</dt><dd>{figure(state.claimed)}</dd></div>
+            <div><dt>待处理</dt><dd className={state.blocked > 0 ? 'ca-figure-alert' : undefined}>{figure(state.blocked)}</dd></div><div><dt>作品</dt><dd>{figure(count(state.works))}</dd></div>
+          </dl>
+          <footer className="ca-item-foot"><span className="ca-row-actions"><button className="cp-text-button" onClick={() => open(false)}>看板</button><button className="cp-text-button" onClick={() => open(true)}>栏目规则</button></span></footer>
+        </article>;
+      })}
       {!registry.length && <div className="cp-empty"><h3>还没有工作空间</h3></div>}
     </div>}
     {active && <>

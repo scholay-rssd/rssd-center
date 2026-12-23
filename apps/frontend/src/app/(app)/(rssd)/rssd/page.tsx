@@ -7,5 +7,5 @@ export default async function RssdPage({searchParams}: {searchParams: Promise<Re
   // A window that embeds the Center (?embed=) names its own light/dark in ?mode=; elsewhere the cookie decides.
   const asked = text(query.embed) && ['light', 'dark'].includes(text(query.mode) || '') ? text(query.mode) : undefined;
   const mode = (asked || (await cookies()).get('mode')?.value) === 'light' ? 'light' : 'dark';
-  return <RssdCenter key={JSON.stringify([query.tab,query.view,query.workspaceId,query.calendar])} initialCalendar={text(query.calendar)} initialTab={text(query.tab)} initialView={text(query.view)} initialWorkspace={text(query.workspaceId)} initialMode={mode} accountsAdded={Boolean(text(query.added))} embed={text(query.embed)}/>;
+  return <RssdCenter key={JSON.stringify([query.tab,query.view,query.workspaceId,query.calendar])} initialCalendar={text(query.calendar)} initialTab={text(query.tab)} initialView={text(query.view)} initialWorkspace={text(query.workspaceId)} initialMode={mode} accountsAdded={Boolean(text(query.added))} embed={text(query.embed)} nav={text(query.nav)}/>;
 }

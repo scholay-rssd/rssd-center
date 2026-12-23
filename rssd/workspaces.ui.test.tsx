@@ -24,9 +24,11 @@ afterEach(cleanup);
 test('the list shows where each workspace stands, and one workspace opens as its own board',async()=>{
   const f=center(),goals:string[]=[];
   render(<WorkspacesBoard api={f.api} registry={[one,two]} overview={overview} reload={async()=>{}} onGoals={id=>goals.push(id)}/>);
-  const row=(name:string)=>screen.getByRole('button',{name}).closest('tr') as HTMLElement;
-  expect(Array.from(row('One').querySelectorAll('td')).slice(2,7).map(td=>td.textContent)).toEqual(['4 / 6','5','2','1','1,234']);
-  expect(row('Two').textContent).toContain('未设目标');
+  const row=(name:string)=>screen.getByRole('button',{name}).closest('article') as HTMLElement;
+  expect(row('One').querySelector('.cp-progress')!.textContent).toBe('4 / 6');
+  expect(Array.from(row('One').querySelectorAll('dd')).map(dd=>dd.textContent)).toEqual(['5','2','1','1,234']);
+  expect(Array.from(row('One').querySelectorAll('.ca-chip')).map(c=>c.textContent)).toEqual(['Methods','Notes']);
+  expect(row('Two').textContent).toContain('未设生产目标');
   // Nothing is read for a workspace until it is opened.
   expect(f.calls).toEqual([]);
   fireEvent.click(screen.getByRole('button',{name:'One'}));
@@ -45,7 +47,7 @@ test('the list shows where each workspace stands, and one workspace opens as its
   fireEvent.click(screen.getByRole('button',{name:'栏目规则'}));
   expect(screen.getByText('Rules of One')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'返回工作空间列表'}));
-  expect(screen.getByRole('table',{name:'工作空间'})).toBeTruthy();
+  expect(document.querySelector('.ca-cards[aria-label="工作空间"]')).toBeTruthy();
 });
 
 test('a workspace without a site reads no site figures, and a part that fails does not hide the rest',async()=>{

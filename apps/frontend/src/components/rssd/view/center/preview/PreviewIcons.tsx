@@ -5,9 +5,12 @@ import { platformImage, siteImage } from "./assets";
 export function WorkspaceIcon({
   workspaceId,
   size = 28,
+  name,
 }: {
   workspaceId: string;
   size?: number;
+  /** Shown as a one-letter tile when the workspace has no image. */
+  name?: string;
 }) {
   const src = siteImage(workspaceId);
   return (
@@ -18,9 +21,20 @@ export function WorkspaceIcon({
     >
       {src ? (
         <img src={src} alt="" draggable={false} />
+      ) : name ? (
+        <b className="cp-brand-letter" style={{ fontSize: Math.round(size * 0.46) }}>{Array.from(name.trim())[0]}</b>
       ) : (
         <AppIcon name="globe" size={size - 8} />
       )}
+    </span>
+  );
+}
+
+/** A one-letter tile for something with a name and no mark: a platform, a board, a persona. */
+export function LetterTile({ name, size = 28 }: { name: string; size?: number }) {
+  return (
+    <span className="cp-brand cp-letter-tile" style={{ width: size, height: size }} aria-hidden="true">
+      <b className="cp-brand-letter" style={{ fontSize: Math.round(size * 0.46) }}>{Array.from(name.trim())[0] || "·"}</b>
     </span>
   );
 }

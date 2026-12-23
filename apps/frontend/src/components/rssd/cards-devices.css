@@ -1,0 +1,51 @@
+/* Cards for 设置 → 运行状况 (health.tsx), 插件与设备 (plugins-devices.tsx) and 设置 → 执行设备 (settings.tsx).
+   The shared card rules (.ca-cards, .ca-item …) are in center-admin.css; only what these three pages add is here. */
+.rssd-desktop ul.ca-cards{padding:0;list-style:none}
+.rssd-desktop .cd-mark{padding:0}
+.rssd-desktop .cd-lines{display:grid;gap:5px;min-width:0}
+.rssd-desktop .cd-lines .ca-meta{align-items:flex-start;line-height:1.5;overflow-wrap:anywhere}
+.rssd-desktop .cd-lines .ca-meta svg{margin-top:2px}
+.rssd-desktop .cd-lines .ca-meta strong{font-weight:600;color:var(--ink)}
+.rssd-desktop .cd-lines code{font:12px var(--mono)}
+.rssd-desktop .ca-item .cp-state.ca-state-attention{color:var(--cp-accent)}
+.rssd-desktop .ca-item-foot.cd-foot-meta{gap:4px 16px}
+
+/* 运行状况: the figures row. Each of 需求 and 发布 carries its counts by state. */
+.rssd-desktop .cd-facts .ca-figures{gap:4px 16px}
+.rssd-desktop .cd-facts .ca-figures dt{font-size:11px}
+.rssd-desktop .cd-facts .ca-figures dd{font-size:17px;letter-spacing:-0.02em}
+.rssd-desktop .cd-facts dd.cd-fact-empty{font-size:13px;font-weight:400;letter-spacing:0;color:var(--muted)}
+.rssd-desktop .cd-facts dd .cd-alert{color:var(--danger)}
+
+/* 运行状况: devices beside the backup card. */
+.rssd-desktop .cd-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,320px);gap:14px 28px;align-items:start;margin:0 0 6px}
+.rssd-desktop .cd-split>div>.ca-subheading{margin-top:0}
+.rssd-desktop .cd-split .ca-note{margin:10px 0 0}
+@media(max-width:900px){.rssd-desktop .cd-split{grid-template-columns:minmax(0,1fr)}}
+.rssd-desktop .cd-workers{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;margin:0;padding:0;list-style:none}
+.rssd-desktop .cd-worker{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:3px 8px;padding:9px 12px;border:1px solid var(--cp-line);border-radius:8px;background:var(--cp-surface)}
+.rssd-desktop .cd-worker strong{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rssd-desktop .cd-worker .ca-meta{grid-column:2/-1;font-size:11.5px}
+.rssd-desktop .cd-worker-state{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.rssd-desktop .cd-dot{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--muted);box-sizing:border-box}
+.rssd-desktop .cd-worker[data-online="true"] .cd-dot{border-color:var(--cp-accent);background:var(--cp-accent)}
+.rssd-desktop .cd-worker[data-online="false"] strong{color:var(--ink-2)}
+
+/* 运行状况: connectors. One that needs a look is outlined and says why. */
+.rssd-desktop .cd-connectors{--ca-card-min:280px}
+.rssd-desktop .cd-connectors .ca-item-head small{white-space:normal;overflow-wrap:anywhere}
+.rssd-desktop .ca-item.cd-attention{border-color:color-mix(in srgb,var(--danger) 45%,var(--cp-line))}
+.rssd-desktop .ca-item.cd-attention .cp-state.ca-state-attention{color:var(--danger);font-weight:600}
+.rssd-desktop .ca-item.cd-attention .cp-state.ca-state-attention:before{background:currentColor}
+.rssd-desktop .ca-item .cd-reason{padding:6px 10px;border-left:2px solid var(--danger);font-size:12px;line-height:1.55;color:var(--ink-2);overflow-wrap:anywhere}
+.rssd-desktop .cd-config{flex-wrap:nowrap;align-items:flex-start;gap:6px;font-size:11.5px;line-height:1.55;overflow-wrap:anywhere}
+.rssd-desktop .cd-config svg{flex:none;margin-top:2px}
+.rssd-desktop .cd-config span{min-width:0}
+.rssd-desktop .cd-checked{margin-top:14px}
+
+/* 插件与设备 and 设置 → 执行设备: device cards. */
+.rssd-desktop .cd-devices{--ca-card-min:270px}
+.rssd-desktop .cd-devices .ca-item[data-revoked="true"]{background:none}
+.rssd-desktop .cd-devices .ca-item[data-revoked="true"] :is(h3,.cd-mark){opacity:.6}
+.rssd-desktop .cd-devices+p{margin:-8px 0 22px}
+.rssd-desktop .cd-devices .ca-item-head small{white-space:normal;overflow-wrap:anywhere}

@@ -7,11 +7,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import type { RssdApi } from './api';
 import { Loading } from './view/center/preview/parts';
+import Icon from './view/components/Icon';
+import { DEVICE_KINDS as KINDS, DeviceMark } from './device-mark';
 import './center-admin.css';
+import './cards-devices.css';
 
 type Row = Record<string, any>;
 const PLUGIN_REPOSITORY = 'scholay-rssd/rssd-obsidian', CORE_REPOSITORY = 'scholay-rssd/rssd';
-const KINDS: Record<string, string> = { obsidian: 'Obsidian 插件', desktop: '桌面端', headless: '无头执行端' };
 const PLATFORMS: Record<string, string> = { desktop: '桌面版', mobile: '移动版' };
 const when = (value?: string) => value ? new Date(value).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const day = (value?: string) => value ? new Date(value).toLocaleDateString('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
@@ -68,22 +70,20 @@ export function PluginsDevices({ api }: { api: RssdApi }) {
         <div><dt>未上报</dt><dd>{silent}</dd><small>旧版插件、桌面端和无头执行端还不上报版本</small></div>
       </dl>
       <h3 className="ca-subheading">设备</h3>
-      {devices.length ? <div className="cp-table-wrap">
-        <table className="cp-demands-table ca-plugin-devices" aria-label="设备">
-          <thead><tr><th>设备</th><th>运行</th><th className="cp-fit">版本</th><th className="cp-fit">上报时间</th><th className="cp-fit">最后心跳</th></tr></thead>
-          <tbody>{devices.map(device => {
-            const client = device.client, standing = client?.kind === 'obsidian' ? pluginStanding(client.version, latest) : '';
-            return <tr key={device.id}>
-              <td><strong>{device.name}</strong></td>
-              <td>{client ? <>{KINDS[client.kind] || client.kind}{client.platform && <small>{PLATFORMS[client.platform]}{client.app ? ` · Obsidian ${client.app}` : ''}</small>}</> : <span className="ca-note">未上报</span>}</td>
-              <td>{client ? <><strong>{client.version}</strong>{standing && <span className={'cp-state' + (standing === '最新' ? '' : ' ca-state-attention')}>{standing}</span>}</>
-                : device.details?.version ? device.details.version : '—'}</td>
-              <td><time>{when(client?.reportedAt)}</time></td>
-              <td><time>{when(device.heartbeatAt)}</time></td>
-            </tr>;
-          })}</tbody>
-        </table>
-      </div> : <div className="cp-empty"><h3>尚未连接设备</h3><p>在 Obsidian、桌面端或无头执行端登录中心后，设备会出现在这里。</p></div>}
+      {devices.length ? <ul className="ca-cards cd-devices" aria-label="设备">{devices.map(device => {
+        const client = device.client, standing = client?.kind === 'obsidian' ? pluginStanding(client.version, latest) : '';
+        const version = client ? client.version : device.details?.version || '';
+        return <li className="ca-item" key={device.id}>
+          <header className="ca-item-head"><DeviceMark kind={client?.kind} />
+            <div><h3>{device.name}</h3><small>{client ? [KINDS[client.kind] || client.kind, client.platform && (PLATFORMS[client.platform] || client.platform), client.app && `Obsidian ${client.app}`].filter(Boolean).join(' · ') : '程序未上报'}</small></div>
+            {client ? standing && <span className={'cp-state' + (standing === '最新' ? '' : ' ca-state-attention')}>{standing}</span> : <span className="cp-state">未上报</span>}</header>
+          <div className="cd-lines"><span className="ca-meta"><Icon name="tag" size={13} /><span>版本 {version ? <strong>{version}</strong> : '—'}</span></span></div>
+          <footer className="ca-item-foot cd-foot-meta">
+            <span className="ca-meta"><Icon name="arrow-up" size={13} />上报 <time>{when(client?.reportedAt)}</time></span>
+            <span className="ca-meta"><Icon name="clock" size={13} />心跳 <time>{when(device.heartbeatAt)}</time></span>
+          </footer>
+        </li>;
+      })}</ul> : <div className="cp-empty"><h3>尚未连接设备</h3><p>在 Obsidian、桌面端或无头执行端登录中心后，设备会出现在这里。</p></div>}
       <h3 className="ca-subheading">已发布的插件版本</h3>
       {history.releases.length ? <div className="cp-table-wrap">
         <table className="cp-demands-table ca-plugin-releases" aria-label="已发布的插件版本">

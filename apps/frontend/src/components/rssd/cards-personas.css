@@ -1,0 +1,15 @@
+/* The persona library (persona-voice.tsx): one card per persona, on the shared .ca-cards / .ca-item rules. */
+.rssd-desktop .pv-cards{--ca-card-min:320px}
+.rssd-desktop .pv-cards:empty{display:none}
+.rssd-desktop .pv-card .pv-core{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.rssd-desktop .pv-card .pv-uses{display:grid;gap:7px;min-width:0}
+.rssd-desktop .pv-card .ca-chips>li:not(.ca-chip){display:flex;min-width:0}
+.rssd-desktop .pv-card .ca-chip>span:last-child{overflow:hidden;text-overflow:ellipsis}
+.rssd-desktop .pv-card .ca-chip .cp-brand{flex:none;border-radius:3px}
+.rssd-desktop .pv-card .ca-chip .cp-brand-letter{font-size:9px}
+.rssd-desktop .pv-card button.pv-more{background:none;font:inherit;font-size:11.5px;color:var(--muted);cursor:pointer}
+.rssd-desktop .pv-card button.pv-more:hover,.rssd-desktop .pv-card button.pv-more:focus-visible{color:var(--ink)}
+.rssd-desktop .pv-card .ca-figures dd>span{margin-left:3px;font-size:11px;font-weight:400;letter-spacing:0;color:var(--muted)}
+.rssd-desktop .pv-card .ca-item-foot>.ca-meta{overflow:hidden;white-space:nowrap}
+.rssd-desktop .pv-card.pv-retired :is(.ca-item-head h3,.pv-core){color:var(--muted)}
+.rssd-desktop .pv-card.pv-retired .cp-brand{opacity:.55}

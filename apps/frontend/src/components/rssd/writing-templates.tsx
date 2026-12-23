@@ -8,7 +8,10 @@
 import { useEffect, useState } from 'react';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { Drawer, Loading } from './view/center/preview/parts';
+import { WorkspaceIcon } from './view/center/preview/PreviewIcons';
+import Icon from './view/components/Icon';
 import './center-admin.css';
+import './cards-tables.css';
 
 type Row = Record<string, any>;
 const SOURCE_MODES: Record<string, string> = { 'actual-object': '实物或原始图片', 'source-or-illustration': '来源图片或示意图' };
@@ -26,6 +29,8 @@ export function pictureRule(images: Row | undefined): string {
     images.altMin && images.altMax ? `替代文字 ${images.altMin}–${images.altMax} 字` : '',
   ].filter(Boolean).join('；');
 }
+/** A section rule longer than this is folded behind a disclosure. */
+const LONG_RULE = 140;
 const deliveryText = (delivery: Row | undefined) => delivery
   ? [delivery.format + ' v' + delivery.version, delivery.captions ? '写图注' : '', delivery.altLength ? '检查替代文字长度' : ''].filter(Boolean).join(' · ')
   : '—';
@@ -52,8 +57,9 @@ export function WritingTemplates({ registry }: { registry: Row[] }) {
   const name = (w: Row) => mine.get(w.workspaceId)?.name || w.name;
   const rules = (sectionId: string) => String(mine.get(space?.workspaceId)?.sections?.find((s: Row) => s.id === sectionId)?.policy?.instructions || '').trim();
   const skill = skills.get(skillId);
-  const skillButtons = (ids: string[] = []) => ids.map(id =>
-    <button key={id} onClick={() => setSkillId(id)} disabled={!skills.has(id)}>{id}<small>{skills.get(id)?.version || '目录里没有'}</small></button>);
+  const skillButtons = (ids: string[] = []) => <div className="ct-skills">{ids.map(id =>
+    <button key={id} onClick={() => setSkillId(id)} disabled={!skills.has(id)}>{id}<small>{skills.get(id)?.version || '目录里没有'}</small></button>)}</div>;
+  const elements = (items: string[] = []) => <ul className="ct-elements">{items.map(e => <li key={e}>{e}</li>)}</ul>;
   const source = catalog?.source;
   return <section aria-label="写作模板">
     <div className="cp-section-heading"><div><h2>写作模板</h2><p>每个栏目写手实际拿到的要求：中心的栏目规则，加上已发布的写作默认值。这里只读；写作默认值在 rssd 仓库修改后发布，栏目规则在工作空间里修改。</p></div>
@@ -68,27 +74,29 @@ export function WritingTemplates({ registry }: { registry: Row[] }) {
       </dl>
       <div className="cp-filter-row">
         <div className="cp-state-filters" role="group" aria-label="工作空间">
-          {spaces.map(w => <button key={w.workspaceId} aria-pressed={w === space} onClick={() => setChosen(w.workspaceId)}>{name(w)}</button>)}
+          {spaces.map(w => <button key={w.workspaceId} className="ct-tab" aria-pressed={w === space} onClick={() => setChosen(w.workspaceId)}><WorkspaceIcon workspaceId={w.workspaceId} name={name(w)} size={18} />{name(w)}</button>)}
         </div>
       </div>
       {!space && <div className="cp-empty"><h3>这个账号的工作空间都不在写作默认值里</h3><p>写作默认值里只有启用了写作的栏目。</p></div>}
-      {space && <div className="ca-templates">
+      {space && <div className="ct-templates">
         {space.sections.map((s: Row) => {
-          const own = rules(s.id);
-          return <article key={s.id} className="ca-template" aria-label={s.name}>
-            <header><h3>{s.name}</h3><small>{s.id} · {MODES[s.mode] || s.mode} · {s.familyId}</small></header>
-            <dl>
-              <div><dt>栏目范围</dt><dd>{s.scope}</dd></div>
-              <div><dt>{s.note ? '长文要素' : '必备要素'}</dt><dd><ul>{(s.requiredElements || []).map((e: string) => <li key={e}>{e}</li>)}</ul></dd></div>
-              <div><dt>配图</dt><dd>{pictureRule(s.images)}</dd></div>
-              <div><dt>栏目规则</dt><dd>{own ? <p className="ca-template-text">{own}</p> : <span className="ca-note">中心没有为这个栏目另写规则。</span>}</dd></div>
-              <div><dt>{s.note ? '长文 Skills' : 'Skills'}</dt><dd className="ca-template-skills">{skillButtons(s.skillIds)}</dd></div>
-              {s.note && <>
-                <div><dt>笔记要素</dt><dd><ul>{(s.note.requiredElements || []).map((e: string) => <li key={e}>{e}</li>)}</ul></dd></div>
-                <div><dt>笔记 Skills</dt><dd className="ca-template-skills">{skillButtons(s.note.skillIds)}</dd></div>
-              </>}
-              <div><dt>交付格式</dt><dd>{deliveryText(s.delivery)}{(s.referencePaths || []).length > 0 && <small>参考：{s.referencePaths.join('、')}</small>}</dd></div>
-            </dl>
+          const own = rules(s.id), long = own.length > LONG_RULE || own.split('\n').length > 3;
+          return <article key={s.id} className="ca-item ct-template" aria-label={s.name}>
+            <header className="ca-item-head"><div><h3>{s.name}</h3><small>{s.id} · {MODES[s.mode] || s.mode}</small></div>
+              <span className="ca-chip" title="栏目类型"><Icon name="folder" size={12} />{s.familyId}</span></header>
+            <p>{s.scope}</p>
+            <section><h4>{s.note ? '长文要素' : '必备要素'}</h4>{elements(s.requiredElements)}</section>
+            {s.note && <section><h4>笔记要素</h4>{elements(s.note.requiredElements)}</section>}
+            <div className="ct-metas">
+              <span className="ca-meta" title="配图"><Icon name="image" size={13} /><span>{pictureRule(s.images)}</span></span>
+              <span className="ca-meta" title="交付格式"><Icon name="file" size={13} /><span>{deliveryText(s.delivery)}</span></span>
+              {(s.referencePaths || []).length > 0 && <span className="ca-meta" title="参考"><Icon name="bookmark" size={13} /><span>参考：{s.referencePaths.join('、')}</span></span>}
+            </div>
+            <section><h4>{s.note ? '长文 Skills' : 'Skills'}</h4>{skillButtons(s.skillIds)}</section>
+            {s.note && <section><h4>笔记 Skills</h4>{skillButtons(s.note.skillIds)}</section>}
+            {long
+              ? <details className="ct-rules"><summary><Icon name="chevron-right" size={13} />栏目规则<small>{own.length} 字</small></summary><p className="ct-rule-text">{own}</p></details>
+              : <section><h4>栏目规则</h4>{own ? <p className="ct-rule-text">{own}</p> : <span className="ca-note">中心没有为这个栏目另写规则。</span>}</section>}
           </article>;
         })}
       </div>}

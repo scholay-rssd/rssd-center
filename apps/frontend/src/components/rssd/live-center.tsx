@@ -12,7 +12,7 @@ import { emptyLiveCenter, mapLiveCenter } from './view/center/preview/mapLive';
 import { addDays, dayKey, monday, type PreviewDemand, type PreviewDestination, type PreviewPublication, type PreviewTab } from './view/center/preview/model';
 import { useRssdApi } from './api';
 import { type Mode, useShellMode } from './mode';
-import { useEmbed } from './embed';
+import { useEmbed, useNavigation } from './embed';
 import { WorksPanel, type DemandSource } from './works';
 import { SettingsPanel, type SettingsSection } from './settings';
 import { WorkspacesBoard } from './workspaces';
@@ -41,8 +41,8 @@ const movedTabs: Record<string, { view: PreviewTab; section?: SettingsSection; o
 };
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function RssdCenter({ initialTab, initialView, initialWorkspace, initialMode = 'dark', accountsAdded, embed: embedRequest, initialCalendar }: { initialTab?: string; initialView?: string; initialWorkspace?: string; initialMode?: Mode; /** Set when the browser has just returned from a platform's sign-in page. */ accountsAdded?: boolean; /** ?embed=: the application this page is shown inside (embed.ts). */ embed?: string; /** ?calendar=: the calendar's starting mode. */ initialCalendar?: string } = {}) {
-  const api = useRssdApi(), [mode, toggleMode] = useShellMode(initialMode), embed = useEmbed(embedRequest);
+export function RssdCenter({ initialTab, initialView, initialWorkspace, initialMode = 'dark', accountsAdded, embed: embedRequest, nav, initialCalendar }: { initialTab?: string; initialView?: string; initialWorkspace?: string; initialMode?: Mode; /** Set when the browser has just returned from a platform's sign-in page. */ accountsAdded?: boolean; /** ?embed=: the application this page is shown inside (embed.ts). */ embed?: string; /** ?nav=hidden|ribbon|full: how much navigation the page draws (embed.ts). */ nav?: string; /** ?calendar=: the calendar's starting mode. */ initialCalendar?: string } = {}) {
+  const api = useRssdApi(), [mode, toggleMode] = useShellMode(initialMode), embed = useEmbed(embedRequest), navigation = useNavigation(nav);
   const moved = movedTabs[initialTab || ''];
   const view: PreviewTab = moved?.view || (views.includes(initialView as PreviewTab) ? initialView as PreviewTab : 'overview');
   // Each kind of Center data loads on its own, so moving the calendar or searching does not re-read the rest.
@@ -143,7 +143,7 @@ export function RssdCenter({ initialTab, initialView, initialWorkspace, initialM
   </>;
   // Embedded, the page takes the window's colours and leaves light/dark to it.
   return <div className="rssd-desktop" data-mode={mode} data-embed={embed.host || undefined} style={embed.variables as CSSProperties}>
-    <CenterPreview initialTab={view} initialWorkspace={initialWorkspace} initialCalendarView={calendarViews.includes(initialCalendar as CalendarView) ? initialCalendar as CalendarView : undefined} live={{
+    <CenterPreview navigation={navigation} initialTab={view} initialWorkspace={initialWorkspace} initialCalendarView={calendarViews.includes(initialCalendar as CalendarView) ? initialCalendar as CalendarView : undefined} live={{
       data: mapped.data, loading: busy > 0, pending: reading, error: error || mapped.error, refresh: () => void refresh(), updateDemand, manage, schedule, retry, overlays,
       tools: embed.host ? undefined : <button onClick={toggleMode}>{mode === 'dark' ? '浅色' : '深色'}</button>,
       newDemand: base ? () => setOverlay({ kind: 'demand' }) : undefined, releaseDemand, cancelDemand,

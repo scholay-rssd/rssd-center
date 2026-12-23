@@ -2,6 +2,9 @@
 // The owner's side of persona voices (rssd/MOUNTS.md): the persona board with the library, and in a section's
 // rules how a new work gets the persona that writes it and whose name signs it.
 import {useCallback,useEffect,useState} from 'react';
+import Icon from './view/components/Icon';
+import {LetterTile,WorkspaceIcon} from './view/center/preview/PreviewIcons';
+import './cards-personas.css';
 type Row=Record<string,any>;
 type Api=(path:string,method?:string,data?:unknown)=>Promise<any>;
 const message=(error:unknown)=>error instanceof Error?error.message:String(error);
@@ -84,23 +87,31 @@ export function uploadBatches(personas:Row[],{count=30,bytes=80000}:{count?:numb
 
 const readText=(file:Blob)=>new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(reader.error);reader.readAsText(file);});
 
-/** The sections that name a persona, by the persona's ID. */
+/** One section that uses a persona. */
+type Use={key:string;workspaceId:string;workspace:string;section:string};
+/** The sections that name a persona, by the persona's ID, and those that take every persona in use. */
 function usedBy(registry:Row[]){
-  const map=new Map<string,string[]>();
+  const map=new Map<string,Use[]>(),all:Use[]=[];
   for(const workspace of registry)for(const section of workspace.sections||[]){
     const voice=section.policy?.voice;if(!voice)continue;
-    const where=workspace.name+' / '+section.name;
+    const where:Use={key:workspace.id+'/'+section.id,workspaceId:workspace.id,workspace:workspace.name,section:section.name};
     const ids=voice.mode==='fixed'?[voice.persona]:[...(Array.isArray(voice.range)?voice.range:[]),...(voice.fallback?[voice.fallback]:[])];
     for(const id of new Set(ids))map.set(id,[...(map.get(id)||[]),where]);
+    if(voice.mode!=='fixed'&&(voice.range==null||voice.range==='all'))all.push(where);
   }
-  const all=registry.flatMap(w=>(w.sections||[]).filter((s:Row)=>s.policy?.voice&&s.policy.voice.mode!=='fixed'&&(s.policy.voice.range==null||s.policy.voice.range==='all')).map((s:Row)=>w.name+' / '+s.name));
   return {named:map,all};
 }
+
+/** How many sections a card lists before the rest fold behind "+N". */
+const SHOWN_SECTIONS=6;
 
 /** Settings → persona library: what the Center keeps, uploading the file `rssd center personas-export` writes, retiring. */
 export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
   const {personas,error:loadError,reload}=usePersonaLibrary(api);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  // The cards whose full list of sections is open.
+  const [open,setOpen]=useState<Set<string>>(new Set());
+  const toggle=(id:string)=>setOpen(current=>{const next=new Set(current);if(!next.delete(id))next.add(id);return next;});
   // How much each persona was used. The library is still shown when this cannot be read.
   const [usage,setUsage]=useState<{days:number;by:Map<string,Row>}|null>(null),[usageError,setUsageError]=useState('');
   const loadUsage=useCallback(()=>api('/mounts/personas/usage').then((result:Row)=>{setUsage({days:result.days,by:new Map((result.usage||[]).map((row:Row)=>[row.id,row]))});setUsageError('');}).catch(e=>setUsageError(message(e))),[api]);
@@ -138,24 +149,37 @@ export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
       <div><dt>正在写</dt><dd>{total('writing')}</dd><small>已认领、尚未交稿的作品</small></div>
       <div><dt>从未用过</dt><dd>{active.filter(row=>!usage.by.has(row.id)).length}</dd><small>在用但还没写过作品的人格</small></div>
     </dl>}
-    <div className="cp-table-wrap">
-      <table className="cp-demands-table">
-        <thead><tr><th>人格</th><th className="cp-fit">署名</th><th className="cp-fit">当前版本</th><th>使用的栏目</th><th>使用情况</th><th className="cp-fit">状态</th><th className="cp-fit">操作</th></tr></thead>
-        <tbody>{(personas||[]).map(row=><tr key={row.id}>
-          <td><strong>{row.id}</strong><small>{row.summary?.core}</small></td>
-          <td>{row.founder?.name}</td>
-          <td>{row.revision}{row.revisions?.length>1&&<small>共 {row.revisions.length} 个版本</small>}</td>
-          <td>{[...(named.get(row.id)||[]),...(row.active?all:[])].join('、')||'—'}</td>
-          <td>{usage&&(usage.by.has(row.id)
-            ?<>已写 {usage.by.get(row.id)!.completed} 篇{usage.by.get(row.id)!.writing>0&&` · 在写 ${usage.by.get(row.id)!.writing} 篇`}<small>近 {usage.days} 天 {usage.by.get(row.id)!.recent} 篇 · 最近 {day(usage.by.get(row.id)!.lastUsedAt)}</small></>
-            :<span className="cp-muted">尚未使用</span>)}</td>
-          <td><span className="cp-state">{row.active?'在用':'已停用'}</span></td>
-          <td><button className="cp-text-button" disabled={busy} onClick={()=>void retire(row,row.active)}>{row.active?'停用':'恢复'}</button></td>
-        </tr>)}</tbody>
-      </table>
-      {personas&&!personas.length&&!loadError&&<div className="cp-empty"><h3>人格库是空的</h3><p>上传 personas-export 生成的文件后，人格会出现在这里。</p></div>}
-      {!personas&&<div className="cp-empty"><h3>正在读取…</h3></div>}
+    <div className="ca-cards pv-cards" aria-label="人格">
+      {(personas||[]).map(row=>{
+        // A section that names the persona and also takes every persona is listed once.
+        const uses=[...(named.get(row.id)||[]),...(row.active?all:[])].filter((use,i,list)=>list.findIndex(other=>other.key===use.key)===i);
+        const shown=open.has(row.id)?uses:uses.slice(0,SHOWN_SECTIONS),hidden=uses.length-shown.length;
+        const used=usage?.by.get(row.id),name=row.founder?.name||row.id;
+        return <article className={'ca-item pv-card'+(row.active?'':' pv-retired')} key={row.id} aria-label={row.id}>
+          <header className="ca-item-head"><LetterTile name={name} size={36}/>
+            <div><h3 title="署名">{name}</h3><small>{row.id}</small></div>
+            <span className="cp-state">{row.active?'在用':'已停用'}</span></header>
+          {row.summary?.core&&<p className="pv-core" title={row.summary.core}>{row.summary.core}</p>}
+          <div className="pv-uses"><span className="ca-meta"><Icon name="folder" size={13}/>使用的栏目{uses.length>0&&' '+uses.length}</span>
+            {uses.length?<ul className="ca-chips" aria-label="使用的栏目">
+              {shown.map(use=><li className="ca-chip" key={use.key} title={use.workspace+' / '+use.section}><WorkspaceIcon workspaceId={use.workspaceId} name={use.workspace} size={14}/><span>{use.workspace+' / '+use.section}</span></li>)}
+              {(hidden>0||uses.length>SHOWN_SECTIONS)&&<li><button className="ca-chip pv-more" aria-expanded={open.has(row.id)} title={uses.slice(SHOWN_SECTIONS).map(use=>use.workspace+' / '+use.section).join('、')} onClick={()=>toggle(row.id)}>{hidden>0?'+'+hidden:'收起'}</button></li>}
+            </ul>:<span className="cp-muted">—</span>}</div>
+          {usage&&(used
+            ?<><dl className="ca-figures" aria-label="使用情况">
+                <div><dt>已写</dt><dd>{used.completed}<span>篇</span></dd></div>
+                <div><dt>在写</dt><dd>{used.writing||0}<span>篇</span></dd></div>
+                <div><dt>近 {usage.days} 天</dt><dd>{used.recent}<span>篇</span></dd></div>
+              </dl>
+              <span className="ca-meta"><Icon name="clock" size={13}/>最近 {day(used.lastUsedAt)}</span></>
+            :<span className="ca-meta" aria-label="使用情况"><Icon name="circle" size={13}/>尚未使用</span>)}
+          <footer className="ca-item-foot"><span className="ca-meta" title="当前版本"><Icon name="tag" size={13}/>{row.revision}{row.revisions?.length>1&&<> · 共 {row.revisions.length} 个版本</>}</span>
+            <span className="ca-row-actions"><button className="cp-text-button" disabled={busy} onClick={()=>void retire(row,row.active)}>{row.active?'停用':'恢复'}</button></span></footer>
+        </article>;
+      })}
     </div>
+    {personas&&!personas.length&&!loadError&&<div className="cp-empty"><h3>人格库是空的</h3><p>上传 personas-export 生成的文件后，人格会出现在这里。</p></div>}
+    {!personas&&<div className="cp-empty"><h3>正在读取…</h3></div>}
     <p className="ca-note">上传文件用 <code>rssd center personas-export --library &lt;人格库目录&gt; --out &lt;文件&gt;</code> 生成。已存的版本不会被改写；人格有修改时要在人格库里升一个版本再上传。</p>
   </section>;
 }

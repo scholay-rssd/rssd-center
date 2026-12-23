@@ -7,6 +7,7 @@ import { ApiError, type RssdApi } from './api';
 import { PlatformContent } from './platform-content';
 import { ExternalPosts, ExternalPostTags } from './external-posts';
 import { useShellMode } from './mode';
+import { Languages, SpaceName } from './cards-tables';
 import './center-admin.css';
 
 const Editor = dynamic(() => import('@uiw/react-md-editor'), { ssr: false });
@@ -123,8 +124,8 @@ export function WorksPanel({ api, registry, initialWorkspace, onDeriveDemand }: 
           <thead><tr><th>作品</th><th>语言与版本</th><th className="cp-fit">工作空间</th><th className="cp-fit">最近更新</th></tr></thead>
           <tbody>{rows.map(row => <tr key={row.id}>
             <td><button className="cp-task-title" disabled={locked} onClick={() => void action(() => openWork(row.id))}>{row.editions[0]?.title || '未命名作品'}</button></td>
-            <td>{row.editions.map((e: Row) => `${e.locale} · v${e.revision}`).join(' / ')}</td>
-            <td>{registry.find(w => w.id === row.workspaceId)?.name || row.workspaceId}</td>
+            <td><Languages items={row.editions} /></td>
+            <td><SpaceName id={row.workspaceId} name={registry.find(w => w.id === row.workspaceId)?.name || row.workspaceId} /></td>
             <td><time>{when(row.updatedAt || row.createdAt)}</time></td>
           </tr>)}</tbody>
         </table>
