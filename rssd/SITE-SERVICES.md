@@ -1002,10 +1002,11 @@ it, until that expires.
 | `inboxEnvelopes` | 200 | Envelopes waiting for one device |
 | `inboxBytes` | 8388608 | Their bytes together. A `send` that would pass either number is `relay_inbox_full` (409): the receiver has to fetch first |
 | `keepDays` | 7 | The longest an envelope waits, 1 to 7 |
-| `sendsPerMinute` | 60 | For one account |
-| `sendsPerDay` | 2000 | For one account, over the site's day |
+| `sendsPerMinute` | 60 | Envelopes stored for one account's sending. A `send` that is refused, or that repeats one, is not among them |
+| `sendsPerDay` | 2000 | The same, over the site's day |
 
-A device fetches and acknowledges at most 120 times a minute each.
+One sign-in calls `send`, `inbox` and `ack` at most 120 times a minute each.
+Every `send` counts toward that, one that stores nothing too.
 
 `rssd_relay_envelopes` holds a waiting envelope: the site, the account, the two
 device ids, the message's number, its size, the two times and the bytes. No
@@ -1135,11 +1136,10 @@ names the time. After it the backend's timer empties the account's storage as
 | `maxObjects` | 5000 | Objects of one account that are not deleted. An account keeps at most as many tombstones as well: beyond that the oldest go before their 90 days, which costs a device that was away a full fetch and nothing else |
 | `maxBytes` | 33554432 | Their bytes together |
 | `keepLapsedDays` | 90 | How long what a former member stored is kept; 0 deletes it within the hour |
-| `writesPerMinute` | 60 | `write` calls for one account |
+| `writesPerMinute` | 60 | `write` calls for one account, those that are refused included |
 
 One sign-in asks `status` and `changes` at most 120 times a minute together.
-An account calls `reset` five times an hour. A `write` or a `reset` that is
-refused for its epoch is counted like one that is not.
+An account calls `reset` five times an hour, refused calls included.
 
 `rssd_storage_accounts` holds, for an account on a site, its epoch, its change
 number, its totals and since when it may no longer write.

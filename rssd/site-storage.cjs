@@ -134,10 +134,12 @@ class SiteStorage{
 
  // Writes and deletions, taken in order, each on its own: one that is refused does not hold back the others.
  async write(siteId,headers,body){
-  const {c,config,who,writable}=await this.caller(siteId,headers),input=fields(body,['epoch','writes']);
+  const {c,config,who,writable}=await this.caller(siteId,headers);
+  // Every call counts, whatever becomes of it.
+  await this.services.take(c,'storage:write:'+who.id,config.writesPerMinute,MINUTE,RATE);
+  const input=fields(body,['epoch','writes']);
   if(!whole(input.epoch,1)||!Array.isArray(input.writes)||!input.writes.length||input.writes.length>100)fail(...INVALID);
   if(!writable)fail('设置同步是会员功能',403,'storage_membership_required');
-  await this.services.take(c,'storage:write:'+who.id,config.writesPerMinute,MINUTE,RATE);
   const at=iso(this.services.now()),own=['"siteId"=$1 AND "accountId"=$2 AND collection=$3 AND "objectId"=$4',siteId,who.id];
   const done=await this.store.transaction(async db=>{
    const state=await this.hold(db,siteId,who.id);
@@ -197,9 +199,10 @@ class SiteStorage{
  }
  // The user empties it: every device is gone and the key with them, or the server is to hold nothing.
  async reset(siteId,headers,body){
-  const {c,who}=await this.caller(siteId,headers),input=fields(body,['epoch']);
-  if(!whole(input.epoch,1))fail(...INVALID);
+  const {c,who}=await this.caller(siteId,headers);
   await this.services.take(c,'storage:reset:'+who.id,5,HOUR,RATE);
+  const input=fields(body,['epoch']);
+  if(!whole(input.epoch,1))fail(...INVALID);
   const at=iso(this.services.now());
   const done=await this.store.transaction(async db=>{
    const state=await this.hold(db,siteId,who.id);

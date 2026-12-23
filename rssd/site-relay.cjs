@@ -8,6 +8,8 @@
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{sizeOf,DEVICE_ID}=require('./site-devices.cjs');
 
 const MINUTE=60000,DAY=86400000,ANSWER_BYTES=1048576;
+// How often one sign-in may call each of the three routes.
+const CALLS_PER_MINUTE=120;
 const DEFAULTS={maxEnvelopeBytes:98304,inboxEnvelopes:200,inboxBytes:8388608,keepDays:7,sendsPerMinute:60,sendsPerDay:2000};
 const LIMITS={maxEnvelopeBytes:[1024,262144],inboxEnvelopes:[1,5000],inboxBytes:[1024,268435456],keepDays:[1,7],sendsPerMinute:[1,600],sendsPerDay:[1,100000]};
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
@@ -71,7 +73,10 @@ class SiteRelay{
 
  // Stores an envelope for another device of the same account. The sender is the device of the calling sign-in.
  async send(siteId,headers,body){
-  const {c,config,who,deviceId}=await this.caller(siteId,headers),input=fields(body,['to','id','expiresAt','ciphertext']);
+  const {c,config,who,deviceId}=await this.caller(siteId,headers);
+  // Every call counts here, whatever becomes of it. The two counts further down are of envelopes that were stored.
+  await this.services.take(c,'relay:send:'+who.sessionId,CALLS_PER_MINUTE,MINUTE,RATE);
+  const input=fields(body,['to','id','expiresAt','ciphertext']);
   if(!who.entitlements.includes('relay'))fail('设备间传递是会员功能',403,'relay_membership_required');
   if(typeof input.to!=='string'||!DEVICE_ID.test(input.to)||typeof input.id!=='string'||!/^[-_A-Za-z0-9]{16,64}$/.test(input.id))fail(...INVALID);
   const size=sizeOf(input.ciphertext),now=this.services.now(),longest=now+config.keepDays*DAY;
@@ -92,6 +97,9 @@ class SiteRelay{
    done=await this.store.transaction(async db=>{
     // The receiving device's row is held while its inbox is counted: two envelopes cannot both take the last place,
     // and a device that is being removed is either still there for this envelope to go with it, or already gone.
+    // It is held before the envelope gets its receipt and until the envelope is there to be seen. So the receipts of
+    // one device's envelopes follow the order in which they appear, and none turns up behind an `after` (inbox) that
+    // has passed it. Keep the lock ahead of the INSERT.
     const to=await one(db,`SELECT d."deviceId" FROM rssd_account_devices d JOIN rssd_account_sessions s ON s.id=d."sessionId" AND s."revokedAt" IS NULL AND s.expires>$4
      WHERE d."siteId"=$1 AND d."accountId"=$2 AND d."deviceId"=$3 FOR UPDATE OF d`,siteId,who.id,input.to,now);
     if(!to)return {refused:['没有这台设备',404,'relay_recipient_unknown']};
@@ -119,7 +127,7 @@ class SiteRelay{
   const {c,who,deviceId}=await this.caller(siteId,headers);
   const asked=query?.limit===undefined?20:Number(query.limit);
   if(!Number.isInteger(asked)||asked<1||asked>50||query?.after!==undefined&&(typeof query.after!=='string'||!RECEIPT.test(query.after)))fail(...INVALID);
-  await this.services.take(c,'relay:inbox:'+who.sessionId,120,MINUTE,RATE);
+  await this.services.take(c,'relay:inbox:'+who.sessionId,CALLS_PER_MINUTE,MINUTE,RATE);
   const rows=await q(this.db,`SELECT seq::text AS receipt,"messageId","fromDeviceId","createdAt",expires,size,ciphertext FROM rssd_relay_envelopes
    WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3 AND expires>$4 AND seq>$5::bigint ORDER BY seq LIMIT ${asked+1}`,siteId,who.id,deviceId,this.services.now(),query?.after??'0');
   // An answer of a bounded size: as many as fit, and always the first.
@@ -135,7 +143,7 @@ class SiteRelay{
  async ack(siteId,headers,body){
   const {c,who,deviceId}=await this.caller(siteId,headers),receipts=fields(body,['receipts']).receipts;
   if(!Array.isArray(receipts)||!receipts.length||receipts.length>200||receipts.some(receipt=>typeof receipt!=='string'||!RECEIPT.test(receipt)))fail(...INVALID);
-  await this.services.take(c,'relay:ack:'+who.sessionId,120,MINUTE,RATE);
+  await this.services.take(c,'relay:ack:'+who.sessionId,CALLS_PER_MINUTE,MINUTE,RATE);
   const deleted=await x(this.db,`DELETE FROM rssd_relay_envelopes WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3 AND seq IN (SELECT value::bigint FROM jsonb_array_elements_text($4::jsonb))`,siteId,who.id,deviceId,JSON.stringify(receipts));
   return {body:{deleted:Number(deleted)}};
  }

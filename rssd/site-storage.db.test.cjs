@@ -314,6 +314,10 @@ test('writes are counted for the account, and questions for the sign-in',async()
  f.advance(MINUTE);assert.equal((await phone.write([put('c','d',0)])).results[0].version,1);
  // Another account has its own.
  const other=await pair(f,site);for(let index=0;index<3;index++)await other.mac.write([put('c','k'+index,0)]);
+ // Every call counts: one that may not write, or whose body is not well formed, has its three as well, and then waits.
+ const plain=await pair(f,site,{member:false});
+ await refused(plain.mac.write([put('c','a',0)]),'storage_membership_required',403);await refused(plain.mac.write([]),'storage_invalid_request',400);await refused(plain.phone.write([put('c','a',0)]),'storage_membership_required',403);
+ await refused(plain.mac.write([put('c','a',0)]),'storage_rate_limited',429);
  // status and changes together, 120 a minute for one sign-in.
  for(let index=0;index<60;index++){await mac.status();await mac.changes({limit:'1'});}
  await refused(mac.status(),'storage_rate_limited',429);await refused(mac.changes(),'storage_rate_limited',429);

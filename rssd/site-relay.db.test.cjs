@@ -2,7 +2,7 @@
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
 const {open,setup,refused,newSite,device,bytes,messageId,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
-const {settings}=require('./site-relay.cjs');
+const {SiteRelay,settings}=require('./site-relay.cjs');
 let base;
 before(async()=>{base=await open();});
 after(async()=>{if(base)await base.close();});
@@ -201,6 +201,53 @@ test('a device that leaves envelopes where they are reads on behind them',async(
  const other=await pair(f,site);assert.deepEqual(await other.phone.inbox({after:'1'}),{envelopes:[],more:false});
  assert.deepEqual(names(await phone.inbox({after:'999999999999999999'})),[]);
  for(const after of ['','0','-1','01','1.5','1e3','x','1'.repeat(19),['1','2']])await refused(phone.inbox({after}),'relay_invalid_request',400);
+});
+
+test('two devices send to one at the same moment: reading on behind a receipt passes neither',async()=>{
+ const f=await start(),site=await f.site({relaySettings:{sendsPerMinute:600}}),{user,mac,phone,b}=await pair(f,site);
+ const tablet=await user.signIn();await tablet.register(device({platform:'ios'}).record(1));
+ // The mac's envelope has its receipt and is not to be seen yet: its transaction is held open after the INSERT.
+ let written,finish;const inserted=new Promise(resolve=>{written=resolve;}),held=new Promise(resolve=>{finish=resolve;});
+ const slow=new SiteRelay({db:base.db,transaction:fn=>base.store.transaction(async db=>{const done=await fn(db);written();await held;return done;})},f.services,{accounts:f.accounts,devices:f.devices});
+ const ids=[messageId(),messageId()],early=slow.send(site.siteId,mac.headers(),{to:b.id,id:ids[0],ciphertext:bytes(8)});await inserted;
+ // The tablet's, begun after it, waits for it. If it did not, the phone would be given a higher receipt first,
+ // read on behind that one and never meet the mac's.
+ let there=false;const late=tablet.send({to:b.id,id:ids[1],ciphertext:bytes(8)}).then(answer=>{there=true;return answer;});
+ await new Promise(resolve=>setTimeout(resolve,300));
+ try{assert.equal(there,false);assert.deepEqual(await phone.inbox(),{envelopes:[],more:false});}finally{finish();}
+ assert.equal((await early).body.stored,true);assert.equal((await late).stored,true);
+ const first=await phone.inbox({limit:'1'}),second=await phone.inbox({after:first.envelopes[0].receipt});
+ assert.deepEqual([...first.envelopes,...second.envelopes].map(item=>item.id),ids);
+
+ // The same without a hand on it: each sends thirty at once while the phone reads on behind what it was given.
+ const sent=[],seen=[];let after=second.envelopes[0].receipt,sending=true,asked=0;
+ const reading=(async()=>{
+  for(;;){
+   // The last look begins after the last envelope was stored.
+   const last=!sending;if(++asked%100===0)f.advance(MINUTE);
+   const page=await phone.inbox({limit:'50',after});
+   for(const item of page.envelopes){seen.push(item.id);after=item.receipt;}
+   if(last&&!page.more)return;
+  }
+ })();
+ await Promise.all([mac,tablet].flatMap(from=>Array.from({length:30},async()=>{const id=messageId();assert.equal((await from.send({to:b.id,id,ciphertext:bytes(8)})).stored,true);sent.push(id);})));
+ sending=false;await reading;
+ assert.equal(sent.length,60);assert.deepEqual([...seen].sort(),[...sent].sort());
+});
+
+test('every call to send counts for its sign-in, so one that is always refused has to wait too',async()=>{
+ const f=await start(),site=await f.site({relaySettings:{sendsPerMinute:2}}),{user,mac,phone,a,b}=await pair(f,site,{member:false});
+ const send=(from,body)=>from.send({to:b.id,id:messageId(),ciphertext:bytes(8),...body}),times=async(n,call)=>{for(let index=0;index<n;index++)await call();};
+ // Not a member; a device that is not there; a body that is not well formed: 119 calls that store nothing.
+ await times(40,()=>refused(send(mac),'relay_membership_required',403));await user.member();
+ const nobody=device().id;await times(40,()=>refused(send(mac,{to:nobody}),'relay_recipient_unknown',404));
+ await times(39,()=>refused(send(mac,{ciphertext:''}),'relay_invalid_request',400));
+ // The 120th is good and is stored. The next has to wait, whatever it is.
+ assert.equal((await send(mac)).stored,true);
+ await refused(send(mac),'relay_rate_limited',429);await refused(send(mac,{ciphertext:''}),'relay_rate_limited',429);
+ // That count is the sign-in's own. The account may store two a minute and has stored one, so its phone stores the other.
+ assert.equal((await send(phone,{to:a.id})).stored,true);await refused(send(phone,{to:a.id}),'relay_rate_limited',429);
+ f.advance(MINUTE);assert.equal((await send(mac)).stored,true);
 });
 
 test('sends are counted for the account, by the minute and by the site\'s day; fetches for the device',async()=>{
