@@ -63,14 +63,23 @@ function identity(value){
  if(typeof value!=='string'||value.length>4000||/[\x00-\x08\x0b-\x1f\x7f]/.test(value))fail('The identity must be text of at most 4000 characters',400,'invalid_request');
  return value.trim()||null;
 }
+// What the site tells its users about the AI behind it, where the law asks for that: the owner's own words for
+// the model and for its filing number. It is text to show. It is never the name a request is routed by, and
+// nothing checks it against the site's models.
+function disclosed(value,label){
+ if(value===null)return null;
+ if(typeof value!=='string'||value.length>100||/[\x00-\x1f\x7f]/.test(value))fail(label+' must be one line of at most 100 characters',400,'invalid_request');
+ return value.trim()||null;
+}
 function modelName(value){if(typeof value!=='string'||!value.trim()||value.length>200||/[\x00-\x1f\x7f]/.test(value))fail('Invalid model name',400,'invalid_request');return value;}
 function settings(input,previous={}){
  p.object(input,'AI settings');
- const known=['models','defaultModel','visionModel','identity',...Object.keys(DEFAULTS),'platforms'];
+ const known=['models','defaultModel','visionModel','identity','disclosedModel','disclosedFiling',...Object.keys(DEFAULTS),'platforms'];
  if(Object.keys(input).some(key=>!known.includes(key)))fail('Unknown AI setting',400,'invalid_request');
- const value={...DEFAULTS,visionModel:null,identity:null,...previous,...input};
+ const value={...DEFAULTS,visionModel:null,identity:null,disclosedModel:null,disclosedFiling:null,...previous,...input};
  value.platforms=platformSettings(input.platforms??{},previous.platforms);
  value.identity=identity(value.identity);
+ value.disclosedModel=disclosed(value.disclosedModel,'The model name to show');value.disclosedFiling=disclosed(value.disclosedFiling,'The filing number to show');
  if(!Array.isArray(value.models)||!value.models.length||value.models.length>50||new Set(value.models).size!==value.models.length)fail('List the models this site may use',400,'invalid_request');
  value.models.forEach(modelName);
  if(!value.models.includes(value.defaultModel))fail('The default model must be one of the site\'s models',400,'invalid_request');
@@ -458,9 +467,10 @@ class SiteAi{
   // `limit` and `remaining` are those of the allowance that runs out first: how many requests the caller has left now.
   const windows=await this.standing(c,who),nearest=windows.reduce((least,next)=>next.remaining<least.remaining?next:least);
   // Which models the site uses is the owner's business: callers are not told, and a request
-  // that names none of them gets the site's default.
+  // that names none of them gets the site's default. `disclosure` is what the owner wrote for the site to show
+  // its users about the AI, each part null until the owner has written it.
   return {cookie,body:{csrf:who.visitor?this.services.csrf(c,who.visitor):null,signedIn:Boolean(who.account),day:c.day,limit:nearest.limit,remaining:nearest.remaining,windows,
-   ownKey:c.config.ownKey}};
+   ownKey:c.config.ownKey,disclosure:{model:c.config.disclosedModel??null,filing:c.config.disclosedFiling??null}}};
  }
 
  // Relays one chat request. Returns {status, contentType, stream}: the caller writes the stream out and

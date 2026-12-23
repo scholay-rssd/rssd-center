@@ -1,13 +1,15 @@
 'use strict';
 // What every site service shares: the site's proxy credential, its visitor
 // cookie, and counters for limits. A service (site-ai.cjs is the first) keeps
-// its own settings in one rssd_site_services row per site.
+// its own settings in one rssd_site_services row per site. The services are the
+// AI relay (site-ai.cjs), accounts (site-accounts.cjs, with site-devices.cjs and
+// site-events.cjs), the device relay (site-relay.cjs) and storage (site-storage.cjs).
 // The guestbook predates this file and keeps its own tables and credential.
 const {createHmac,randomBytes,timingSafeEqual}=require('node:crypto');
 const {isIP}=require('node:net');
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{CredentialCipher}=require('./publisher.cjs');
 
-const SERVICES=['ai','account','storage'],DAY=86400000;
+const SERVICES=['ai','account','storage','relay'],DAY=86400000;
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
 const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));

@@ -7,7 +7,10 @@ const ask=(extra={})=>({messages:[{role:'user',content:'问'}],...extra});
 const refused=(fn,code,status)=>assert.throws(fn,error=>error.code===code&&(!status||error.status===status),code);
 
 test('settings fill in the defaults and refuse what a site may not set',()=>{
- assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:null,...DEFAULTS,maxOutputTokens:1000,platforms:{}});
+ assert.deepEqual(config,{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:null,disclosedModel:null,disclosedFiling:null,...DEFAULTS,maxOutputTokens:1000,platforms:{}});
+ // What the site shows its users about the AI: the owner's own line for each, trimmed, and none when empty.
+ assert.deepEqual([settings({disclosedModel:' 示例大模型 ',disclosedFiling:''},config).disclosedModel,settings({disclosedFiling:'  '},config).disclosedFiling],['示例大模型',null]);
+ for(const disclosedModel of [5,'两\n行','x'.repeat(101)])assert.throws(()=>settings({disclosedModel},config),{code:'invalid_request'});
  assert.equal(settings({dailyAnonymous:0},config).dailyAnonymous,0);
  // A member's allowance is a setting like the signed-in one: 200 unless the owner says otherwise, and 0 is allowed.
  assert.equal(config.dailyMember,200);assert.equal(settings({dailyMember:0},config).dailyMember,0);assert.equal(settings({dailyMember:100000},config).dailyMember,100000);

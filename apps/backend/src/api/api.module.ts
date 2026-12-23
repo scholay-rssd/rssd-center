@@ -61,6 +61,8 @@ import { RssdAuthController } from '../rssd/rssd.auth.controller';
 import { RssdGuestbookController } from '../rssd/rssd.guestbook.controller';
 import { RssdSiteAiController } from '../rssd/rssd.site-ai.controller';
 import { RssdSiteAccountController } from '../rssd/rssd.site-account.controller';
+import { RssdSiteRelayController } from '../rssd/rssd.site-relay.controller';
+import { RssdSiteStorageController } from '../rssd/rssd.site-storage.controller';
 import { RssdCommunityController } from '../rssd/rssd.community.controller';
 import { RssdWritingDefaultsController } from '../rssd/rssd.writing-defaults.controller';
 import { RssdObsidianPluginController } from '../rssd/rssd.obsidian-plugin.controller';
@@ -106,6 +108,8 @@ const authenticatedController = [
         RssdGuestbookController,
         RssdSiteAiController,
         RssdSiteAccountController,
+        RssdSiteRelayController,
+        RssdSiteStorageController,
         RssdCommunityController,
         RssdWritingDefaultsController,
         RssdObsidianPluginController,

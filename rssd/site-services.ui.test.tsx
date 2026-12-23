@@ -15,6 +15,8 @@ function center(start:{upstream:any;sites:any[]}){
   if(path==='/site-services/upstream'){state.upstream=body;return body;}
   const [,id,rest]=path.match(/^\/site-services\/([^/]+)\/(.+)$/)!;let site=state.sites.find(s=>s.siteId===id);
   if(rest==='access'){const created=!site;if(!site)state.sites.push(site={siteId:id,ai:null});Object.assign(site,{home:body.home,timezone:body.timezone});return {siteId:id,home:body.home,timezone:body.timezone,...(created||body.rotate?{token:'rssd_site_fixture-'+state.sites.length}:{})};}
+  // The device relay and storage: what was saved comes back with what the site holds, nothing yet.
+  if(rest==='relay'||rest==='storage'){site[rest]={workspaceId:body.workspaceId,enabled:body.enabled,settings:body.settings,...(rest==='relay'?{waiting:0,bytes:0}:{accounts:0,objects:0,bytes:0})};return {siteId:id,service:rest,workspaceId:body.workspaceId,enabled:body.enabled,settings:body.settings};}
   if(rest==='ai'){if(body.enabled&&!state.upstream)throw Error('Set the AI upstream first');site.ai={workspaceId:body.workspaceId,enabled:body.enabled,settings:{...settings,...body.settings},hasUpstreamToken:Boolean(body.upstreamToken)||Boolean(site.ai?.hasUpstreamToken)};return {siteId:id,enabled:body.enabled};}
   return {siteId:id,days:30,usage:[{day:'2026-12-14',model:'fast',signedIn:false,ownKey:false,requests:12,callers:5,inputTokens:3400,outputTokens:9100},{day:'2026-12-13',model:'deep',signedIn:true,ownKey:false,requests:2,callers:1,inputTokens:600,outputTokens:1500}]};
  };
@@ -50,10 +52,12 @@ test('registering a site shows its credential once, and the AI service is set up
  fireEvent.change(screen.getByLabelText('可用的模型'),{target:{value:'fast\ndeep\nfast'}});
  fireEvent.change(screen.getByLabelText('匿名访客每天'),{target:{value:'5'}});
  fireEvent.change(screen.getByLabelText(/^身份说明/),{target:{value:'  你是犀术AI。 '}});
+ // What the site shows its users about the AI is the owner's own text; the part left empty is sent as none.
+ fireEvent.change(screen.getByLabelText('模型名称'),{target:{value:' 示例大模型 '}});
  fireEvent.click(screen.getByRole('button',{name:'保存'}));
  await screen.findByText('fixture 的 AI 服务已开通');
  expect(calls.find(([path])=>path==='/site-services/fixture/ai')[2]).toEqual({workspaceId:'research',enabled:true,upstreamToken:'sk-fixture-key',
-  settings:{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:'你是犀术AI。',dailySignedIn:30,dailyMember:200,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,
+  settings:{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:'你是犀术AI。',disclosedModel:'示例大模型',disclosedFiling:null,dailySignedIn:30,dailyMember:200,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,
    monthlySignedIn:null,memberFiveHours:null,memberWeekly:null,memberMonthly:null,ownKey:false}});
  const saved=screen.getAllByText('fixture')[0].closest('tr')!;
  expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('登录 30/天 · 会员 200/天 · 匿名 5/天')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
@@ -74,6 +78,8 @@ test('a saved key is never shown or resent, a credential is replaced only when a
  await screen.findByText('fixture 的 AI 服务已保存，尚未开通');
  const sent=calls.find(([path,method])=>path==='/site-services/fixture/ai'&&method==='POST')[2];
  expect('upstreamToken' in sent).toBe(false);expect(sent.enabled).toBe(false);expect(sent.settings.visionModel).toBe('deep');expect(sent.settings.identity).toBe(null);expect(sent.settings.dailyMember).toBe(200);
+ // A site saved before the two lines to show existed has neither.
+ expect([sent.settings.disclosedModel,sent.settings.disclosedFiling]).toEqual([null,null]);
 
  fireEvent.click(within(screen.getAllByText('fixture')[0].closest('tr')!).getByRole('button',{name:'登记信息'}));
  expect(screen.queryByLabelText(/^站点标识/)).toBeNull();
@@ -165,4 +171,73 @@ test('usage tells a platform\'s users from visitors and accounts, also on rows f
  fireEvent.click(within((await screen.findAllByText('fixture'))[0].closest('tr')!).getByRole('button',{name:'用量'}));
  await screen.findByText('LINUX DO 微应用用户');
  for(const text of ['自带密钥 · LINUX DO 微应用用户','匿名访客','登录用户'])expect(screen.getByText(text)).toBeTruthy();
+});
+
+test('what a site shows its users about the AI is shown again as it was saved, and emptied to take it back',async()=>{
+ const {api,calls}=center({upstream:{baseUrl:'https://models.example/v1',ownKeyEndpoints:[]},sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',
+  ai:{workspaceId:'research',enabled:true,settings:{...settings,disclosedModel:'示例大模型',disclosedFiling:'示例备案号 000000'},hasUpstreamToken:true}}]});
+ render(<SiteServices api={api} registry={registry}/>);
+ fireEvent.click(within((await screen.findAllByText('fixture'))[0].closest('tr')!).getByRole('button',{name:'AI 设置'}));
+ const model=screen.getByLabelText('模型名称') as HTMLInputElement,filing=screen.getByLabelText('备案号') as HTMLInputElement;
+ expect([model.value,filing.value,model.maxLength,model.required]).toEqual(['示例大模型','示例备案号 000000',100,false]);
+ // The owner is told that these are words to show, apart from the models requests go to.
+ expect(screen.getByText(/它们和上面实际使用的模型没有关联/)).toBeTruthy();
+ fireEvent.change(model,{target:{value:'   '}});fireEvent.change(filing,{target:{value:'示例备案号 000001'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await screen.findByText('fixture 的 AI 服务已开通');
+ const sent=calls.find(([path,method])=>path==='/site-services/fixture/ai'&&method==='POST')[2].settings;
+ expect([sent.disclosedModel,sent.disclosedFiling]).toEqual([null,'示例备案号 000001']);
+});
+
+test('the device relay and storage are switched on for a site from their own list: sizes are typed in KiB and sent in bytes',async()=>{
+ const relay={maxEnvelopeBytes:98304,inboxEnvelopes:200,inboxBytes:8388608,keepDays:7,sendsPerMinute:60,sendsPerDay:2000};
+ const {api,calls}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:null,relay:{workspaceId:'research',enabled:true,settings:relay,waiting:1234,bytes:3000},storage:null},
+  {siteId:'plain',home:'https://plain.example',timezone:'UTC',ai:null,relay:null,storage:null}]});
+ render(<SiteServices api={api} registry={registry}/>);
+ const list=within(await screen.findByRole('region',{name:'设备间传递和同步存储'})),row=(id='fixture')=>list.getByText(id).closest('tr')!;
+ // What each site has, and what it holds now: envelopes waiting to be fetched, and what accounts have stored.
+ expect([...row().querySelectorAll('td')].map(cell=>cell.textContent)).toEqual(['fixture','已开通Research','1,234 条3 KiB','未设置','—','传递设置同步设置']);
+ expect([...row('plain').querySelectorAll('td')].map(cell=>cell.textContent)).toEqual(['plain','未设置','—','未设置','—','传递设置同步设置']);
+
+ // The relay's settings are shown as they were saved, a size in KiB.
+ fireEvent.click(within(row()).getByRole('button',{name:'传递设置'}));
+ const field=(name:string|RegExp)=>screen.getByLabelText(name) as HTMLInputElement;
+ expect(screen.getByRole('heading',{name:'fixture 的设备间传递'})).toBeTruthy();
+ expect((screen.getByLabelText('开通') as HTMLInputElement).checked).toBe(true);expect((screen.getByLabelText(/^所属工作空间/) as HTMLSelectElement).value).toBe('research');
+ expect(['单条内容上限（KiB）','每台设备最多暂存的条数','每台设备最多暂存的总量（KiB）','最长暂存天数','每个账号每分钟发送','每个账号每天发送'].map(name=>field(name).value)).toEqual(['96','200','8192','7','60','2000']);
+ expect([field('最长暂存天数').min,field('最长暂存天数').max,field('单条内容上限（KiB）').max]).toEqual(['1','7','256']);
+ fireEvent.change(field('单条内容上限（KiB）'),{target:{value:'64'}});fireEvent.change(field('最长暂存天数'),{target:{value:'3'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await screen.findByText('fixture 的设备间传递已开通');
+ expect(calls.find(([path])=>path==='/site-services/fixture/relay')).toEqual(['/site-services/fixture/relay','POST',{workspaceId:'research',enabled:true,settings:{...relay,maxEnvelopeBytes:65536,keepDays:3}}]);
+ await waitFor(()=>expect(screen.queryByLabelText('最长暂存天数')).toBeNull());
+
+ // Storage has never been set here: the form starts from the defaults, off, and asks for the workspace.
+ fireEvent.click(within(row()).getByRole('button',{name:'同步设置'}));
+ expect((screen.getByLabelText('开通') as HTMLInputElement).checked).toBe(false);expect((screen.getByLabelText(/^所属工作空间/) as HTMLSelectElement).value).toBe('');
+ expect(['单个对象上限（KiB）','每个账号最多对象数','每个账号最多占用（KiB）',/^会员到期后保留的天数/,'每个账号每分钟写入'].map(name=>field(name).value)).toEqual(['256','5000','32768','90','60']);
+ expect(field(/^会员到期后保留的天数/).min).toBe('0');
+ fireEvent.click(screen.getByLabelText('开通'));fireEvent.change(screen.getByLabelText(/^所属工作空间/),{target:{value:'research'}});
+ fireEvent.change(field('每个账号最多占用（KiB）'),{target:{value:'1024'}});fireEvent.change(field(/^会员到期后保留的天数/),{target:{value:'30'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await screen.findByText('fixture 的同步存储已开通');
+ expect(calls.find(([path])=>path==='/site-services/fixture/storage')).toEqual(['/site-services/fixture/storage','POST',{workspaceId:'research',enabled:true,settings:{maxObjectBytes:262144,maxObjects:5000,maxBytes:1048576,keepLapsedDays:30,writesPerMinute:60}}]);
+ // The list is read again and shows the site with both.
+ await waitFor(()=>expect([...row().querySelectorAll('td')].slice(3,5).map(cell=>cell.textContent)).toEqual(['已开通Research','0 个账号0 个对象 · 0 KiB']));
+ // Saved without the switch, a service is kept for later.
+ fireEvent.click(within(row('plain')).getByRole('button',{name:'传递设置'}));
+ fireEvent.change(screen.getByLabelText(/^所属工作空间/),{target:{value:'research'}});fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await screen.findByText('plain 的设备间传递已保存，尚未开通');
+ await waitFor(()=>expect(row('plain').querySelectorAll('td')[1].textContent).toBe('未开通Research'));
+});
+
+test('a refusal to switch storage on is shown in the form, which stays open',async()=>{
+ const {api}=center({upstream:null,sites:[{siteId:'fixture',home:'https://fixture.example',timezone:'UTC',ai:null,relay:null,storage:null}]});
+ render(<SiteServices api={async(path:string,...rest:any[])=>path.endsWith('/storage')?Promise.reject(Error('Switch the site\'s account service on first')):(api as any)(path,...rest)} registry={registry}/>);
+ const list=within(await screen.findByRole('region',{name:'设备间传递和同步存储'}));
+ fireEvent.click(within(list.getByText('fixture').closest('tr')!).getByRole('button',{name:'同步设置'}));
+ fireEvent.click(screen.getByLabelText('开通'));fireEvent.change(screen.getByLabelText(/^所属工作空间/),{target:{value:'research'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ expect((await screen.findByRole('alert')).textContent).toBe('Switch the site\'s account service on first');
+ expect(screen.getByLabelText('每个账号最多对象数')).toBeTruthy();
 });

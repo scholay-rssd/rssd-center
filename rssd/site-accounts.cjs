@@ -28,7 +28,7 @@
 // read. Only the owner grants one, by hand: nothing is bought, and a visitor
 // cannot give one to themselves. Sites that share a pool do not share it.
 const {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash}=require('node:crypto');
-const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{LinuxdoConnect}=require('./platform-linuxdo.cjs');
+const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{LinuxdoConnect}=require('./platform-linuxdo.cjs'),{forget:forgetDevices}=require('./site-devices.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20;
@@ -39,7 +39,9 @@ const IDENTITY_PLATFORMS=['linuxdo'];
 // How long a sign-in at the platform may take, and how fresh one must be to delete an account that has no password.
 const OAUTH_MS=10*MINUTE,REAUTH_MS=10*MINUTE;
 // What a membership plan entitles its holder to on the site. A plan's list may grow without anyone being granted again.
-const PLANS={member:['ai']};
+const PLANS={member:['ai','relay','sync']};
+// What a plan gives beyond `ai` is a service of the site's own, and is given only where the site has it switched on.
+const OFFERED={relay:'relay',sync:'storage'};
 const SCRYPT={N:16384,r:8,p:1,length:32};
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
@@ -194,7 +196,8 @@ function codeMail(c,purpose,code){
 class SiteAccounts{
  // `mailer` (rssd/mail.cjs) sends the codes; without one, `emailCodes` stays off whatever the setting says.
  // `connects` are the platforms a visitor may sign in with, by platform id: each answers authorizeUrl() and profile().
- constructor(store,services,{mailer=null,connects={linuxdo:new LinuxdoConnect()}}={}){this.store=store;this.db=store.db;this.services=services;this.mailer=mailer;this.connects=connects;}
+ // `changed(accountId)` is told when a client's sign-in of the account has ended, so that its open streams hear of it (site-events.cjs).
+ constructor(store,services,{mailer=null,connects={linuxdo:new LinuxdoConnect()},changed=()=>{}}={}){this.store=store;this.db=store.db;this.services=services;this.mailer=mailer;this.connects=connects;this.changed=changed;}
  audit(orgId,actor,action,payload){return x(this.db,'INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,$4,$5::jsonb)',orgId,randomUUID(),actor,action,JSON.stringify(payload));}
 
  // Owner settings: which pool a site's accounts live in, and whether visitors may register.
@@ -258,13 +261,19 @@ class SiteAccounts{
  // Ends every web session and every client's tokens, and drops client codes that were not exchanged yet.
  // It holds the account's row while it does, as does everything that starts a client's sign-in (authorize, tradeCode),
  // so none of those can slip a code or a session in around it.
- revokeAll(accountId){
-  return this.locked(accountId,async db=>{
+ // The devices those sign-ins had registered go with them, and what waited for them at the device relay.
+ async revokeAll(accountId){
+  const revoked=await this.locked(accountId,async db=>{
    const revoked=await x(db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE "accountId"=$1 AND "revokedAt" IS NULL',accountId);
    await x(db,'DELETE FROM rssd_account_codes WHERE "accountId"=$1 AND kind=$2',accountId,'client');
+   await forgetDevices(db,accountId,this.services.now());
    return revoked;
   });
+  this.changed(accountId);
+  return revoked;
  }
+ // A client's sign-in of the account has ended: its device, if it had registered one, goes with it.
+ async ended(accountId){await forgetDevices(this.db,accountId,this.services.now());this.changed(accountId);}
  locked(accountId,work){return this.store.transaction(async db=>{await q(db,'SELECT id FROM rssd_accounts WHERE id=$1 FOR UPDATE',accountId);return work(db);});}
  async setStatus(ctx,id,input){
   const account=await this.owned(ctx,id),status=input?.status;
@@ -338,7 +347,9 @@ class SiteAccounts{
  // plan, when it runs out (null: it does not) and what it entitles to. One that has run out is null.
  async membership(siteId,accountId,db=this.db){
   const row=await one(db,'SELECT plan,until FROM rssd_account_memberships WHERE "siteId"=$1 AND "accountId"=$2 AND (until IS NULL OR until>$3::timestamptz)',siteId,accountId,new Date(this.services.now()).toISOString());
-  return row?{plan:row.plan,until:iso(row.until),entitlements:[...(PLANS[row.plan]||[])]}:null;
+  if(!row)return null;
+  const on=new Set((await q(db,`SELECT service FROM rssd_site_services WHERE "siteId"=$1 AND enabled AND service IN ('relay','storage')`,siteId)).map(item=>item.service));
+  return {plan:row.plan,until:iso(row.until),entitlements:(PLANS[row.plan]||[]).filter(name=>!OFFERED[name]||on.has(OFFERED[name]))};
  }
 
  // Public routes. `headers` come through the site's proxy; see site-services.cjs.
@@ -379,6 +390,8 @@ class SiteAccounts{
   // Least recently used first: a client that refreshes every day is not the one to go.
   await x(this.db,`DELETE FROM rssd_account_sessions WHERE id IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1 ORDER BY "lastSeenAt" DESC,"createdAt" DESC,id OFFSET $2)`,accountId,MAX_SESSIONS);
   await x(this.db,'DELETE FROM rssd_account_spent_tokens WHERE expires<=$1 OR "sessionId" NOT IN (SELECT id FROM rssd_account_sessions)',now);
+  // A sign-in that made way takes its device with it.
+  if(await forgetDevices(this.db,accountId,now))this.changed(accountId);
  }
  page(c,headers,cookies){
   const visitor=this.services.visitor(c,cookies);
@@ -600,9 +613,15 @@ class SiteAccounts{
    await x(db,'DELETE FROM rssd_account_identities WHERE "accountId"=$1',account.id);
    // A membership is not carried over to an account made afterwards, even one with the same address.
    await x(db,'DELETE FROM rssd_account_memberships WHERE "accountId"=$1',account.id);
+   // Its devices on every site of the pool, what waits for them or was sent by them, and what storage holds for it.
+   await x(db,'DELETE FROM rssd_account_devices WHERE "accountId"=$1',account.id);
+   await x(db,'DELETE FROM rssd_relay_envelopes WHERE "accountId"=$1',account.id);
+   await x(db,'DELETE FROM rssd_storage_objects WHERE "accountId"=$1',account.id);
+   await x(db,'DELETE FROM rssd_storage_accounts WHERE "accountId"=$1',account.id);
    await x(db,'DELETE FROM rssd_account_email_codes WHERE "orgId"=$1 AND "poolId"=$2 AND email=$3',c.orgId,c.config.pool,stored.email);
    await x(db,'DELETE FROM rssd_accounts WHERE id=$1',account.id);
   });
+  this.changed(account.id);
   await this.audit(c.orgId,'account:'+account.id,'account.delete',{accountId:account.id,poolId:c.config.pool,siteId,...(fromClient?{clientId:account.clientId}:{})});
   return {...(fromClient?{}:{clearCookie:cookieName(siteId)}),body:{deleted:true,signedIn:false,account:null}};
  }
@@ -801,18 +820,23 @@ class SiteAccounts{
   if(!row){
    const replayed=await one(this.db,`UPDATE rssd_account_sessions s SET "revokedAt"=CURRENT_TIMESTAMP FROM rssd_account_spent_tokens t
     WHERE t.hash=$1 AND s.id=t."sessionId" AND s.kind='client' AND s."siteId"=$2 AND s."revokedAt" IS NULL RETURNING s."accountId",s."clientId"`,old,siteId);
-   if(replayed)await this.audit(c.orgId,'account:'+replayed.accountId,'account.client-token-replayed',{accountId:replayed.accountId,poolId:c.config.pool,siteId,clientId:replayed.clientId});
+   if(replayed){
+    await this.ended(replayed.accountId);
+    await this.audit(c.orgId,'account:'+replayed.accountId,'account.client-token-replayed',{accountId:replayed.accountId,poolId:c.config.pool,siteId,clientId:replayed.clientId});
+   }
    fail(...GRANT);
   }
-  if(!(c.config.clients||[]).some(item=>item.id===input.clientId)){await x(this.db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',row.sessionId);fail(...GRANT);}
+  if(!(c.config.clients||[]).some(item=>item.id===input.clientId)){await x(this.db,'UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',row.sessionId);await this.ended(row.id);fail(...GRANT);}
   return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:row.account}};
  }
  // The client signs out: its own tokens end, nothing else.
  async tokenRevoke(siteId,headers,body){
   const c=await this.context(siteId,headers),input=fields(body,['refreshToken']);
   await this.limit(c,'account:token:'+c.clientIp,60,15*MINUTE);
-  if(typeof input.refreshToken==='string'&&/^rssd_rt_[-_A-Za-z0-9]{43}$/.test(input.refreshToken))
-   await x(this.db,`UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE "tokenHash"=$1 AND kind='client' AND "siteId"=$2 AND "revokedAt" IS NULL`,p.hash(input.refreshToken),siteId);
+  if(typeof input.refreshToken==='string'&&/^rssd_rt_[-_A-Za-z0-9]{43}$/.test(input.refreshToken)){
+   const ended=await one(this.db,`UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE "tokenHash"=$1 AND kind='client' AND "siteId"=$2 AND "revokedAt" IS NULL RETURNING "accountId"`,p.hash(input.refreshToken),siteId);
+   if(ended)await this.ended(ended.accountId);
+  }
   return {body:{signedIn:false}};
  }
  // The account an access token names. undefined: the request carries no such token. null: it carries one that is not good.
@@ -821,9 +845,15 @@ class SiteAccounts{
   if(typeof value!=='string'||!/^Bearer /i.test(value))return undefined;
   const token=value.slice(7);
   if(!/^rssd_at_[-_A-Za-z0-9]{43}$/.test(token))return null;
-  return one(this.db,`SELECT a.id,a.email,s."clientId" FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
+  return one(this.db,`SELECT a.id,a.email,s."clientId",s.id AS "sessionId",s."lastSeenAt" FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
    WHERE s."accessHash"=$1 AND s."siteId"=$2 AND s.kind='client' AND s."revokedAt" IS NULL AND s."accessExpires">$3 AND a."orgId"=$4 AND a."poolId"=$5 AND a.status='active'`,
    p.hash(token),c.siteId,this.services.now(),c.orgId,pool);
+ }
+ // Notes that a client's sign-in is in use, to within five minutes: what the account's other devices are shown as
+ // "last seen", and what decides which sign-in makes way when an account has too many.
+ async seen(account){
+  const now=this.services.now();
+  if(now-new Date(account.lastSeenAt).getTime()>5*MINUTE)await x(this.db,'UPDATE rssd_account_sessions SET "lastSeenAt"=$2::timestamptz WHERE id=$1 AND "revokedAt" IS NULL',account.sessionId,new Date(now).toISOString());
  }
  // Who the client's access token names.
  async me(siteId,headers){
@@ -832,8 +862,9 @@ class SiteAccounts{
   return {body:{account:await this.told(siteId,account),client:{id:account.clientId}}};
  }
 
- // For other services of the same site (the AI relay): who the request's access token or session cookie names,
- // and what their membership on this site entitles them to (`entitlements`: nothing without one).
+ // For other services of the same site (the AI relay, the device relay, storage): who the request's access token
+ // or session cookie names, and what their membership on this site entitles them to (`entitlements`: nothing
+ // without one). A client is named with its sign-in too (`sessionId`, `clientId`, `lastSeenAt`).
  // `c` is that service's own context. Nobody is signed in where the account service is off.
  // A request that shows an access token which is not good is refused, so the client knows to refresh it;
  // it is never served as an anonymous visitor.
@@ -845,7 +876,7 @@ class SiteAccounts{
   if(token){
    const account=pool?await this.bearer(c,pool,headers):null;
    if(!account)fail('登录已过期',401,'account_token_invalid');
-   return {id:account.id,client:true,entitlements:await this.entitlements(c.siteId,account.id)};
+   return {id:account.id,client:true,entitlements:await this.entitlements(c.siteId,account.id),sessionId:account.sessionId,clientId:account.clientId,lastSeenAt:account.lastSeenAt};
   }
   if(!pool)return null;
   const account=await this.signedIn(c,pool,cookies);
@@ -854,4 +885,6 @@ class SiteAccounts{
  // What the account's membership on the site entitles it to right now: nothing without one.
  async entitlements(siteId,accountId){return (await this.membership(siteId,accountId))?.entitlements||[];}
 }
-module.exports={SiteAccounts,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName,codeMail,oauthCookieName,returnPath,expiry,IDENTITY_PLATFORMS};
+// The plans that entitle to something, by name: for a service that has to tell them apart in a query.
+const plansWith=entitlement=>Object.keys(PLANS).filter(plan=>PLANS[plan].includes(entitlement));
+module.exports={SiteAccounts,plansWith,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName,codeMail,oauthCookieName,returnPath,expiry,IDENTITY_PLATFORMS};

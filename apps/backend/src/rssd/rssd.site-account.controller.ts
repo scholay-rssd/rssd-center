@@ -1,10 +1,11 @@
 import {Controller,Get,Post,Param,Req,Res,Body,UseFilters,Catch,ExceptionFilter,ArgumentsHost} from '@nestjs/common';
 import {RssdService} from './rssd.service';
 const {ProtocolError}=require('../../../../rssd/protocol.cjs');
-// The same error shape as the other site services.
+// The same error shape as the other site services. Some errors say more than a code: a device record that is
+// not the newest carries the number the Center holds (`seq`).
 @Catch(ProtocolError)
 class SiteAccountFilter implements ExceptionFilter {
- catch(error:any,host:ArgumentsHost){host.switchToHttp().getResponse().status(error.status).set('Cache-Control','no-store').json({error:{code:error.code||'account_error',message:error.message}});}
+ catch(error:any,host:ArgumentsHost){host.switchToHttp().getResponse().status(error.status).set('Cache-Control','no-store').json({error:{code:error.code||'account_error',message:error.message,...(error.detail||{})}});}
 }
 // Only the site's trusted reverse proxy holds its scoped credential; see rssd/SITE-SERVICES.md.
 @Controller('/rssd/public/v1/sites/:siteId/account')
@@ -47,4 +48,24 @@ export class RssdSiteAccountController {
  @Post('/token') async token(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.token(siteId,req.headers,body));}
  @Post('/token/revoke') async tokenRevoke(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.tokenRevoke(siteId,req.headers,body));}
  @Get('/me') async me(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.me(siteId,req.headers));}
+ // The device a client's sign-in runs on, and the account's other devices on the site (rssd/site-devices.cjs).
+ @Post('/device') async device(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteDevices.register(siteId,req.headers,body));}
+ @Get('/devices') async devices(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){this.answer(res,await this.rssd.siteDevices.list(siteId,req.headers));}
+ @Post('/devices/remove') async removeDevice(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteDevices.remove(siteId,req.headers,body));}
+ // The stream a signed-in client holds open to hear that something waits for it (rssd/site-events.cjs).
+ // no-transform keeps the compression middleware from holding events back, and the header tells the site's proxy not to buffer.
+ // An event is written when the client has taken the one before: under a client that takes nothing they pile up in the
+ // stream, which then asks for the connection to be closed (`cut`).
+ @Get('/events') async events(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){
+  const gone=new AbortController();res.on('close',()=>gone.abort());
+  const answer=await this.rssd.siteEvents.open(siteId,req.headers,{signal:gone.signal});
+  res.status(answer.status).set({'Content-Type':answer.contentType,'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'});res.flushHeaders();
+  answer.stream.cut=()=>res.destroy();
+  try{
+   for await(const chunk of answer.stream){
+    if(res.destroyed)break;
+    if(!res.write(chunk))await new Promise<void>(resolve=>{res.once('drain',resolve);res.once('close',resolve);});
+   }
+  }catch{}finally{if(!res.destroyed)res.end();}
+ }
 }

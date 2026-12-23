@@ -12,6 +12,8 @@ const {RssdController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.
 const {RssdGuestbookController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.guestbook.controller.js');
 const {RssdSiteAiController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.site-ai.controller.js');
 const {RssdSiteAccountController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.site-account.controller.js');
+const {RssdSiteRelayController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.site-relay.controller.js');
+const {RssdSiteStorageController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.site-storage.controller.js');
 const {RssdCommunityController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.community.controller.js');
 const {RssdAuthController}=require('../apps/backend/dist/apps/backend/src/rssd/rssd.auth.controller.js');
 
@@ -352,4 +354,111 @@ test('a platform sign-in is two addresses the browser opens: redirects, a short 
   ['callback','fixture','linuxdo','fixture-state.L2FjY291bnQv.1797912000000.sig','bad','fixture-state'],['start','fixture','forum','fixture-token',undefined]]);
  const added=await fetch(base+'/credentials',{method:'POST',headers:{...proxy,'content-type':'application/json','x-rssd-csrf':'fixture-csrf'},body:JSON.stringify({email:'neo@mail.example',password:'correct horse'})});
  assert.equal(added.status,201);assert.deepEqual(await added.json(),{signedIn:true,account:{email:'neo@mail.example',identities:[{platform:'linuxdo',label:'neo'}]}});
+});
+
+test('device, relay and storage routes take a client\'s token, answer no-store and say with a refusal what the client needs to go on',async t=>{
+ const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs');
+ const refuse=(message,status,code,detail)=>{throw Object.assign(new ProtocolError(message,status,code),detail?{detail}:{});};
+ const signed=(site,headers)=>{assert.equal(site,'fixture');assert.equal(headers['x-rssd-site-token'],'fixture-token');if(headers.authorization!=='Bearer rssd_at_fixture')refuse('登录已过期',401,'account_token_invalid');};
+ const asked=[];
+ const service={
+  siteDevices:{
+   register:async(site,headers,body)=>{signed(site,headers);if(body.signedRecord==='stale')refuse('设备记录不是最新的',409,'account_device_stale',{seq:'7'});return {body:{device:{deviceId:'kzdvvj2umnduyauf35o36k6kw4',current:true}}};},
+   list:async(site,headers)=>{signed(site,headers);return {body:{devices:[]}};},
+   remove:async(site,headers,body)=>{signed(site,headers);return {body:{removed:body.deviceId==='kzdvvj2umnduyauf35o36k6kw4'}};}},
+  siteRelay:{
+   send:async(site,headers,body)=>{signed(site,headers);if(body.to==='full')refuse('对方设备暂存已满',409,'relay_inbox_full');return {body:{id:body.id,stored:true,expiresAt:'2026-12-30T09:41:07.000Z'}};},
+   inbox:async(site,headers,query)=>{signed(site,headers);asked.push({...query});return {body:{envelopes:[],more:false}};},
+   ack:async(site,headers,body)=>{signed(site,headers);return {body:{deleted:body.receipts.length}};}},
+  siteStorage:{
+   status:async(site,headers)=>{signed(site,headers);return {body:{epoch:1,cursor:0}};},
+   changes:async(site,headers,query)=>{signed(site,headers);asked.push({...query});if(query.epoch==='1')refuse('云端的数据已被清空',409,'storage_epoch_changed',{epoch:2});return {body:{epoch:2,cursor:4,more:false,changes:[]}};},
+   write:async(site,headers,body)=>{signed(site,headers);return {body:{epoch:body.epoch,cursor:1,results:body.writes.map(({collection,id})=>({collection,id,version:1}))}};},
+   reset:async(site,headers,body)=>{signed(site,headers);return {body:{epoch:body.epoch+1,cursor:5}};}},
+ };
+ const module=await Test.createTestingModule({controllers:[RssdSiteAccountController,RssdSiteRelayController,RssdSiteStorageController],providers:[{provide:RssdService,useValue:service}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());
+ await app.listen(0,'127.0.0.1');t.after(()=>app.close());
+ const base=await app.getUrl()+'/rssd/public/v1/sites/fixture',headers={'content-type':'application/json','x-rssd-site-token':'fixture-token',authorization:'Bearer rssd_at_fixture'};
+ const call=async(path,body,extra={})=>{
+  const response=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{...headers,...extra},body:body===undefined?undefined:JSON.stringify(body)});
+  assert.equal(response.headers.get('cache-control'),'no-store');assert.equal(response.headers.get('set-cookie'),null);
+  return [response.status,await response.json()];
+ };
+ assert.deepEqual(await call('/account/device',{signedRecord:'AQ'}),[201,{device:{deviceId:'kzdvvj2umnduyauf35o36k6kw4',current:true}}]);
+ assert.deepEqual(await call('/account/device',{signedRecord:'stale'}),[409,{error:{code:'account_device_stale',message:'设备记录不是最新的',seq:'7'}}]);
+ assert.deepEqual(await call('/account/devices'),[200,{devices:[]}]);
+ assert.deepEqual(await call('/account/devices/remove',{deviceId:'kzdvvj2umnduyauf35o36k6kw4'}),[201,{removed:true}]);
+ assert.deepEqual(await call('/relay/send',{to:'a',id:'m',ciphertext:'AA'}),[201,{id:'m',stored:true,expiresAt:'2026-12-30T09:41:07.000Z'}]);
+ assert.deepEqual(await call('/relay/send',{to:'full',id:'m',ciphertext:'AA'}),[409,{error:{code:'relay_inbox_full',message:'对方设备暂存已满'}}]);
+ assert.deepEqual(await call('/relay/inbox?limit=5'),[200,{envelopes:[],more:false}]);
+ assert.deepEqual(await call('/relay/ack',{receipts:['1','2']}),[201,{deleted:2}]);
+ assert.deepEqual(await call('/storage/status'),[200,{epoch:1,cursor:0}]);
+ assert.deepEqual(await call('/storage/changes?after=3&collection=phrases'),[200,{epoch:2,cursor:4,more:false,changes:[]}]);
+ assert.deepEqual(await call('/storage/changes?after=3&epoch=1'),[409,{error:{code:'storage_epoch_changed',message:'云端的数据已被清空',epoch:2}}]);
+ assert.deepEqual(await call('/storage/write',{epoch:2,writes:[{collection:'phrases',id:'a',base:0,ciphertext:'AA'}]}),[201,{epoch:2,cursor:1,results:[{collection:'phrases',id:'a',version:1}]}]);
+ assert.deepEqual(await call('/storage/reset',{epoch:2}),[201,{epoch:3,cursor:5}]);
+ // What a client asks in the address is passed on as it came: a number there is text.
+ assert.deepEqual(asked,[{limit:'5'},{after:'3',collection:'phrases'},{after:'3',epoch:'1'}]);
+ // Without a token each is refused in the one shape.
+ for(const [path,body] of [['/account/devices'],['/relay/inbox'],['/storage/status'],['/account/device',{}],['/relay/send',{}],['/storage/write',{}]])
+  assert.deepEqual(await call(path,body,{authorization:'Bearer other'}),[401,{error:{code:'account_token_invalid',message:'登录已过期'}}]);
+});
+
+test('the notification stream is written out event by event, unbuffered and uncompressed, and ends when either side closes',async t=>{
+ const {ProtocolError}=require('../apps/backend/dist/rssd/protocol.cjs'),{Stream}=require('../apps/backend/dist/rssd/site-events.cjs');
+ const opened=[];
+ const service={siteEvents:{open:async(site,headers,{signal})=>{
+  assert.equal(site,'fixture');assert.equal(headers['x-rssd-site-token'],'fixture-token');
+  if(headers.authorization!=='Bearer rssd_at_fixture')throw new ProtocolError('登录已过期',401,'account_token_invalid');
+  const stream=new Stream({siteId:site});
+  // As the module does: the stream closes when the client has gone.
+  stream.gone=new Promise(resolve=>signal.addEventListener('abort',()=>{stream.close();resolve(true);},{once:true}));
+  opened.push(stream);stream.push('ready',{relay:null,storage:null,heartbeat:25});
+  return {status:200,contentType:'text/event-stream; charset=utf-8',stream};
+ }}};
+ const module=await Test.createTestingModule({controllers:[RssdSiteAccountController],providers:[{provide:RssdService,useValue:service}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());app.use(require('compression')());
+ await app.listen(0,'127.0.0.1');t.after(()=>app.close());
+ const address=await app.getUrl()+'/rssd/public/v1/sites/fixture/account/events',headers={'x-rssd-site-token':'fixture-token',authorization:'Bearer rssd_at_fixture','accept-encoding':'gzip'};
+ const answer=await fetch(address,{headers});
+ assert.equal(answer.status,200);assert.match(answer.headers.get('content-type'),/^text\/event-stream/);assert.equal(answer.headers.get('cache-control'),'no-store, no-transform');
+ // Neither compression nor a proxy may hold an event back.
+ assert.equal(answer.headers.get('content-encoding'),null);assert.equal(answer.headers.get('x-accel-buffering'),'no');
+ const reader=answer.body.getReader(),decoder=new TextDecoder(),next=async from=>decoder.decode((await from.read()).value);
+ assert.equal(await next(reader),'event: ready\ndata: {"relay":null,"storage":null,"heartbeat":25}\n\n');
+ // An event reaches the client when it happens.
+ opened[0].push('relay',{waiting:true});
+ assert.equal(await next(reader),'event: relay\ndata: {"waiting":true}\n\n');
+ // The Center ends the stream: its last event is written, then the answer closes.
+ opened[0].push('end',{reason:'signed_out'});opened[0].close();
+ assert.equal(await next(reader),'event: end\ndata: {"reason":"signed_out"}\n\n');assert.equal((await reader.read()).done,true);
+ // The client goes away: the Center hears of it and lets the stream go.
+ const leaving=new AbortController(),left=await fetch(address,{headers,signal:leaving.signal});
+ await left.body.getReader().read();leaving.abort();assert.equal(await opened[1].gone,true);
+ // A stream whose client takes nothing asks for its connection to be closed.
+ const stuck=(await fetch(address,{headers})).body.getReader();await stuck.read();
+ opened[2].cut();await assert.rejects(stuck.read());assert.equal(await opened[2].gone,true);
+ // A refusal is JSON, in the shape of the other account routes.
+ const refused=await fetch(address,{headers:{'x-rssd-site-token':'fixture-token'}});
+ assert.equal(refused.status,401);assert.equal(refused.headers.get('cache-control'),'no-store');assert.deepEqual(await refused.json(),{error:{code:'account_token_invalid',message:'登录已过期'}});
+});
+
+test('the owner sets a site\'s device relay and storage, and the overview names both beside its other services',async t=>{
+ const saved=[];
+ const service={
+  siteServicesOverview:async()=>({upstream:null,sites:[{siteId:'fixture',ai:null,relay:{workspaceId:'research',enabled:true,settings:{keepDays:7},waiting:2,bytes:300},storage:null}]}),
+  siteRelay:{save:async(ctx,siteId,body)=>{saved.push(['relay',siteId,body]);return {siteId,service:'relay',enabled:body.enabled,settings:body.settings};}},
+  siteStorage:{save:async(ctx,siteId,body)=>{saved.push(['storage',siteId,body]);return {siteId,service:'storage',enabled:body.enabled,settings:body.settings};}},
+ };
+ const module=await Test.createTestingModule({imports:[ThrottlerModule.forRoot([{ttl:60000,limit:100}])],controllers:[RssdController],providers:[{provide:RssdService,useValue:service}]}).compile();
+ const app=module.createNestApplication();app.useLogger(false);await app.listen(0,'127.0.0.1');t.after(()=>app.close());
+ const origin=(await app.getUrl())+'/rssd/v1',call=(path,method='GET',body)=>fetch(origin+path,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+ const overview=await call('/site-services');assert.equal(overview.headers.get('cache-control'),'private, no-store');
+ assert.deepEqual((await overview.json()).sites[0].relay,{workspaceId:'research',enabled:true,settings:{keepDays:7},waiting:2,bytes:300});
+ const relay=await call('/site-services/fixture/relay','POST',{workspaceId:'research',enabled:true,settings:{keepDays:3}});
+ assert.equal(relay.headers.get('cache-control'),'no-store');assert.deepEqual(await relay.json(),{siteId:'fixture',service:'relay',enabled:true,settings:{keepDays:3}});
+ const storage=await call('/site-services/fixture/storage','POST',{enabled:false,settings:{keepLapsedDays:30}});
+ assert.equal(storage.headers.get('cache-control'),'no-store');assert.equal((await storage.json()).service,'storage');
+ assert.deepEqual(saved,[['relay','fixture',{workspaceId:'research',enabled:true,settings:{keepDays:3}}],['storage','fixture',{enabled:false,settings:{keepLapsedDays:30}}]]);
 });

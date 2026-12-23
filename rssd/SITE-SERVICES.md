@@ -24,7 +24,7 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 
 | Route | Contract |
 | --- | --- |
-| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone`, its AI service, and its device relay and storage with what each holds now (`relay`: `{enabled, settings, waiting, bytes}`; `storage`: `{enabled, settings, accounts, objects, bytes}`; null for one never saved). No credential or token is ever returned here |
+| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone`, its AI service, and its device relay and storage with what each holds now (`relay`: `{workspaceId, enabled, settings, waiting, bytes}`; `storage`: `{workspaceId, enabled, settings, accounts, objects, bytes}`; null for one never saved). No credential or token is ever returned here |
 | POST /site-services/:siteId/access | `home` (the site's HTTPS origin), `timezone`. Creating a site returns `token`, its proxy credential, once. `rotate: true` replaces the credential and returns the new one; visitors' cookies stay valid |
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
@@ -714,7 +714,18 @@ trust each other only by what they have checked between themselves.
 | GET /api/account/events | events | The notification stream; see Notifications |
 
 All four are a client's calls: `Authorization: Bearer ACCESS`, and no cookie,
-`Origin` or CSRF value. A device in an answer:
+`Origin` or CSRF value. What follows holds for them and for the routes of the
+device relay and of storage:
+
+- A call that succeeds answers 200 to a GET and 201 to a POST. A client takes
+  any 2xx as success.
+- A refusal is `{"error": {"code", "message"}}`. A few say more beside the two,
+  each where its code is described: `error.seq`, `error.epoch`.
+- Bytes travel as base64url without padding, in requests and in answers.
+- A request body over 4 MiB does not reach these services. The Center answers
+  it with its own 413, which is not in the shape above.
+
+A device in an answer:
 
 ```json
 {"deviceId": "kzdvvj2umnduyauf35o36k6kw4", "signedRecord": "AQOhB7_zzhC-…",
@@ -738,10 +749,25 @@ signature. A record that is not exactly the following is refused
 - version `1`; a 32-byte Ed25519 signing key and a 32-byte X25519 key; `seq`,
   eight bytes, at most 2^63−1; `platform`, one of `macos`, `ios`, `android`,
   `windows`, `linux`; `name`, 1 to 128 bytes of UTF-8 with no control
-  character; `inbox_relay`, empty or an `https://` or `wss://` address of at
-  most 512 bytes with a host and no user name; and nothing after it;
+  character; `inbox_relay`, empty or an address of at most 512 bytes in the
+  shape given below; and nothing after it;
 - signed by the record's own signing key over `xsime-device-record-v1`, a zero
   byte and the encoding.
+
+`inbox_relay`, when it is not empty, is held to one shape, so that an address
+registered here reads the same to every client whatever parses it. That is
+narrower than what a URL parser takes:
+
+- `https://` or `wss://`, in lowercase;
+- a host: a name of letters, digits and hyphens in labels joined by single
+  dots (an IPv4 address is one), at most 253 characters and with no dot at the
+  end, or an IPv6 address in brackets without a zone. A name in another
+  script is written in its `xn--` form;
+- optionally `:` and a port from 1 to 65535;
+- optionally a path, then a query: the characters RFC 3986 allows in each,
+  with `%` only ahead of two hexadecimal digits.
+
+No user name, no fragment, no backslash and no space.
 
 `seq` only grows:
 
@@ -782,8 +808,8 @@ and nothing is fetched for it. Its rows are deleted in the same step, except
 where a sign-in merely runs out of time: there is no request to hang that on,
 so the backend's timer deletes them within a minute.
 
-Limits: 60 registrations an hour for one sign-in, 30 removals an hour for one
-account.
+Limits: a sign-in calls `device` 60 times an hour, calls that are refused
+included; an account's devices call `devices/remove` 30 times an hour.
 
 | Code | Status | |
 | --- | --- | --- |
@@ -809,9 +835,10 @@ name, one `data:` line of JSON and an empty line:
 | `storage` | `{"epoch": 1, "cursor": 43}` | The account's objects changed, or its storage was emptied: fetch `changes` unless that is where the client already stands. A device hears of its own writes too |
 | `devices` | `{}` | The account's devices changed: one was registered, replaced its record or is gone. Fetch `devices` |
 | `ping` | `{}` | Every 25 seconds, so that either end notices a dead connection |
-| `end` | `{"reason": "signed_out"}` | Last; the Center then closes. `signed_out`: the sign-in ended, in any of the ways named under Devices or by running out; `replaced`: the same sign-in opened another stream |
+| `end` | `{"reason": "signed_out"}` | Last; the Center then closes. `signed_out`: the sign-in ended, in any of the ways named under Devices or by running out; `replaced`: the same sign-in opened another stream; `unavailable`: the site has switched its account service off, and the sign-in is as it was |
 
-A client ignores an event it does not know.
+A client ignores an event it does not know. After an `end` whose reason it does
+not know, and after `unavailable`, it does as after a stream that broke.
 
 - The stream belongs to the sign-in, not to the access token that opened it.
   It stays open across token refreshes and ends when the sign-in does; the
@@ -827,6 +854,8 @@ A client ignores an event it does not know.
   `signed_out` it stays away until its user is signed in again.
 - A client that cannot hold a stream (a keyboard extension; an application in
   the background) asks `inbox` and `changes` instead when it runs.
+- A client reads what it is sent. Under one that has stopped reading, events
+  pile up at the Center, which closes the connection at 200 of them.
 - `RSSD_EVENTS_MAX_STREAMS` (300) caps the streams open on the whole Center,
   counted apart from the AI relay's answers in progress. Beyond it the answer
   is `account_events_busy` (503): try again in a minute. One sign-in opens at
@@ -1039,6 +1068,8 @@ names the time. After it the backend's timer empties the account's storage as
 | `writesPerMinute` | 60 | `write` calls for one account |
 
 One sign-in asks `status` and `changes` at most 120 times a minute together.
+An account calls `reset` five times an hour. A `write` or a `reset` that is
+refused for its epoch is counted like one that is not.
 
 `rssd_storage_accounts` holds, for an account on a site, its epoch, its change
 number, its totals and since when it may no longer write.

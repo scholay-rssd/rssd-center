@@ -425,3 +425,45 @@ CREATE TABLE IF NOT EXISTS rssd_account_memberships (
  PRIMARY KEY ("siteId","accountId")
 );
 CREATE INDEX IF NOT EXISTS rssd_account_memberships_account ON rssd_account_memberships ("accountId");
+-- Devices (rssd/site-devices.cjs): the signed record of the device a client's sign-in runs on. One sign-in, one
+-- device, on one site, and the row goes when its sign-in ends. `record` is the record as it was registered, as
+-- base64url. `platform`, `name` and `seq` are read from it.
+CREATE TABLE IF NOT EXISTS rssd_account_devices (
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,"deviceId" TEXT NOT NULL,"sessionId" TEXT NOT NULL UNIQUE,
+ record TEXT NOT NULL,platform TEXT NOT NULL,name TEXT NOT NULL,seq BIGINT NOT NULL,
+ "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("siteId","accountId","deviceId")
+);
+CREATE INDEX IF NOT EXISTS rssd_account_devices_account ON rssd_account_devices ("accountId");
+-- The device relay (rssd/site-relay.cjs): an envelope waiting for one device of an account, sealed by another.
+-- `ciphertext` is the envelope's bytes as base64url, which the Center never reads. `size` is their number.
+-- A row goes when its device acknowledges it, when it expires, or with its device.
+CREATE TABLE IF NOT EXISTS rssd_relay_envelopes (
+ seq BIGSERIAL PRIMARY KEY,"siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,"fromDeviceId" TEXT NOT NULL,"toDeviceId" TEXT NOT NULL,
+ "messageId" TEXT NOT NULL,size INTEGER NOT NULL,ciphertext TEXT NOT NULL,expires BIGINT NOT NULL,
+ "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE ("siteId","accountId","fromDeviceId","messageId")
+);
+CREATE INDEX IF NOT EXISTS rssd_relay_envelopes_inbox ON rssd_relay_envelopes ("siteId","accountId","toDeviceId",seq);
+CREATE INDEX IF NOT EXISTS rssd_relay_envelopes_account ON rssd_relay_envelopes ("accountId");
+CREATE INDEX IF NOT EXISTS rssd_relay_envelopes_expiry ON rssd_relay_envelopes (expires);
+-- Storage (rssd/site-storage.cjs): objects a client keeps for its account on a site, encrypted by the client.
+-- rssd_storage_accounts is the account's standing there: `epoch` moves on when its storage is emptied, `rev`
+-- numbers its changes, `purgedRev` is the newest change whose tombstone is gone (a cursor older than that may
+-- have missed a deletion), the totals count what is not deleted, and `lapsedAt` is since when it may not write.
+CREATE TABLE IF NOT EXISTS rssd_storage_accounts (
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 1,rev BIGINT NOT NULL DEFAULT 0,"purgedRev" BIGINT NOT NULL DEFAULT 0,
+ objects INTEGER NOT NULL DEFAULT 0,tombstones INTEGER NOT NULL DEFAULT 0,bytes BIGINT NOT NULL DEFAULT 0,"lapsedAt" TIMESTAMPTZ(3),
+ "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("siteId","accountId")
+);
+CREATE INDEX IF NOT EXISTS rssd_storage_accounts_account ON rssd_storage_accounts ("accountId");
+-- An object, or the tombstone of one (`deleted`, no bytes). `version` is the object's own count of writes,
+-- `rev` the account's change number at its last write.
+CREATE TABLE IF NOT EXISTS rssd_storage_objects (
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,collection TEXT NOT NULL,"objectId" TEXT NOT NULL,version BIGINT NOT NULL,rev BIGINT NOT NULL,
+ deleted BOOLEAN NOT NULL DEFAULT false,size INTEGER NOT NULL DEFAULT 0,ciphertext TEXT,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("siteId","accountId",collection,"objectId")
+);
+CREATE INDEX IF NOT EXISTS rssd_storage_objects_changes ON rssd_storage_objects ("siteId","accountId",rev);
+CREATE INDEX IF NOT EXISTS rssd_storage_objects_account ON rssd_storage_objects ("accountId");
+CREATE INDEX IF NOT EXISTS rssd_storage_objects_tombstones ON rssd_storage_objects ("updatedAt") WHERE deleted;
