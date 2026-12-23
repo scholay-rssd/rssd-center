@@ -1,5 +1,5 @@
 'use strict';
-const {setTimeout:pause}=require('node:timers/promises');
+const {runLoop}=require('./connector-loop.cjs');
 // When the Center asks for traffic labels. The vendored ledger keeps its own
 // limits: one paid request per platform in each four-hour window and five US
 // dollars a month. A plan only ever asks less often and spends less.
@@ -88,19 +88,21 @@ async function collectDue({db,store,collector,endpoints,plan,now=Date.now,retry=
 const count=(results,status)=>results.filter(result=>result.status===status).length;
 const summary=results=>`Labels collection: ${results.length} platform${results.length===1?'':'s'} due, ${count(results,'success')} updated, ${count(results,'uncertain')} unconfirmed, ${count(results,'price_unavailable')} failed the price check, ${count(results,'budget_exhausted')} held by the monthly limit`;
 
-// The worker's loop: a pass a minute until it is stopped, or until its
-// configuration no longer points at this ledger or no longer enables
-// collection. A plan it cannot follow ends it with an error. Failed price
-// checks are remembered for as long as the loop runs.
-async function runPasses({db,store,collector,endpoints,config,readConfig,signal,now=Date.now,tickMs=60000,log=console.log}){
- const retry=new Map();
- while(!signal.aborted){
-  const current=await readConfig();
-  if(current.orgId!==config.orgId||current.database!==config.database||current.collectionEnabled!==true)return;
-  const results=await collectDue({db,store,collector,endpoints,plan:labelsPlan(current),now,retry,signal});
-  if(results.length)log(summary(results));
-  await pause(tickMs,null,{signal}).catch(()=>{});
- }
+// The worker's loop, on the loop every scheduled connector shares (connector-loop.cjs): a pass a minute until
+// it is stopped, or until its configuration no longer points at this ledger or no longer enables collection.
+// A plan it cannot follow ends it with an error before anyone is asked. A pass that throws is retried after a
+// minute and then longer, and noted in the ledger, where the board and the connector list read it. Failed
+// price checks are remembered for as long as the loop runs.
+async function runPasses({db,store,collector,endpoints,config,readConfig,signal,now=Date.now,tickMs=60000,log=console.log,...loop}){
+ const retry=new Map();let plan;
+ await runLoop({...loop,cycleMs:tickMs,signal,
+  unchanged:async()=>{
+   const current=await readConfig();
+   if(current.orgId!==config.orgId||current.database!==config.database||current.collectionEnabled!==true)return false;
+   plan=labelsPlan(current);return true;
+  },
+  cycle:async()=>{const results=await collectDue({db,store,collector,endpoints,plan,now,retry,signal});if(results.length)log(summary(results));},
+  report:async({ok,reason})=>{if(!ok)store.noteLabelWorker(db,{configured:true,now:now(),message:`采集出错（${reason}），稍后重试`});}});
 }
 
 // The board shows the Center's monthly limit when it is below the ledger's.

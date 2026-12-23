@@ -10,7 +10,8 @@ async function main(){
  const store=await import('./legacy-labels/labels-store.mjs'),{LABEL_ENDPOINTS,createTikHubProvider}=await import('./legacy-labels/labels-provider.mjs'),{createLabelsCollector}=await import('./legacy-labels/labels-collector.mjs');
  const db=store.openLabelsStore(config.database),collector=createLabelsCollector({db,provider:createTikHubProvider({db,token})});
  const stop=new AbortController();for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>stop.abort());
- // The ledger is checked every minute; the provider hears from us only when a platform is due.
+ // The ledger is checked every minute, on the shared loop (connector-loop.cjs); the provider hears from us
+ // only when a platform is due.
  try{await runPasses({db,store,collector,endpoints:LABEL_ENDPOINTS,config,readConfig:()=>configuration(),signal:stop.signal});}finally{db.close();}
 }
 main().catch(()=>{console.error('Labels collector stopped; inspect the private configuration and preserved ledger');process.exitCode=1;});
