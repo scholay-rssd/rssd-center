@@ -301,6 +301,36 @@ test('a request that gets no answer leaves a platform user\'s allowance alone, a
  assert.deepEqual((await b.ai.usage(b.owner,b.siteId)).usage.map(row=>[row.callerKind,row.signedIn,row.requests]),[['account',true,1]]);
 });
 
+test('a member has the member allowance, never less than a signed-in caller\'s, and a site saved before the setting has its default',async()=>{
+ // The account service says what a caller's membership entitles to; here a header stands in for it.
+ const identify=async(context,headers)=>headers['x-test-account']?{id:headers['x-test-account'],client:true,entitlements:(headers['x-test-entitlements']||'').split(',').filter(Boolean)}:null;
+ const f=await setup({settings:{dailySignedIn:2,dailyMember:4,dailyAnonymous:0},identify});
+ const as=(id,member)=>({...f.proxy(),'x-test-account':id,...(member?{'x-test-entitlements':member===true?'ai':member}:{})}),body={messages:[{role:'user',content:'问'}],stream:true};
+ const allowance=async(id,member)=>{const {limit,remaining}=(await f.ai.session(f.siteId,as(id,member),{})).body;return [limit,remaining];};
+ const ask=async(id,member)=>read(await f.ai.chat(f.siteId,as(id,member),{},body));
+ assert.deepEqual(await allowance('m1',true),[4,4]);assert.deepEqual(await allowance('m1',false),[2,2]);
+ // It is the `ai` entitlement that gives it: a membership that entitles to something else leaves the ordinary allowance.
+ assert.deepEqual(await allowance('m3','sync'),[2,2]);assert.deepEqual(await allowance('m3','sync,ai'),[4,4]);
+ for(let n=0;n<4;n++)await ask('m1',true);
+ await refused(ask('m1',true),'ai_daily_limit',429);assert.deepEqual(await allowance('m1',true),[4,0]);
+ // The count is the account's own: the same four requests, read against the ordinary limit.
+ assert.deepEqual(await allowance('m1',false),[2,0]);await refused(ask('m1',false),'ai_daily_limit',429);
+ // Usage is recorded as for any signed-in caller.
+ assert.deepEqual((await f.ai.usage(f.owner,f.siteId)).usage.map(row=>[row.callerKind,row.signedIn,row.requests,row.callers]),[['account',true,4,1]]);
+ // A member never has less than another signed-in caller.
+ await f.ai.save(f.owner,f.siteId,{settings:{dailyMember:1}});assert.deepEqual(await allowance('m2',true),[2,2]);assert.deepEqual(await allowance('m2',false),[2,2]);
+ await f.ai.save(f.owner,f.siteId,{settings:{dailyMember:0,dailySignedIn:0}});assert.deepEqual(await allowance('m2',true),[0,0]);
+ // A site saved before the setting existed has its default, until a save writes it down.
+ await f.ai.save(f.owner,f.siteId,{settings:{dailySignedIn:2}});
+ await db.$executeRawUnsafe(`UPDATE rssd_site_services SET config=config-'dailyMember' WHERE "siteId"=$1 AND service='ai'`,f.siteId);
+ assert.deepEqual(await allowance('m2',true),[200,200]);assert.deepEqual(await allowance('m2',false),[2,2]);
+ assert.equal((await f.ai.save(f.owner,f.siteId,{settings:{dailyAnonymous:1}})).settings.dailyMember,200);
+ await refused(f.ai.save(f.owner,f.siteId,{settings:{dailyMember:-1}}),'invalid_request',400);
+ // An outside identity bound to a member's account has the member's allowance as well.
+ const b=await forumSetup({platform:{daily:0},settings:{dailySignedIn:1,dailyMember:2},bound:async()=>({id:'account-9',entitlements:['ai']})});
+ await read(await b.ask());await read(await b.ask());await refused(b.ask(),'ai_daily_limit',429);
+});
+
 test('answers in progress are capped, and a departed visitor stops the upstream request',async()=>{
  const open=[];
  // An upstream that sends one chunk and then waits until it is told to finish or is aborted.

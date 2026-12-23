@@ -400,3 +400,13 @@ ALTER TABLE rssd_accounts ALTER COLUMN email DROP NOT NULL;
 ALTER TABLE rssd_accounts ALTER COLUMN "passwordHash" DROP NOT NULL;
 -- The platform whose sign-in started a web session. Absent for a session started with a password.
 ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS via TEXT;
+-- Membership (rssd/site-accounts.cjs): a plan the owner hands to one account on one site, by hand. Nothing is
+-- bought. A pool's sites share its accounts and not this, so a row is one site's and the site is part of its key.
+-- `until` absent means it does not run out, and a row whose `until` has passed gives nothing. `note` is the
+-- owner's own and is never given to the site. The rows of an account are deleted with it.
+CREATE TABLE IF NOT EXISTS rssd_account_memberships (
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL,plan TEXT NOT NULL,until TIMESTAMPTZ(3),note TEXT,
+ "grantedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY ("siteId","accountId")
+);
+CREATE INDEX IF NOT EXISTS rssd_account_memberships_account ON rssd_account_memberships ("accountId");

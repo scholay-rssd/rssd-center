@@ -1,9 +1,11 @@
 'use client';
 // The accounts part of "site services": which sites let their visitors sign
 // in, the pools those accounts live in, and what the owner may do to one
-// account. Nothing about a password is ever shown. See rssd/SITE-SERVICES.md.
-import { useCallback, useEffect, useState } from 'react';
-import { Drawer } from './view/center/preview/parts';
+// account, a membership on one of its sites among them. Nothing about a
+// password is ever shown. See rssd/SITE-SERVICES.md.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Drawer, usePaged } from './view/center/preview/parts';
+import { dayKey } from './view/center/preview/model';
 import type { RssdApi } from './api';
 
 // The clients of a site, one per line: id | name | redirect URIs separated by spaces.
@@ -21,6 +23,7 @@ const identityText = (list?: Row[]) => (list || []).map(item => `${platforms[ite
 // An account that came in through a platform may have no address: it is named by who it is there.
 const nameOf = (account: Row) => account.email || identityText(account.identities) || account.id;
 const when = (value?: string | null) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—');
+const memberText = (held?: Row) => (!held ? '不是会员' : !held.live ? `会员已于 ${when(held.until)} 到期` : held.until ? `会员，到 ${when(held.until)} 为止` : '会员，长期有效');
 
 function AccountDrawer({ api, site, registry, pools, mail, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; pools: Row[]; mail: boolean; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
   const account: Row | null = site.account, pool: string | undefined = account?.settings.pool;
@@ -68,10 +71,36 @@ function AccountDrawer({ api, site, registry, pools, mail, onClose, onSaved }: {
   </Drawer>;
 }
 
-/** One account the owner looked up, with the three things the owner may do to it. */
-function Found({ api, account, onChanged }: { api: RssdApi; account: Row; onChanged: (notice: string) => Promise<unknown> }) {
+type Act = (path: string, body: Row | undefined, done: (result: Row) => string | void) => void;
+
+/** An account's membership on one site of its pool: the owner grants it, changes when it runs out, or ends it. */
+function Membership({ name, siteId, held, busy, act }: { name: string; siteId: string; held?: Row; busy: boolean; act: Act }) {
+  const live = Boolean(held?.live), was = { day: live && held!.until ? dayKey(new Date(held!.until)) : '', forever: live && !held!.until, note: held?.note || '' };
+  const [day, setDay] = useState(was.day), [forever, setForever] = useState(was.forever), [note, setNote] = useState(was.note);
+  // A membership runs to the end of the day the owner picks, by the clock of the owner's own browser, as every time on this page is shown.
+  // Only what the owner changed is sent, so a time set to the minute elsewhere is not rounded to the end of its day by saving a note.
+  const until = forever !== was.forever || (!forever && day !== was.day), remark = note.trim() !== was.note;
+  const submit = () => act('/membership', { siteId, ...(!live || until ? { until: forever ? null : new Date(day + 'T23:59:59').toISOString() } : {}), ...((live ? remark : note.trim()) ? { note: note.trim() || null } : {}) },
+    () => `${name} 在 ${siteId} 的会员已${live ? '更新' : '发放'}`);
+  return <form onSubmit={event => { event.preventDefault(); submit(); }}>
+    <fieldset>
+      <legend>{siteId} 的会员</legend>
+      <p>{memberText(held)}{held && <small>　发放于 {when(held.grantedAt)}</small>}</p>
+      <label>到期日<input type="date" required={!forever} disabled={forever} min={dayKey(new Date())} value={day} onChange={event => setDay(event.target.value)} /><small>到这一天结束为止。</small></label>
+      <label className="ca-check"><input type="checkbox" checked={forever} onChange={event => setForever(event.target.checked)} />长期有效</label>
+      <label>备注<input maxLength={200} value={note} onChange={event => setNote(event.target.value)} placeholder="例如：内测用户" /><small>只有你能看到，不会发给站点。</small></label>
+      <div className="ca-actions">
+        {held && <button type="button" disabled={busy} onClick={() => act('/membership/end', { siteId }, () => `${name} 在 ${siteId} 的会员${live ? '已结束' : '记录已清除'}`)}>{live ? '结束会员' : '清除记录'}</button>}
+        <button className="cp-primary" disabled={busy || (!forever && !day) || (live && !until && !remark)}>{live ? '保存更改' : '发放会员'}</button>
+      </div>
+    </fieldset>
+  </form>;
+}
+
+/** One account the owner looked up, with what the owner may do to it. `sites`: the sites of its pool, each with its own membership. */
+function Found({ api, account, sites, onChanged }: { api: RssdApi; account: Row; sites: string[]; onChanged: (notice: string) => Promise<unknown> }) {
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [reset, setReset] = useState<Row | null>(null), [copied, setCopied] = useState('');
-  const act = (path: string, body: Row | undefined, done: (result: Row) => string | void) => {
+  const act: Act = (path, body, done) => {
     setBusy(true); setError('');
     api('/site-accounts/' + encodeURIComponent(account.id) + path, 'POST', body).then(async result => { const text = done(result); if (text) await onChanged(text); })
       .catch(e => setError(message(e))).finally(() => setBusy(false));
@@ -95,11 +124,17 @@ function Found({ api, account, onChanged }: { api: RssdApi; account: Row; onChan
       <button disabled={busy || !account.sessions} onClick={() => act('/revoke', undefined, result => `${name} 的 ${result.revoked} 个会话已退出`)}>退出所有会话</button>
       <button disabled={busy || disabled || !account.email} onClick={() => act('/reset-code', undefined, result => { setReset(result); })}>生成重置码</button>
     </div>
+    {sites.length > 0 && <p className="cp-muted">会员由你在这里手动发放，只在发放的那个站点有效，同一个用户池的其他站点不受影响。</p>}
+    {sites.map(siteId => {
+      const held = (account.memberships || []).find((item: Row) => item.siteId === siteId);
+      // Remounted when the record changes, so the fields show what was saved.
+      return <Membership key={siteId + '|' + (held?.updatedAt || '')} name={name} siteId={siteId} held={held} busy={busy} act={act} />;
+    })}
   </div>;
 }
 
 export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] }) {
-  const [data, setData] = useState<{ mail?: boolean; pools: Row[]; recent: Row[]; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [data, setData] = useState<{ mail?: boolean; memberships?: Row[]; membershipCount?: number; pools: Row[]; recent: Row[]; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [open, setOpen] = useState<string | null>(null), [query, setQuery] = useState(''), [by, setBy] = useState('email'), [found, setFound] = useState<Row[] | null>(null);
   const load = useCallback(() => api('/site-accounts').then(setData), [api]);
   useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
@@ -108,6 +143,10 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
   const site = data?.sites.find(item => item.siteId === open);
   const saved = async (text: string) => { setNotice(text); await load(); if (found && query) await search(query, by); };
   const spaceName = (id: string) => registry.find(w => w.id === id)?.name || id;
+  const members = usePaged(data?.memberships || [], ''), finder = useRef<HTMLFormElement>(null);
+  // From the list of members to the account itself, looked up as the owner would type it.
+  const lookup = (row: Row): [string, string] | null => (row.email ? [row.email, 'email'] : row.identities?.[0] ? [row.identities[0].label, row.identities[0].platform] : null);
+  const show = (text: string, how: string) => { setNotice(''); setError(''); setBy(how); setQuery(text); search(text, how).then(() => finder.current?.scrollIntoView?.({ block: 'start' })).catch(e => setError(message(e))); };
   return <section aria-label="站点账号">
     <div className="cp-section-heading"><div><h3>账号</h3><p>让站点的访客注册和登录。账号属于用户池，同一个用户池的站点共用账号。这些账号进不了 Center 后台。</p></div></div>
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
@@ -135,14 +174,30 @@ export function SiteAccounts({ api, registry }: { api: RssdApi; registry: Row[] 
         <tbody>{data.recent.map(row => <tr key={row.id}><td>{row.email || '（没有邮箱）'}{identityText(row.identities) && <small>{identityText(row.identities)}</small>}</td><td>{row.poolId}</td><td>{row.createdSiteId}</td><td><time>{when(row.createdAt)}</time></td><td>{row.status === 'disabled' ? '已停用' : '正常'}</td></tr>)}</tbody>
       </table></div>
     </>}
-    {data && data.pools.length > 0 && <form className="ca-form ca-wide" aria-label="查找账号" onSubmit={event => { event.preventDefault(); setNotice(''); setError(''); search(query, by).catch(e => setError(message(e))); }}>
+    {data && data.pools.length > 0 && <>
+      <h4 className="ca-subheading">会员</h4>
+      {members.rows.length > 0 ? <div className="cp-table-wrap"><table className="cp-demands-table">
+          <thead><tr><th>账号</th><th className="cp-fit">站点</th><th className="cp-fit">到期</th><th>备注</th><th className="cp-fit">发放时间</th></tr></thead>
+          <tbody>{members.rows.map(row => { const find = lookup(row); return <tr key={row.siteId + '|' + row.accountId}>
+            <td>{find ? <button className="cp-task-title" onClick={() => show(...find)}>{row.email || '（没有邮箱）'}</button> : row.accountId}{identityText(row.identities) && <small>{identityText(row.identities)}</small>}</td>
+            <td>{row.siteId}</td>
+            <td>{row.until ? <time>{when(row.until)}</time> : '长期有效'}{!row.live && <small>已到期</small>}</td>
+            <td>{row.note || '—'}</td>
+            <td><time>{when(row.grantedAt)}</time></td>
+          </tr>; })}</tbody>
+        </table></div>
+        : <div className="cp-empty"><h3>还没有会员</h3><p>在下面找到账号后，可以为它发放某个站点的会员。</p></div>}
+      {members.pager}
+      {(data.membershipCount || 0) > (data.memberships || []).length && <p className="cp-muted">共有 {data.membershipCount} 条会员记录，这里只列出前 {(data.memberships || []).length} 条。其余的请在下面按账号查找。</p>}
+    </>}
+    {data && data.pools.length > 0 && <form ref={finder} className="ca-form ca-wide" aria-label="查找账号" onSubmit={event => { event.preventDefault(); setNotice(''); setError(''); search(query, by).catch(e => setError(message(e))); }}>
       <label>查找方式<select value={by} onChange={event => { setBy(event.target.value); setQuery(''); setFound(null); }}><option value="email">邮箱</option><option value="linuxdo">LINUX DO 用户名</option></select></label>
       {by === 'email' ? <label>按邮箱查找账号<input type="email" required value={query} onChange={event => { setQuery(event.target.value); setFound(null); }} placeholder="完整的邮箱地址" /></label>
         : <label>按 LINUX DO 用户名查找账号<input required maxLength={100} value={query} onChange={event => { setQuery(event.target.value); setFound(null); }} placeholder="论坛上的用户名，或用户编号" /><small>用户名是对方最近一次登录时的。没有邮箱的账号只能这样找。</small></label>}
       <div className="ca-actions"><button className="cp-primary">查找</button></div>
     </form>}
     {found && !found.length && <p className="cp-muted" role="status">{by === 'email' ? '没有这个邮箱的账号。' : '没有绑定这个 LINUX DO 用户的账号。'}</p>}
-    {found?.map(account => <Found key={account.id} api={api} account={account} onChanged={saved} />)}
+    {found?.map(account => <Found key={account.id} api={api} account={account} sites={data?.pools.find(pool => pool.id === account.poolId)?.sites || []} onChanged={saved} />)}
     {site && data && <AccountDrawer api={api} site={site} registry={registry} pools={data.pools} mail={Boolean(data.mail)} onClose={() => setOpen(null)} onSaved={saved} />}
   </section>;
 }

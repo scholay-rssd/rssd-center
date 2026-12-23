@@ -3,7 +3,7 @@
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {Pool}=require('pg');
 const {RssdStore}=require('./store.cjs'),{SiteServices}=require('./site-services.cjs'),{SiteAi}=require('./site-ai.cjs');
-const {SiteAccounts,hashPassword,verifyPassword,email,cookieName,redirectUri,challengeOf,oauthCookieName,returnPath,settings:accountSettings}=require('./site-accounts.cjs');
+const {SiteAccounts,hashPassword,verifyPassword,email,cookieName,redirectUri,challengeOf,oauthCookieName,returnPath,expiry,settings:accountSettings}=require('./site-accounts.cjs');
 const protocol=require('./protocol.cjs');
 const SECRET='test encryption key '.repeat(3),NOW=Date.parse('2026-12-14T04:00:00Z'),HOME='https://site.example',PASSWORD='correct horse battery';
 let pool,db,store;
@@ -76,7 +76,7 @@ test('a visitor registers, is signed in at once, and signs out and in again',asy
  const made=await browser.register({email:' '+mail.toUpperCase()+' ',password:PASSWORD});
  assert.deepEqual(made.body,{signedIn:true,account:{email:mail}});
  assert.equal(made.sessionCookie.name,cookieName(site.siteId));assert.match(made.sessionCookie.value,/^rssd_acct_[-_A-Za-z0-9]{43}$/);assert.equal(made.sessionCookie.maxAge,60*86400000);
- assert.deepEqual((await browser.session()).body.account,{email:mail,identities:[]});
+ assert.deepEqual((await browser.session()).body.account,{email:mail,identities:[],membership:null});
  // Nothing that signs a visitor in is stored as it is.
  const stored=JSON.stringify(await db.$queryRawUnsafe('SELECT * FROM rssd_accounts a JOIN rssd_account_sessions s ON s."accountId"=a.id WHERE a.email=$1',mail));
  assert(!stored.includes(PASSWORD)&&!stored.includes(made.sessionCookie.value));
@@ -340,8 +340,8 @@ test('a client signs its user in through the site and gets tokens it can use',as
  const tokens=(await token({grantType:'authorization_code',code,codeVerifier:VERIFIER,clientId:'ime',redirectUri:'xsime://sign-in',deviceName:'书房的电脑'})).body;
  assert.deepEqual(Object.keys(tokens).sort(),['accessToken','account','expiresIn','refreshToken','tokenType']);
  assert.match(tokens.accessToken,/^rssd_at_[-_A-Za-z0-9]{43}$/);assert.match(tokens.refreshToken,/^rssd_rt_[-_A-Za-z0-9]{43}$/);
- assert.equal(tokens.expiresIn,3600);assert.equal(tokens.tokenType,'Bearer');assert.deepEqual(tokens.account,{email:mail});
- assert.deepEqual((await me(tokens.accessToken)).body,{account:{email:mail},client:{id:'ime'}});
+ assert.equal(tokens.expiresIn,3600);assert.equal(tokens.tokenType,'Bearer');assert.deepEqual(tokens.account,{email:mail,identities:[],membership:null});
+ assert.deepEqual((await me(tokens.accessToken)).body,{account:{email:mail,identities:[],membership:null},client:{id:'ime'}});
  // Neither token nor the code is stored as it is.
  const rows=await db.$queryRawUnsafe('SELECT s."tokenHash",s."accessHash",k."codeHash" FROM rssd_account_sessions s JOIN rssd_account_codes k ON k."accountId"=s."accountId" WHERE s.kind=$1 AND s."accountId"=$2','client',await accountId(f,mail));
  const stored=JSON.stringify(rows);assert.equal(rows.length,1);
@@ -415,7 +415,7 @@ test('a refresh token is replaced at each use, and replaying an old one ends tha
  const {f,mail,token,signIn,me}=await clientSetup();
  const first=await signIn(),refresh=(value,clientId='ime')=>token({grantType:'refresh_token',refreshToken:value,clientId});
  const second=(await refresh(first.refreshToken)).body;
- assert.notEqual(second.refreshToken,first.refreshToken);assert.notEqual(second.accessToken,first.accessToken);assert.deepEqual(second.account,{email:mail});
+ assert.notEqual(second.refreshToken,first.refreshToken);assert.notEqual(second.accessToken,first.accessToken);assert.deepEqual(second.account,{email:mail,identities:[],membership:null});
  // The access token it replaced stops at once.
  await refused(me(first.accessToken),'account_token_invalid',401);
  assert.equal((await me(second.accessToken)).body.account.email,mail);
@@ -709,12 +709,12 @@ test('a first sign-in with the platform makes an account with no address and no 
  assert.equal(done.redirect,HOME+'/account/');assert.equal(done.clearOauth,oauthCookieName(site.siteId));assert.match(done.sessionCookie.value,/^rssd_acct_/);
  assert.deepEqual(forum.calls,[{clientId:'client-fixture',clientSecret:'connect-secret-fixture',code:forum.calls[0].code,redirectUri:HOME+'/api/account/oauth/linuxdo/callback'}]);
  const session=(await b.session()).body;
- assert.equal(session.signedIn,true);assert.deepEqual(session.account,{email:null,identities:[{platform:'linuxdo',label:'neo'}]});
+ assert.equal(session.signedIn,true);assert.deepEqual(session.account,{email:null,identities:[{platform:'linuxdo',label:'neo'}],membership:null});
  const [account]=await db.$queryRawUnsafe('SELECT a.id,a.email,a."passwordHash",a."emailVerifiedAt",a."createdSiteId" FROM rssd_accounts a JOIN rssd_account_identities i ON i."accountId"=a.id WHERE i."orgId"=$1 AND i.subject=$2',f.owner.orgId,'4321');
  assert.deepEqual({...account,id:null},{id:null,email:null,passwordHash:null,emailVerifiedAt:null,createdSiteId:site.siteId});
  // Another browser, the same person under a new name there: the same account, and the newer name.
  const again=await site.browser('203.0.113.60');await through(again,{subject:'4321',label:'the-one'});
- assert.deepEqual((await again.session()).body.account,{email:null,identities:[{platform:'linuxdo',label:'the-one'}]});
+ assert.deepEqual((await again.session()).body.account,{email:null,identities:[{platform:'linuxdo',label:'the-one'}],membership:null});
  assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_accounts WHERE "orgId"=$1',f.owner.orgId))[0].n,1);
  // Someone else there is someone else here.
  const other=await site.browser('203.0.113.61');await through(other,{subject:'99',label:'smith'});
@@ -803,7 +803,7 @@ test('a signed-in account links the platform to itself, and two accounts are nev
  await b.register({email:mail,password:PASSWORD});const id=await accountId(f,mail),session=b.cookies[cookieName(site.siteId)];
  const linked=await through(b,{subject:'4321',label:'neo'},{return:'/account/'});
  assert.equal(errorOf(linked),null);assert.equal(linked.sessionCookie,undefined);assert.equal(b.cookies[cookieName(site.siteId)],session,'linking keeps the session');
- assert.deepEqual((await b.session()).body.account,{email:mail,identities:[{platform:'linuxdo',label:'neo'}]});assert.deepEqual(await identityRows(id),[{platform:'linuxdo',subject:'4321',label:'neo'}]);
+ assert.deepEqual((await b.session()).body.account,{email:mail,identities:[{platform:'linuxdo',label:'neo'}],membership:null});assert.deepEqual(await identityRows(id),[{platform:'linuxdo',subject:'4321',label:'neo'}]);
  // From now on either way reaches the one account.
  const phone=await site.browser('203.0.113.90');assert.equal(errorOf(await through(phone,{subject:'4321',label:'neo'})),null);assert.equal((await phone.session()).body.account.email,mail);
  assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_accounts WHERE "orgId"=$1',f.owner.orgId))[0].n,1);
@@ -811,7 +811,7 @@ test('a signed-in account links the platform to itself, and two accounts are nev
  assert.equal(errorOf(await through(b,{subject:'5555',label:'other'})),'account_identity_exists');
  const second=await site.browser('203.0.113.91'),mail2=address();await second.register({email:mail2,password:PASSWORD});
  assert.equal(errorOf(await through(second,{subject:'4321',label:'neo'})),'account_identity_taken');
- assert.deepEqual((await second.session()).body.account,{email:mail2,identities:[]});assert.deepEqual(await identityRows(id),[{platform:'linuxdo',subject:'4321',label:'neo'}]);
+ assert.deepEqual((await second.session()).body.account,{email:mail2,identities:[],membership:null});assert.deepEqual(await identityRows(id),[{platform:'linuxdo',subject:'4321',label:'neo'}]);
  const [audit]=await db.$queryRawUnsafe('SELECT actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.identity-link');
  assert.equal(audit.actor,'account:'+id);assert.deepEqual(audit.payload,{accountId:id,poolId:'readers',siteId:site.siteId,platform:'linuxdo'});
  // The password still works, and still guards what it guarded.
@@ -822,7 +822,7 @@ test('a signed-in account links the platform to itself, and two accounts are nev
  assert.equal((await there.session()).body.account.email,mail);
  const apart=await f.site('members',LINUXDO,SECRET_OF),far=await apart.browser('203.0.113.93');
  const farState=new URL((await far.oauthStart()).redirect).searchParams.get('state');await far.oauthCallback({code:forum.grant({subject:'4321',label:'neo'}),state:farState});
- assert.deepEqual((await far.session()).body.account,{email:null,identities:[{platform:'linuxdo',label:'neo'}]});
+ assert.deepEqual((await far.session()).body.account,{email:null,identities:[{platform:'linuxdo',label:'neo'}],membership:null});
 });
 
 test('an account without an address adds one with a password, once, and then signs in either way',async()=>{
@@ -901,4 +901,283 @@ test('a session started with a password is not a fresh platform sign-in, and a p
  const [row]=await db.$queryRawUnsafe('SELECT via FROM rssd_account_sessions WHERE "accountId"=$1',(await f.accounts.find(f.owner,{platform:'linuxdo',name:'neo'})).accounts[0].id);assert.equal(row.via,'linuxdo');
  const reader=await site.browser('203.0.113.131'),mail=address();await reader.register({email:mail,password:PASSWORD});
  const [plain]=await db.$queryRawUnsafe('SELECT via FROM rssd_account_sessions WHERE "accountId"=$1',await accountId(f,mail));assert.equal(plain.via,null);
+});
+
+// --- membership ------------------------------------------------------------
+
+const DAY=86400000,at=ms=>new Date(ms).toISOString(),memberOf=until=>({plan:'member',until,entitlements:['ai']});
+const memberships=id=>db.$queryRawUnsafe('SELECT "siteId" FROM rssd_account_memberships WHERE "accountId"=$1',id);
+const membershipAudit=f=>db.$queryRawUnsafe('SELECT action,actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action LIKE $2',f.owner.orgId,'account.membership-%');
+
+test('the owner grants a membership on one site, and that site\'s pages and clients read it',async()=>{
+ const {f,site,browser,mail,signIn,me,token}=await clientSetup(),id=await accountId(f,mail),until='2027-06-30T15:59:59.999Z';
+ // Nobody is a member until the owner says so, and every answer that tells a caller who it is says that too.
+ const before=await signIn();
+ assert.deepEqual((await browser.session()).body.account,{email:mail,identities:[],membership:null});
+ assert.deepEqual(before.account,{email:mail,identities:[],membership:null});assert.deepEqual((await me(before.accessToken)).body,{account:{email:mail,identities:[],membership:null},client:{id:'ime'}});
+ // The time is given with its zone and kept as one instant.
+ const granted=await f.accounts.setMembership(f.owner,id,{siteId:site.siteId,until:'2027-06-30T23:59:59.999+08:00',note:'内测用户'});
+ assert.deepEqual(granted,{id,siteId:site.siteId,plan:'member',until,note:'内测用户',grantedAt:at(NOW),updatedAt:at(NOW),live:true});
+ const session=(await browser.session()).body;
+ assert.deepEqual(session.account,{email:mail,identities:[],membership:memberOf(until)});
+ // A client that was signed in already learns of it from `me` and at its next refresh; a new sign-in is told at once.
+ const told=(await me(before.accessToken)).body;assert.deepEqual(told,{account:{email:mail,identities:[],membership:memberOf(until)},client:{id:'ime'}});
+ const refreshed=(await token({grantType:'refresh_token',refreshToken:before.refreshToken,clientId:'ime'})).body,fresh=await signIn();
+ assert.deepEqual(refreshed.account,{email:mail,identities:[],membership:memberOf(until)});assert.deepEqual(fresh.account,{email:mail,identities:[],membership:memberOf(until)});
+ // Nothing else in those answers changed, and the other answers that name the account say nothing of it.
+ assert.deepEqual(Object.keys(session).sort(),['account','csrf','emailCodes','providers','registration','signedIn']);
+ assert.deepEqual(Object.keys(refreshed).sort(),['accessToken','account','expiresIn','refreshToken','tokenType']);
+ assert.deepEqual((await browser.authorizeCheck(ask())).body.account,{email:mail});
+ const phone=await site.browser('203.0.113.9');assert.deepEqual((await phone.signIn({email:mail,password:PASSWORD})).body,{signedIn:true,account:{email:mail}});
+ // The owner's note is the owner's: no page and no client is given it.
+ assert(!JSON.stringify([session,told,refreshed,fresh]).includes('内测'));
+ // The owner sees it on the account and in the list of members.
+ const record={siteId:site.siteId,plan:'member',until,note:'内测用户',grantedAt:at(NOW),updatedAt:at(NOW),live:true};
+ assert.deepEqual((await f.accounts.find(f.owner,{email:mail})).accounts[0].memberships,[record]);
+ assert.deepEqual((await f.accounts.overview(f.owner)).memberships,[{...record,accountId:id,poolId:'readers',email:mail,status:'active',identities:[]}]);
+ const audit=await membershipAudit(f);
+ assert.deepEqual(audit,[{action:'account.membership-grant',actor:'owner',payload:{accountId:id,poolId:'readers',siteId:site.siteId,plan:'member',until}}]);
+});
+
+test('a membership is one site\'s: the pool\'s other sites share the account and not the membership',async()=>{
+ const {f,site,browser,mail}=await clientSetup(),id=await accountId(f,mail),sister=await f.site('readers',{clients:[CLIENT]}),apart=await f.site('others');
+ const there=await sister.browser();await there.signIn({email:mail,password:PASSWORD});
+ await f.accounts.setMembership(f.owner,id,{siteId:site.siteId,until:null});
+ assert.deepEqual((await browser.session()).body.account.membership,memberOf(null));
+ // The same account on the pool's second site, in a page and in a client: known there, and not a member.
+ assert.deepEqual((await there.session()).body.account,{email:mail,identities:[],membership:null});
+ const code=new URL((await there.authorize(ask())).body.callback).searchParams.get('code'),client=sister.proxy('198.51.100.77');
+ const tokens=(await f.accounts.token(sister.siteId,client,{grantType:'authorization_code',code,codeVerifier:VERIFIER,clientId:'ime',redirectUri:'xsime://sign-in'})).body;
+ assert.deepEqual(tokens.account,{email:mail,identities:[],membership:null});
+ assert.deepEqual((await f.accounts.me(sister.siteId,{...client,authorization:'Bearer '+tokens.accessToken})).body.account,{email:mail,identities:[],membership:null});
+ // Each site's is granted and ended by itself.
+ const month=at(NOW+30*DAY);
+ await f.accounts.setMembership(f.owner,id,{siteId:sister.siteId,until:month});
+ assert.deepEqual((await there.session()).body.account.membership,memberOf(month));assert.deepEqual((await browser.session()).body.account.membership,memberOf(null));
+ assert.deepEqual((await f.accounts.find(f.owner,{email:mail})).accounts[0].memberships.map(item=>[item.siteId,item.until]).sort(),[[site.siteId,null],[sister.siteId,month]].sort());
+ assert.deepEqual((await f.accounts.overview(f.owner)).memberships.map(item=>[item.siteId,item.accountId]).sort(),[[site.siteId,id],[sister.siteId,id]].sort());
+ assert.deepEqual(await f.accounts.endMembership(f.owner,id,{siteId:site.siteId}),{id,siteId:site.siteId,ended:true});
+ assert.equal((await browser.session()).body.account.membership,null);assert.deepEqual((await there.session()).body.account.membership,memberOf(month));
+ // The owner names a site of the account's own pool: one of another pool, or one nobody registered, is refused.
+ await refused(f.accounts.setMembership(f.owner,id,{siteId:apart.siteId,until:null}),'account_membership_site',409);
+ await refused(f.accounts.setMembership(f.owner,id,{siteId:newSite(),until:null}),'account_membership_site',409);
+ await refused(f.accounts.endMembership(f.owner,id,{siteId:apart.siteId}),'account_membership_site',409);
+ assert.deepEqual((await memberships(id)).map(row=>row.siteId),[sister.siteId]);
+ // Nor is a site of another organization, even one whose pool has the same name.
+ const elsewhere=await setup(),theirs=await elsewhere.site('readers');
+ await refused(f.accounts.setMembership(f.owner,id,{siteId:theirs.siteId,until:null}),'account_membership_site',409);
+ await refused(f.accounts.endMembership(f.owner,id,{siteId:theirs.siteId}),'account_membership_site',409);
+ // A site whose account service is switched off is still one of the pool's: what is granted meanwhile is read once it is on again.
+ await f.accounts.save(f.owner,site.siteId,{enabled:false});
+ await f.accounts.setMembership(f.owner,id,{siteId:site.siteId,until:month});await refused(browser.session(),'service_unavailable',403);
+ await f.accounts.save(f.owner,site.siteId,{enabled:true});
+ assert.deepEqual((await browser.session()).body.account.membership,memberOf(month));
+});
+
+test('the owner changes when a membership runs out, and one that has run out gives nothing until it is granted anew',async()=>{
+ const f=await setup(),site=await f.site(),browser=await site.browser(),mail=address();await browser.register({email:mail,password:PASSWORD});
+ const id=await accountId(f,mail),set=input=>f.accounts.setMembership(f.owner,id,{siteId:site.siteId,...input}),held=async()=>(await browser.session()).body.account.membership;
+ const first=at(NOW+10*DAY),later=at(NOW+20*DAY),again=at(NOW+40*DAY);
+ await set({until:first,note:'试用'});
+ // Extended a day later: the same membership, with the time it was first granted, the note it had and a new end.
+ f.advance(DAY);
+ assert.deepEqual(await set({until:later}),{id,siteId:site.siteId,plan:'member',until:later,note:'试用',grantedAt:at(NOW),updatedAt:at(NOW+DAY),live:true});
+ assert.deepEqual(await held(),memberOf(later));
+ // A change says only what changes: the note alone, then no note, then no end.
+ assert.equal((await set({note:' 延期一次 '})).until,later);assert.equal((await f.accounts.find(f.owner,{email:mail})).accounts[0].memberships[0].note,'延期一次');
+ assert.equal((await set({note:null})).note,null);assert.equal((await set({until:null})).until,null);assert.deepEqual(await held(),memberOf(null));
+ await set({until:later,note:'延期一次'});
+ // It holds up to the moment it runs out, and not at that moment. Nothing has to run for that.
+ f.advance(19*DAY-1);assert.deepEqual(await held(),memberOf(later));
+ f.advance(1);assert.equal(await held(),null);
+ // The owner still sees the record, marked as over.
+ const [gone]=(await f.accounts.find(f.owner,{email:mail})).accounts[0].memberships;assert.equal(gone.live,false);assert.equal(gone.until,later);assert.equal(gone.note,'延期一次');
+ assert.equal((await f.accounts.overview(f.owner)).memberships[0].live,false);
+ // What is written now is a new grant: it must say when it runs out, and it does not inherit the old note.
+ await refused(set({note:'再来'}),'invalid_request',400);assert.equal(await held(),null);
+ assert.deepEqual(await set({until:again}),{id,siteId:site.siteId,plan:'member',until:again,note:null,grantedAt:at(NOW+20*DAY),updatedAt:at(NOW+20*DAY),live:true});
+ assert.deepEqual(await held(),memberOf(again));
+ const audit=await membershipAudit(f),of=action=>audit.filter(row=>row.action===action).map(row=>row.payload);
+ assert.equal(of('account.membership-grant').length,2);assert.equal(of('account.membership-change').length,5);assert.equal(audit.length,7);
+ assert.deepEqual(of('account.membership-grant').map(payload=>payload.until).sort(),[first,again].sort());assert(of('account.membership-grant').every(payload=>!('from' in payload)));
+ // A change records what it replaced.
+ assert(of('account.membership-change').some(payload=>payload.until===later&&payload.from.until===first&&payload.from.plan==='member'));
+ assert(audit.every(row=>row.actor==='owner'&&row.payload.accountId===id&&row.payload.siteId===site.siteId&&row.payload.poolId==='readers'&&row.payload.plan==='member'));
+ // The trail has the times and never the owner's note.
+ assert(!/试用|延期|note/.test(JSON.stringify(audit)));
+});
+
+test('ending a membership stops it at once, and only the owner of the account\'s organization grants or ends one',async()=>{
+ const f=await setup(),site=await f.site(),browser=await site.browser(),mail=address();await browser.register({email:mail,password:PASSWORD});
+ const id=await accountId(f,mail),siteId=site.siteId;
+ for(const bad of [{until:null},{siteId:5,until:null},{siteId},{siteId,until:'2027-06-30'},{siteId,until:'2027-06-30T00:00:00'},{siteId,until:'2027-02-30T00:00:00Z'},{siteId,until:'next year'},{siteId,until:1814400000000},{siteId,until:''},
+  {siteId,until:at(NOW)},{siteId,until:at(NOW-DAY)},{siteId,until:'9999-12-31T23:59:59-14:00'},{siteId,until:null,plan:'gold'},{siteId,until:null,plan:null},{siteId,until:null,plan:['member']},{siteId,until:null,note:'x'.repeat(201)},{siteId,until:null,note:'two\nlines'},{siteId,until:null,note:5},
+  {siteId,until:null,price:5},{siteId,until:null,entitlements:['ai','sync']},null,'member',[]])
+  await refused(f.accounts.setMembership(f.owner,id,bad),'invalid_request',400);
+ await refused(f.accounts.setMembership(f.owner,id,{siteId:'Not A Site',until:null}),'invalid_site',400);
+ // Another organization's owner reaches none of it, and somebody who is not an owner nothing at all.
+ const stranger={orgId:randomUUID(),userId:'other',admin:true,workspaceIds:null},member={orgId:f.owner.orgId,userId:'member',admin:false};
+ for(const call of [()=>f.accounts.setMembership(stranger,id,{siteId,until:null}),()=>f.accounts.endMembership(stranger,id,{siteId})])await refused(call(),'not_found',404);
+ for(const call of [()=>f.accounts.setMembership(member,id,{siteId,until:null}),()=>f.accounts.endMembership(member,id,{siteId})])await refused(call(),'forbidden',403);
+ // No route of the site's takes a word about membership: a visitor cannot give themselves one.
+ const visitor=await site.browser('203.0.113.40');
+ await refused(visitor.register({email:address(),password:PASSWORD,membership:{plan:'member'}}),'account_invalid_request',400);
+ await refused(visitor.signIn({email:mail,password:PASSWORD,plan:'member'}),'account_invalid_request',400);
+ assert.deepEqual(await memberships(id),[]);assert.deepEqual(await membershipAudit(f),[]);
+ // Ending one that is not there says so and records nothing.
+ assert.deepEqual(await f.accounts.endMembership(f.owner,id,{siteId}),{id,siteId,ended:false});assert.deepEqual(await membershipAudit(f),[]);
+ for(const bad of [{},{siteId,until:null},null])await refused(f.accounts.endMembership(f.owner,id,bad),'invalid_request',400);
+ // Granted and ended: gone for the site at once, with what it was kept in the trail.
+ const until=at(NOW+30*DAY);
+ await f.accounts.setMembership(f.owner,id,{siteId,until,note:'到期前结束'});assert.deepEqual((await browser.session()).body.account.membership,memberOf(until));
+ assert.deepEqual(await f.accounts.endMembership(f.owner,id,{siteId}),{id,siteId,ended:true});
+ assert.equal((await browser.session()).body.account.membership,null);assert.deepEqual(await memberships(id),[]);assert.deepEqual((await f.accounts.find(f.owner,{email:mail})).accounts[0].memberships,[]);
+ const ended=(await membershipAudit(f)).filter(row=>row.action==='account.membership-end');
+ assert.deepEqual(ended,[{action:'account.membership-end',actor:'owner',payload:{accountId:id,poolId:'readers',siteId,plan:'member',until}}]);
+ // A disabled account keeps the membership it has; it cannot sign in to use it.
+ await f.accounts.setMembership(f.owner,id,{siteId,until:null});await f.accounts.setStatus(f.owner,id,{status:'disabled'});
+ assert.equal((await browser.session()).body.signedIn,false);assert.equal((await memberships(id)).length,1);
+});
+
+test('deleting an account deletes its memberships, and the same address registered again is not a member',async()=>{
+ const {f,site,browser,mail}=await clientSetup(),id=await accountId(f,mail),sister=await f.site('readers');
+ await f.accounts.setMembership(f.owner,id,{siteId:site.siteId,until:null,note:'长期'});await f.accounts.setMembership(f.owner,id,{siteId:sister.siteId,until:at(NOW+30*DAY)});
+ assert.equal((await memberships(id)).length,2);
+ await browser.deleteAccount({password:PASSWORD});
+ assert.deepEqual(await memberships(id),[]);assert.deepEqual((await f.accounts.overview(f.owner)).memberships,[]);
+ // The owner can no longer name it.
+ await refused(f.accounts.setMembership(f.owner,id,{siteId:site.siteId,until:null}),'not_found',404);
+ const again=await site.browser('203.0.113.51');await again.register({email:mail,password:PASSWORD});
+ assert.deepEqual((await again.session()).body.account,{email:mail,identities:[],membership:null});
+ assert.deepEqual((await f.accounts.find(f.owner,{email:mail})).accounts[0].memberships,[]);
+});
+
+test('when a membership runs out is a time with its zone, still ahead and in a year of four digits, or null',()=>{
+ assert.equal(expiry(null,NOW),null);
+ for(const [given,read] of [['2027-06-30T15:59:59.999Z','2027-06-30T15:59:59.999Z'],['2027-06-30T23:59:59+08:00','2027-06-30T15:59:59.000Z'],['2027-06-30T23:59+08:00','2027-06-30T15:59:00.000Z'],
+  ['2027-06-30T10:00:00.5-05:30','2027-06-30T15:30:00.500Z'],['9999-12-31T23:59:59.999Z','9999-12-31T23:59:59.999Z'],[at(NOW+1),at(NOW+1)]])assert.equal(expiry(given,NOW),read);
+ for(const bad of ['2027-06-30','2027-06-30T00:00:00','2027-06-30 00:00:00Z','2027-02-30T00:00:00Z','2027-13-01T00:00:00Z','2027-06-30T25:00:00Z','9999-12-31T23:59:59-14:00','10000-01-01T00:00:00Z','+010000-01-01T00:00:00Z',
+  'next year','',5,1814400000000,undefined,{},['2027-06-30T00:00:00Z'],at(NOW),at(NOW-1),'2020-01-01T00:00:00Z'])assert.throws(()=>expiry(bad,NOW),{code:'invalid_request',status:400},String(bad));
+});
+
+test('an end or an account\'s deletion comes wholly before or after a grant or change made at the same moment',async()=>{
+ const f=await setup(),site=await f.site(),siteId=site.siteId;
+ const people=await Promise.all(Array.from({length:6},async(_,n)=>{const browser=await site.browser('203.0.113.'+(100+n)),mail=address();await browser.register({email:mail,password:PASSWORD});return {browser,id:await accountId(f,mail)};}));
+ // A change held between reading the membership and writing it: an end asked for meanwhile waits for it, where one
+ // that did not wait would be undone by the write.
+ const [{id}]=people,locked=f.accounts.locked.bind(f.accounts);let reached,release;const reading=new Promise(done=>{reached=done;}),gate=new Promise(done=>{release=done;});
+ await f.accounts.setMembership(f.owner,id,{siteId,until:null});
+ f.accounts.locked=(account,work)=>locked(account,db=>work({$queryRawUnsafe:(...args)=>db.$queryRawUnsafe(...args),
+  $executeRawUnsafe:async(sql,...args)=>{if(sql.startsWith('INSERT INTO rssd_account_memberships')){reached();await gate;}return db.$executeRawUnsafe(sql,...args);}}));
+ const change=f.accounts.setMembership(f.owner,id,{siteId,note:'同时改备注'});await Promise.race([reading,change]);delete f.accounts.locked;
+ const end=f.accounts.endMembership(f.owner,id,{siteId});await new Promise(done=>setTimeout(done,150));release();
+ assert.equal((await change).note,'同时改备注');assert.deepEqual(await end,{id,siteId,ended:true});assert.deepEqual(await memberships(id),[]);
+ // The same at the same moment, many times over: whichever comes second, nobody is left a member.
+ for(const {id} of people)await f.accounts.setMembership(f.owner,id,{siteId,until:null});
+ await Promise.all(people.flatMap(({id})=>[f.accounts.setMembership(f.owner,id,{siteId,note:'同时改备注'}).catch(error=>assert.equal(error.code,'invalid_request')),f.accounts.endMembership(f.owner,id,{siteId})]));
+ for(const {id} of people)assert.deepEqual(await memberships(id),[]);
+ // The deletion against a grant: no membership is left for an account that is gone.
+ await Promise.all(people.flatMap(({browser,id})=>[f.accounts.setMembership(f.owner,id,{siteId,until:null}).catch(error=>assert.equal(error.code,'not_found')),browser.deleteAccount({password:PASSWORD})]));
+ for(const {id} of people)assert.deepEqual(await memberships(id),[]);
+ const seen=await f.accounts.overview(f.owner);assert.deepEqual(seen.memberships,[]);assert.equal(seen.membershipCount,0);
+});
+
+test('a refresh whose account cannot be read replaces nothing, and the client asks again with the token it holds',async()=>{
+ const {f,token,signIn,me}=await clientSetup(),first=await signIn(),again=()=>token({grantType:'refresh_token',refreshToken:first.refreshToken,clientId:'ime'});
+ f.accounts.membership=async()=>{throw Error('database away');};
+ await assert.rejects(again(),/database away/);
+ delete f.accounts.membership;
+ // Neither token was replaced, and showing the refresh token once more is not a replay.
+ assert.equal((await me(first.accessToken)).body.client.id,'ime');
+ const second=(await again()).body;
+ assert.notEqual(second.refreshToken,first.refreshToken);assert.equal((await me(second.accessToken)).body.client.id,'ime');
+ await refused(me(first.accessToken),'account_token_invalid',401);
+});
+
+test('the owner\'s list of members says how many there are when it is cut short',async()=>{
+ const f=await setup(),site=await f.site();
+ // 501 members, written straight to the tables.
+ await db.$executeRawUnsafe(`INSERT INTO rssd_accounts (id,"orgId","poolId",email,"passwordHash","createdSiteId") SELECT 'cap-'||$1||'-'||n,$1,'readers','cap-'||n||'@mail.example','x',$2 FROM generate_series(1,501) n`,f.owner.orgId,site.siteId);
+ await db.$executeRawUnsafe(`INSERT INTO rssd_account_memberships ("siteId","accountId",plan) SELECT $2,'cap-'||$1||'-'||n,'member' FROM generate_series(1,501) n`,f.owner.orgId,site.siteId);
+ const seen=await f.accounts.overview(f.owner);
+ assert.equal(seen.memberships.length,500);assert.equal(seen.membershipCount,501);
+});
+
+test('an account with no address is found by its name on the platform and can be a member',async()=>{
+ const {f,site,through}=await forumSite(),b=await site.browser();await through(b,{subject:'4321',label:'neo'});
+ const [found]=(await f.accounts.find(f.owner,{platform:'linuxdo',name:'neo'})).accounts;
+ assert.equal(found.email,null);assert.deepEqual(found.memberships,[]);
+ await f.accounts.setMembership(f.owner,found.id,{siteId:site.siteId,until:null});
+ assert.deepEqual((await b.session()).body.account,{email:null,identities:[{platform:'linuxdo',label:'neo'}],membership:memberOf(null)});
+ // Found by its number there as well, with what it holds, and listed among the members by who it is there.
+ assert.deepEqual((await f.accounts.find(f.owner,{platform:'linuxdo',name:'4321'})).accounts[0].memberships.map(item=>[item.siteId,item.until,item.live]),[[site.siteId,null,true]]);
+ const [listed]=(await f.accounts.overview(f.owner)).memberships;
+ assert.equal(listed.accountId,found.id);assert.equal(listed.email,null);assert.deepEqual(listed.identities,[{platform:'linuxdo',label:'neo'}]);
+ // The trail names the account, never the person's name or number there.
+ assert(!/neo|4321/.test(JSON.stringify(await membershipAudit(f))));
+});
+
+test('a client is told of the account as the site\'s page is: one with no address is named by its platforms, a member or not',async()=>{
+ const {f,site,through}=await forumSite({},{clients:[CLIENT]}),b=await site.browser();await through(b,{subject:'4321',label:'neo'});
+ const who={email:null,identities:[{platform:'linuxdo',label:'neo'}],membership:null};
+ assert.deepEqual((await b.session()).body.account,who);
+ // The client trades its code, asks who it is and refreshes: each answer names the account as the page does.
+ const client=site.proxy('198.51.100.77'),token=body=>f.accounts.token(site.siteId,client,body),me=access=>f.accounts.me(site.siteId,{...client,authorization:'Bearer '+access});
+ const code=new URL((await b.authorize(ask())).body.callback).searchParams.get('code');
+ const first=(await token({grantType:'authorization_code',code,codeVerifier:VERIFIER,clientId:'ime',redirectUri:'xsime://sign-in'})).body;
+ assert.deepEqual(first.account,who);assert.deepEqual((await me(first.accessToken)).body,{account:who,client:{id:'ime'}});
+ const second=(await token({grantType:'refresh_token',refreshToken:first.refreshToken,clientId:'ime'})).body;
+ assert.deepEqual(second.account,who);
+ // A member with no address is told so, in every one of them.
+ const [found]=(await f.accounts.find(f.owner,{platform:'linuxdo',name:'neo'})).accounts;
+ await f.accounts.setMembership(f.owner,found.id,{siteId:site.siteId,until:null});
+ const member={...who,membership:memberOf(null)};
+ assert.deepEqual((await me(second.accessToken)).body.account,member);
+ const third=(await token({grantType:'refresh_token',refreshToken:second.refreshToken,clientId:'ime'})).body;
+ assert.deepEqual(third.account,member);
+ const again=(await token({grantType:'authorization_code',code:new URL((await b.authorize(ask())).body.callback).searchParams.get('code'),codeVerifier:VERIFIER,clientId:'ime',redirectUri:'xsime://sign-in'})).body;
+ assert.deepEqual(again.account,member);
+ // The name is the one the platform gave last, as on the page.
+ await through(await site.browser('203.0.113.62'),{subject:'4321',label:'the-one'});
+ assert.deepEqual((await me(third.accessToken)).body.account,{...member,identities:[{platform:'linuxdo',label:'the-one'}]});
+ // Nothing but these three fields is told. A platform is given by its name and the label the page shows: here the
+ // person's name there, and not their number.
+ assert.deepEqual(Object.keys(third.account),['email','identities','membership']);assert(!JSON.stringify([first,second,third,again].map(answer=>answer.account)).includes('4321'));
+});
+
+test('the AI relay gives a member the member allowance on that site alone, and the ordinary one again once the membership is over',async()=>{
+ const {f,site,browser,mail,signIn}=await clientSetup(),id=await accountId(f,mail),sister=await f.site('readers');
+ const answer=()=>new Response('data: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+ const ai=new SiteAi(store,f.services,{fetchImpl:async()=>answer(),identify:(c,headers,cookies)=>f.accounts.identify(c,headers,cookies)});
+ await ai.saveUpstream(f.owner,{baseUrl:'http://aggregator.internal:3000/v1'});
+ for(const item of [site,sister])await ai.save(f.owner,item.siteId,{workspaceId:'research',enabled:true,upstreamToken:'sk-site-upstream-token',settings:{models:['fast'],defaultModel:'fast',dailyAnonymous:1,dailySignedIn:2,dailyMember:5,perMinute:60}});
+ const there=await sister.browser();await there.signIn({email:mail,password:PASSWORD});
+ const seen=async(item,from)=>{const {signedIn,limit,remaining}=(await ai.session(item.siteId,item.proxy(),from.cookies)).body;return {signedIn,limit,remaining};};
+ const chat=async(item,from)=>{const reply=await ai.chat(item.siteId,from.headers(),from.cookies,{messages:[{role:'user',content:'问'}],stream:true});for await(const chunk of reply.stream)void chunk;};
+ // Signed in and not a member: the ordinary allowance.
+ assert.deepEqual(await seen(site,browser),{signedIn:true,limit:2,remaining:2});
+ await chat(site,browser);await chat(site,browser);await refused(chat(site,browser),'ai_daily_limit',429);
+ // Granted in the middle of a day: the limit is the member's, and what was used stays used.
+ await f.accounts.setMembership(f.owner,id,{siteId:site.siteId,until:at(NOW+30*3600000)});
+ assert.deepEqual(await seen(site,browser),{signedIn:true,limit:5,remaining:3});
+ await chat(site,browser);await chat(site,browser);await chat(site,browser);await refused(chat(site,browser),'ai_daily_limit',429);
+ // The same person on the pool's other site is not a member there.
+ assert.deepEqual(await seen(sister,there),{signedIn:true,limit:2,remaining:2});
+ await chat(sister,there);await chat(sister,there);await refused(chat(sister,there),'ai_daily_limit',429);
+ // A client is counted under the same account, against the same allowance.
+ const tokens=await signIn(),client=(await ai.session(site.siteId,{...site.proxy('198.51.100.77'),authorization:'Bearer '+tokens.accessToken},{})).body;
+ assert.equal(client.limit,5);assert.equal(client.remaining,0);
+ // What is counted is what was counted before: requests by account, with nothing about a membership.
+ assert.deepEqual((await ai.usage(f.owner,site.siteId)).usage.map(row=>[row.callerKind,row.signedIn,row.requests,row.callers]),[['account',true,5,1]]);
+ const [counted]=await db.$queryRawUnsafe('SELECT * FROM rssd_ai_usage WHERE "siteId"=$1',site.siteId);assert(!/member/i.test(Object.keys(counted).join(' ')));
+ // The next day starts a new count, still the member's.
+ f.advance(24*3600000);
+ assert.deepEqual(await seen(site,browser),{signedIn:true,limit:5,remaining:5});
+ await chat(site,browser);await chat(site,browser);await chat(site,browser);
+ // Six hours on it runs out: the ordinary limit again, at once, and three used are more than two.
+ f.advance(6*3600000);
+ assert.deepEqual(await seen(site,browser),{signedIn:true,limit:2,remaining:0});await refused(chat(site,browser),'ai_daily_limit',429);
+ // Granted anew, then ended by the owner: the same, at once.
+ await f.accounts.setMembership(f.owner,id,{siteId:site.siteId,until:null});assert.deepEqual(await seen(site,browser),{signedIn:true,limit:5,remaining:2});
+ await f.accounts.endMembership(f.owner,id,{siteId:site.siteId});assert.deepEqual(await seen(site,browser),{signedIn:true,limit:2,remaining:0});
 });

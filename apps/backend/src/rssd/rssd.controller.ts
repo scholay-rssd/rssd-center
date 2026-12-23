@@ -84,6 +84,8 @@ export class RssdController {
   @Post('/site-accounts/:id/status') @Header('Cache-Control', 'no-store') setSiteAccountStatus(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.siteAccounts.setStatus(req.rssd, id, body); }
   @Post('/site-accounts/:id/revoke') @Header('Cache-Control', 'no-store') revokeSiteAccount(@Req() req: any, @Param('id') id: string) { return this.rssd.siteAccounts.revoke(req.rssd, id); }
   @Post('/site-accounts/:id/reset-code') @Header('Cache-Control', 'no-store') siteAccountResetCode(@Req() req: any, @Param('id') id: string) { return this.rssd.siteAccounts.resetCode(req.rssd, id); }
+  @Post('/site-accounts/:id/membership') @Header('Cache-Control', 'no-store') setSiteAccountMembership(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.siteAccounts.setMembership(req.rssd, id, body); }
+  @Post('/site-accounts/:id/membership/end') @Header('Cache-Control', 'no-store') endSiteAccountMembership(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.rssd.siteAccounts.endMembership(req.rssd, id, body); }
   @Post('/media') uploadMedia(@Req() req: any, @Body() body: any) { return this.rssd.media.upload(req.rssd, body); }
   @Post('/media/missing') missingMedia(@Req() req: any, @Body() body: any) { return this.rssd.media.missing(req.rssd, body); }
   @Get('/media/:id') media(@Req() req: any, @Param('id') id: string) { return this.rssd.media.status(req.rssd, id); }
