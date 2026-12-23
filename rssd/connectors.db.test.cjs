@@ -56,3 +56,21 @@ test('the list reads each connector from the tables it already keeps',async()=>{
  assert.equal(byId(await connectorsStatus(store,ctx,{env:{},now:NOW})).sources.state,'disabled');
  assert.equal(byId(await connectorsStatus(store,ctx,{env:{RSSD_SOURCES_PROBE_ENABLED:'1'},now:NOW+61*3600000})).sources.state,'stale');
 });
+
+test('a worker on the shared loop records its cycles, and the list shows a worker that failed',async()=>{
+ const {runWorker}=require('./connector-loop.cjs'),ctx=fresh(),stop=new AbortController();let cycles=0;
+ const connect=async()=>{const client=await pool.connect();return {query:(sql,params)=>client.query(sql,params),end:async()=>client.release()};};
+ await pool.query('INSERT INTO rssd_source_catalogs ("orgId",hash,catalog,"uploadedBy") VALUES ($1,$2,$3::jsonb,$4)',[ctx.orgId,'hash','{"spaces":[]}','owner']);
+ await pool.query(`INSERT INTO rssd_source_activity ("orgId","urlHash",url,"checkedAt","okAt",failures,"httpStatus") VALUES ($1,'a','https://a.example/feed',$2,$2,0,200)`,[ctx.orgId,new Date().toISOString()]);
+ const run=fail=>runWorker({connector:'sources',cycleMs:60000,orgId:()=>ctx.orgId,prepare:async()=>({intervalHours:12}),connect,signal:stop.signal,sleep:async()=>{stop.abort();},
+  cycle:async client=>{cycles++;await client.query('SELECT 1');if(fail)throw Object.assign(Error('read failed at 192.0.2.7'),{code:'ECONNRESET'});}});
+ assert.equal(await run(false),'stopped');
+ const state=async()=>byId(await connectorsStatus(store,ctx,{env:{RSSD_SOURCES_PROBE_ENABLED:'1'},now:Date.now()})).sources;
+ assert.equal((await state()).state,'healthy');
+ stop.abort();const again=new AbortController();
+ await runWorker({connector:'sources',cycleMs:60000,orgId:()=>ctx.orgId,prepare:async()=>({intervalHours:12}),connect,signal:again.signal,sleep:async()=>{again.abort();},
+  cycle:async()=>{cycles++;throw Object.assign(Error('read failed at 192.0.2.7'),{code:'ECONNRESET'});}});
+ const failed=await state();assert.equal(failed.state,'failed');assert.equal(failed.lastError,'采集进程出错：ECONNRESET');assert.equal(cycles,2);
+ const row=(await pool.query(`SELECT "lastError",failures FROM rssd_connector_state WHERE "orgId"=$1 AND connector='worker:sources'`,[ctx.orgId])).rows[0];
+ assert.deepEqual(row,{lastError:'ECONNRESET',failures:1});
+});

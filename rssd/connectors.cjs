@@ -77,6 +77,18 @@ function recorded(row){
 }
 const NOT_CONFIGURED={configured:false,state:'not_configured'};
 
+// The workers of the scheduled connectors report each cycle as `worker:<name>` (connector-loop.cjs). A worker
+// whose last cycle failed, or that has reported nothing for an hour, shows on its connector: without this a
+// stopped worker looks healthy until its data goes stale. A connector with no such row yet is left as it reads.
+const WORKERS={hot:'worker:hot','site-metrics-ga4':'worker:site-metrics','site-metrics-clarity':'worker:site-metrics',sources:'worker:sources'};
+function withWorker(value,row,now){
+ if(!row||value.configured!==true||value.state==='unavailable')return value;
+ if(row.failures>0)return {...value,state:'failed',lastFailureAt:latest([value.lastFailureAt,row.lastFailureAt]),lastError:`采集进程出错：${short(row.lastError)||'原因不明'}`};
+ const heard=latest([row.lastSuccessAt,row.lastFailureAt]);
+ if(!(now-time(heard)<HOUR))return {...value,state:'stale',detail:(value.detail?value.detail+'；':'')+'采集进程没有在运行'};
+ return value;
+}
+
 async function hotStatus({store,ctx,env,now}){
  const {configuration}=require('./hot.cjs'),config=await configuration(env.RSSD_HOT_CONFIG);
  if(!config||config.orgId!==ctx.orgId)return NOT_CONFIGURED;
@@ -208,7 +220,7 @@ async function connectorsStatus(store,ctx,{env=process.env,now=Date.now(),labels
   'publish-site':publish.site,'publish-postiz':publish.postiz,'publish-discourse':publish.discourse,community:communityState,
   backup:{configured:backup.state!=='not_configured',state:backup.state,lastSuccessAt:backup.lastVerifiedAt||null}};
  return CONNECTORS.map(entry=>{
-  const value=read[entry.id],configured=value.configured===true;
+  const value=withWorker(read[entry.id],input.states.get(WORKERS[entry.id]),now),configured=value.configured===true;
   // A connector with a switch runs only when the switch is on; one without runs whenever it is configured.
   const enabled=configured&&(entry.switch?env[entry.switch]==='1':true)&&value.enabled!==false;
   const state=configured&&!enabled&&value.state!=='unavailable'?'disabled':value.state;
