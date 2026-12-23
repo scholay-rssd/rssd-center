@@ -23,6 +23,14 @@ const fail=(message,status,code,detail)=>{throw Object.assign(new p.ProtocolErro
 const INVALID=['请求格式不正确',400,'storage_invalid_request'],GONE=['登录已过期',401,'account_token_invalid'],RATE={message:'操作过于频繁，请稍后再试',code:'storage_rate_limited'};
 const iso=value=>value===null||value===undefined?null:new Date(value).toISOString();
 const whole=(value,min,max=Number.MAX_SAFE_INTEGER)=>Number.isInteger(value)&&value>=min&&value<=max;
+// A cursor as a client is given it and hands it back: the change it has seen up to. In a list that was begun at 0
+// and is not done it also says, behind a hyphen, how far tombstones had been cleared away when the list was begun:
+// what was gone by then was never in it, and the client misses nothing of that.
+const CURSOR=/^(0|[1-9][0-9]{0,15})(?:-([1-9][0-9]{0,15}))?$/;
+const cursor=(rev,cleared=0)=>cleared>rev?rev+'-'+cleared:String(rev);
+const place=value=>{const parts=typeof value==='string'?CURSOR.exec(value):null;return parts?{after:Number(parts[1]),cleared:Number(parts[2]??0)}:null;};
+// Whether a membership `g` entitles to `sync`: $1 is the time, $2 the plans that do.
+const MEMBER='(g.until IS NULL OR g.until>$1::timestamptz) AND g.plan IN (SELECT jsonb_array_elements_text($2::jsonb))';
 
 function settings(input,previous={}){
  p.object(input,'storage settings');
@@ -81,6 +89,8 @@ class SiteStorage{
  }
  reads(c,who){return this.services.take(c,'storage:read:'+who.sessionId,120,MINUTE,RATE);}
  async state(db,siteId,accountId){return standing(await one(db,STATE,siteId,accountId))||{...START};}
+ // A transaction that holds an account's standing, one after another for an account.
+ alone(siteId,accountId,work){return this.services.inTurn('storage:'+siteId+':'+accountId,()=>this.store.transaction(work));}
  // The account's standing, held until the transaction ends. One writer at a time for an account on a site:
  // change numbers are then handed out in the order in which they become visible, and a reader's cursor never
  // passes a change it has not been given.
@@ -104,7 +114,7 @@ class SiteStorage{
   await this.reads(c,who);
   const state=await this.state(this.db,siteId,who.id),noted=await this.lapse(siteId,who.id,writable);
   const lapsedAt=noted.changed?noted.lapsedAt:state.lapsedAt,stores=state.objects>0||state.tombstones>0;
-  return {body:{epoch:state.epoch,cursor:state.rev,objects:state.objects,bytes:state.bytes,writable,
+  return {body:{epoch:state.epoch,cursor:cursor(state.rev),objects:state.objects,bytes:state.bytes,writable,
    deleteAt:!writable&&lapsedAt&&stores?iso(new Date(lapsedAt).getTime()+config.keepLapsedDays*DAY):null,
    limits:{objects:config.maxObjects,bytes:config.maxBytes,objectBytes:config.maxObjectBytes}}};
  }
@@ -112,24 +122,24 @@ class SiteStorage{
  // What changed after a cursor, oldest change first. An object changed several times since appears once, as it is now.
  async changes(siteId,headers,query={}){
   const {c,who}=await this.caller(siteId,headers);
-  const after=counted(query.after,0),limit=counted(query.limit,100),epoch=counted(query.epoch,null),collection=query.collection;
-  if(!whole(after,0)||!whole(limit,1,200)||epoch!==null&&!whole(epoch,1)||collection!==undefined&&(typeof collection!=='string'||!COLLECTION.test(collection)))fail(...INVALID);
+  const from=place(query.after??'0'),limit=counted(query.limit,100),epoch=counted(query.epoch,null),collection=query.collection;
+  if(!from||!whole(from.after,0)||!whole(limit,1,200)||epoch!==null&&!whole(epoch,1)||collection!==undefined&&(typeof collection!=='string'||!COLLECTION.test(collection)))fail(...INVALID);
   await this.reads(c,who);
-  // The standing is read first and bounds the list: whatever is numbered up to it was written before, and is seen whole.
-  const state=await this.state(this.db,siteId,who.id);
+  // The standing and the objects are read in one statement, so that they are of one moment: the storage may be
+  // emptied, or a tombstone cleared away, between two of them, and the list would lack something without a word of it.
+  // An answer of a bounded size: as many as fit, and always the first. The bytes of the others are not read.
+  const rows=await q(this.db,`WITH held AS (${STATE}),
+    page AS (SELECT * FROM rssd_storage_objects WHERE "siteId"=$1 AND "accountId"=$2 AND rev>$3 AND ($4::text IS NULL OR collection=$4) ORDER BY rev LIMIT ${limit+1}),
+    counted AS (SELECT page.*,row_number() OVER (ORDER BY rev) AS nth,sum(size) OVER (ORDER BY rev) AS upto,(count(*) OVER ())::integer AS found FROM page)
+   SELECT held.epoch,held.rev AS "accountRev",held."purgedRev",o.collection,o."objectId",o.version,o.rev,o.deleted,o.ciphertext,o."updatedAt",o.found
+   FROM held LEFT JOIN counted o ON o.nth=1 OR o.nth<=${limit} AND o.upto<=${ANSWER_BYTES} ORDER BY o.rev`,siteId,who.id,from.after,collection??null);
+  const state=rows.length?{epoch:rows[0].epoch,rev:Number(rows[0].accountRev),purgedRev:Number(rows[0].purgedRev)}:START;
   if(epoch!==null&&epoch!==state.epoch)fail('云端的数据已被清空',409,'storage_epoch_changed',{epoch:state.epoch});
-  // A deletion older than the cursor may have been cleared away since: the client cannot learn of it from here on.
-  if(after>0&&after<state.purgedRev)fail('需要重新取回全部数据',410,'storage_cursor_expired',{epoch:state.epoch});
-  const rows=await q(this.db,`SELECT collection,"objectId",version,rev,deleted,size,ciphertext,"updatedAt" FROM rssd_storage_objects
-   WHERE "siteId"=$1 AND "accountId"=$2 AND rev>$3 AND rev<=$4 AND ($5::text IS NULL OR collection=$5) ORDER BY rev LIMIT ${limit+1}`,siteId,who.id,after,state.rev,collection??null);
-  // An answer of a bounded size: as many as fit, and always the first.
-  const taken=[];let bytes=0;
-  for(const row of rows.slice(0,limit)){
-   if(taken.length&&bytes+row.size>ANSWER_BYTES)break;
-   bytes+=row.size;taken.push(row);
-  }
-  const more=taken.length<rows.length;
-  return {body:{epoch:state.epoch,cursor:more?Number(taken.at(-1).rev):state.rev,more,changes:taken.map(row=>({collection:row.collection,id:row.objectId,...shown(row)}))}};
+  // A deletion behind the cursor may have been cleared away since: the client cannot learn of it from here on.
+  const cleared=from.after?Math.max(from.after,from.cleared):state.purgedRev;
+  if(cleared<state.purgedRev)fail('需要重新取回全部数据',410,'storage_cursor_expired',{epoch:state.epoch});
+  const taken=rows.filter(row=>row.objectId!==null),more=taken.length>0&&taken.length<taken[0].found;
+  return {body:{epoch:state.epoch,cursor:more?cursor(Number(taken.at(-1).rev),cleared):cursor(state.rev),more,changes:taken.map(row=>({collection:row.collection,id:row.objectId,...shown(row)}))}};
  }
 
  // Writes and deletions, taken in order, each on its own: one that is refused does not hold back the others.
@@ -141,20 +151,29 @@ class SiteStorage{
   if(!whole(input.epoch,1)||!Array.isArray(input.writes)||!input.writes.length||input.writes.length>100)fail(...INVALID);
   if(!writable)fail('设置同步是会员功能',403,'storage_membership_required');
   const at=iso(this.services.now()),own=['"siteId"=$1 AND "accountId"=$2 AND collection=$3 AND "objectId"=$4',siteId,who.id];
-  const done=await this.store.transaction(async db=>{
+  const done=await this.alone(siteId,who.id,async db=>{
    const state=await this.hold(db,siteId,who.id);
    if(!state)return {gone:true};
    if(input.epoch!==state.epoch)return {epoch:state.epoch};
-   let {rev,objects,tombstones,bytes,purgedRev}=state;const results=[];
+   let {rev,objects,tombstones,bytes,purgedRev}=state,told=0;const results=[];
    for(const entry of input.writes){
     const named=entry&&typeof entry==='object'&&!Array.isArray(entry)&&typeof entry.collection==='string'&&COLLECTION.test(entry.collection)&&typeof entry.id==='string'&&OBJECT_ID.test(entry.id);
     const name=named?{collection:entry.collection,id:entry.id}:{},removal=named&&entry.deleted===true,size=named&&!removal?sizeOf(entry.ciphertext):0;
     // An entry either carries bytes or says `deleted: true`. `deleted: false` beside the bytes says nothing and is let through.
     if(!named||!whole(entry.base,0)||Object.keys(entry).some(key=>!['collection','id','base','deleted','ciphertext'].includes(key))||entry.deleted!==undefined&&typeof entry.deleted!=='boolean'
      ||removal&&entry.ciphertext!==undefined&&entry.ciphertext!==null||!removal&&size<1){results.push({...name,error:'storage_invalid'});continue;}
-    const current=await one(db,'SELECT version,deleted,size,ciphertext,"updatedAt" FROM rssd_storage_objects WHERE '+own[0],...own.slice(1),entry.collection,entry.id);
+    const current=await one(db,'SELECT version,deleted,size,"updatedAt" FROM rssd_storage_objects WHERE '+own[0],...own.slice(1),entry.collection,entry.id);
     const version=current?Number(current.version):0,live=Boolean(current)&&!current.deleted;
-    if(entry.base!==version){results.push({...name,error:'storage_conflict',current:current?shown(current):{version:0,deleted:false,ciphertext:null,updatedAt:null}});continue;}
+    if(entry.base!==version){
+     // The object as it is now comes with the refusal, as long as the answer stays of a bounded size.
+     const conflict={...name,error:'storage_conflict'};results.push(conflict);
+     if(!current)conflict.current={version:0,deleted:false,ciphertext:null,updatedAt:null};
+     else if(told+current.size<=ANSWER_BYTES){
+      told+=current.size;
+      conflict.current=shown({...current,...(live?await one(db,'SELECT ciphertext FROM rssd_storage_objects WHERE '+own[0],...own.slice(1),entry.collection,entry.id):{})});
+     }
+     continue;
+    }
     if(removal){
      // Deleting what is not there changes nothing.
      if(live){
@@ -182,12 +201,12 @@ class SiteStorage{
    // An account that writes is a member: whatever time was running against it stops.
    await x(db,`UPDATE rssd_storage_accounts SET rev=$3,objects=$4,tombstones=$5,bytes=$6,"purgedRev"=$7,"lapsedAt"=NULL,"updatedAt"=CASE WHEN $8::boolean THEN $9::timestamptz ELSE "updatedAt" END WHERE "siteId"=$1 AND "accountId"=$2`,
     siteId,who.id,rev,objects,tombstones,bytes,purgedRev,moved,at);
-   return {results,rev,epoch:state.epoch,moved};
+   return {results,epoch:state.epoch,moved};
   });
   if(done.gone)fail(...GONE);
   if(!done.results)fail('云端的数据已被清空',409,'storage_epoch_changed',{epoch:done.epoch});
   if(done.moved)this.changed(who.id);
-  return {body:{epoch:done.epoch,cursor:done.rev,results:done.results}};
+  return {body:{epoch:done.epoch,results:done.results}};
  }
 
  // Empties an account's storage on a site: objects and tombstones go, the epoch moves on, and every cursor
@@ -204,7 +223,7 @@ class SiteStorage{
   const input=fields(body,['epoch']);
   if(!whole(input.epoch,1))fail(...INVALID);
   const at=iso(this.services.now());
-  const done=await this.store.transaction(async db=>{
+  const done=await this.alone(siteId,who.id,async db=>{
    const state=await this.hold(db,siteId,who.id);
    if(!state)return {gone:true};
    // The epoch the client knows: two devices do not empty it one after the other by mistake.
@@ -215,30 +234,33 @@ class SiteStorage{
   if(!done.now)fail('云端的数据已被清空',409,'storage_epoch_changed',{epoch:done.epoch});
   await this.audit(c.orgId,'account:'+who.id,'storage.reset',{accountId:who.id,siteId,clientId:who.clientId,objects:done.was.objects,bytes:done.was.bytes});
   this.changed(who.id);
-  return {body:{epoch:done.now.epoch,cursor:done.now.rev}};
+  return {body:{epoch:done.now.epoch,cursor:cursor(done.now.rev)}};
  }
 
  // Tombstones past their 90 days, and what former members stored past the site's `keepLapsedDays`; at most once
  // an hour. The backend's timer calls here.
  async sweep(){
   const now=this.services.now();if(this.sweptAt&&now-this.sweptAt<HOUR)return;this.sweptAt=now;
-  const at=iso(now);
-  // A cursor older than a tombstone that is gone may have missed its deletion: `purgedRev` remembers how far that reaches.
-  await x(this.db,`WITH gone AS (DELETE FROM rssd_storage_objects WHERE deleted AND "updatedAt"<$1::timestamptz RETURNING "siteId","accountId",rev),
-   per AS (SELECT "siteId","accountId",max(rev) AS rev,count(*)::integer AS n FROM gone GROUP BY "siteId","accountId")
-   UPDATE rssd_storage_accounts s SET "purgedRev"=GREATEST(s."purgedRev",per.rev),tombstones=GREATEST(s.tombstones-per.n,0) FROM per WHERE s."siteId"=per."siteId" AND s."accountId"=per."accountId"`,iso(now-TOMBSTONE_DAYS*DAY));
+  const at=iso(now),old=iso(now-TOMBSTONE_DAYS*DAY),plans=JSON.stringify(this.plans());
+  // Account by account, and the standing before the objects, as a write takes them: neither then holds what the other waits for.
+  for(const {siteId,accountId} of await q(this.db,'SELECT DISTINCT "siteId","accountId" FROM rssd_storage_objects WHERE deleted AND "updatedAt"<$1::timestamptz',old))
+   await this.alone(siteId,accountId,async db=>{
+    if(!await this.hold(db,siteId,accountId))return;
+    // A cursor older than a tombstone that is gone may have missed its deletion: `purgedRev` remembers how far that reaches.
+    await x(db,`WITH gone AS (DELETE FROM rssd_storage_objects WHERE "siteId"=$1 AND "accountId"=$2 AND deleted AND "updatedAt"<$3::timestamptz RETURNING rev)
+     UPDATE rssd_storage_accounts SET "purgedRev"=GREATEST("purgedRev",(SELECT max(rev) FROM gone)),tombstones=tombstones-(SELECT count(*) FROM gone)::integer WHERE "siteId"=$1 AND "accountId"=$2`,siteId,accountId,old);
+   });
   // Since when an account that stores something has no membership that entitles to `sync`, or that it has one again.
   await x(this.db,`UPDATE rssd_storage_accounts s SET "lapsedAt"=CASE WHEN m.member THEN NULL ELSE $1::timestamptz END
-   FROM (SELECT a."siteId",a."accountId",EXISTS (SELECT 1 FROM rssd_account_memberships g WHERE g."siteId"=a."siteId" AND g."accountId"=a."accountId" AND (g.until IS NULL OR g.until>$1::timestamptz)
-     AND g.plan IN (SELECT jsonb_array_elements_text($2::jsonb))) AS member FROM rssd_storage_accounts a) m
-   WHERE m."siteId"=s."siteId" AND m."accountId"=s."accountId" AND (s."lapsedAt" IS NOT NULL)=m.member`,at,JSON.stringify(this.plans()));
+   FROM (SELECT a."siteId",a."accountId",EXISTS (SELECT 1 FROM rssd_account_memberships g WHERE g."siteId"=a."siteId" AND g."accountId"=a."accountId" AND ${MEMBER}) AS member FROM rssd_storage_accounts a) m
+   WHERE m."siteId"=s."siteId" AND m."accountId"=s."accountId" AND (s."lapsedAt" IS NOT NULL)=m.member`,at,plans);
   const due=await q(this.db,`SELECT s."siteId",s."accountId",a."orgId" FROM rssd_storage_accounts s JOIN rssd_site_access a ON a."siteId"=s."siteId" LEFT JOIN rssd_site_services v ON v."siteId"=s."siteId" AND v.service='storage'
    WHERE s."lapsedAt" IS NOT NULL AND (s.objects>0 OR s.tombstones>0) AND s."lapsedAt"<=$1::timestamptz-make_interval(days=>COALESCE((v.config->>'keepLapsedDays')::integer,$2::integer))`,at,DEFAULTS.keepLapsedDays);
   for(const row of due){
-   const was=await this.store.transaction(async db=>{
+   const was=await this.alone(row.siteId,row.accountId,async db=>{
     const state=await this.hold(db,row.siteId,row.accountId);
     // A membership granted, or a write, since the list was made leaves it alone. So does an account that is gone.
-    if(!state?.lapsedAt)return null;
+    if(!state?.lapsedAt||await one(db,`SELECT g.plan FROM rssd_account_memberships g WHERE ${MEMBER} AND g."siteId"=$3 AND g."accountId"=$4`,at,plans,row.siteId,row.accountId))return null;
     await this.empty(db,row.siteId,row.accountId,at);return state;
    });
    if(!was)continue;

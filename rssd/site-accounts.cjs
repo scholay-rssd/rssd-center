@@ -33,6 +33,8 @@ const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{LinuxdoConnect
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20,NOTICES_KEPT=20;
 const CLIENT_CODE_MS=5*MINUTE,ACCESS_MS=HOUR,REFRESH_MS=90*DAY;
+// How long after a refresh token was used up it may still be shown by a request that was late on its way.
+const LATE_MS=2*MINUTE;
 const EMAIL_CODE_MS=15*MINUTE,EMAIL_CODE_TRIES=5,PURPOSES=['register','reset'];
 // Platforms a site may let its visitors sign in with. Each has a client in `connects` (see the constructor).
 const IDENTITY_PLATFORMS=['linuxdo'];
@@ -155,6 +157,9 @@ const sixDigits=()=>String(randomInt(0,1000000)).padStart(6,'0');
 const challengeOf=verifier=>createHash('sha256').update(verifier).digest('base64url');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const opaque=prefix=>prefix+randomBytes(32).toString('base64url');
+// The client sign-in a refresh token is of, whichever of the tokens it has had that is.
+const signInOf=async(db,hash)=>(await one(db,`SELECT id FROM rssd_account_sessions WHERE "tokenHash"=$1 OR "previousHash"=$1
+ UNION ALL SELECT "sessionId" FROM rssd_account_spent_tokens WHERE hash=$1 LIMIT 1`,hash))?.id;
 const GRANT=['请重新登录',400,'account_grant_invalid'];
 function fields(body,names){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>!names.includes(key)))fail('请求格式不正确',400,'account_invalid_request');
@@ -423,9 +428,10 @@ class SiteAccounts{
    const issued=this.services.issueVisitor(c);cookie=issued.cookie;visitor=issued.visitor;
   }
   const account=await this.signedIn(c,c.config.pool,cookies);
-  // `providers`: the platforms this site's visitors may sign in with.
+  // `providers`: the platforms this site's visitors may sign in with. `notice`: a page may send the version of the
+  // site's notice. An earlier Center refuses that field, and the sign-in with it, so a page goes by this.
   return {cookie,body:{csrf:this.services.csrf(c,visitor),signedIn:Boolean(account),account:account?await this.told(siteId,account):null,
-   registration:c.config.registration,emailCodes:this.codesOn(c),providers:IDENTITY_PLATFORMS.filter(platform=>this.identityOn(c,platform))}};
+   registration:c.config.registration,emailCodes:this.codesOn(c),providers:IDENTITY_PLATFORMS.filter(platform=>this.identityOn(c,platform)),notice:true}};
  }
  identitiesOf(accountId,db=this.db){return q(db,'SELECT platform,label FROM rssd_account_identities WHERE "accountId"=$1 ORDER BY platform',accountId);}
  // The account as its own page and its clients are told of it: the same in `session`, in both answers of `token`
@@ -823,61 +829,77 @@ class SiteAccounts{
   await this.audit(c.orgId,'account:'+account.id,'account.client-sign-in',{accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId});
   return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:await this.told(siteId,account)}};
  }
- // A refresh replaces both tokens. The answer may never reach the client, so the refresh token it used stays good
- // until the new pair is first used, either token of it (`settle`, and below): asked again with that token, the
- // Center gives another pair in place of the one nobody used. So one pair is good at any time. Every other refresh
- // token a sign-in has had is used up and remembered. One of those shown again has been copied or replayed, so
- // that client's sign-in ends and the user signs in again.
+ // A refresh replaces both tokens. Its answer may never reach the client, or the request may be late and come after
+ // the client's next one. So the refresh token it used is kept (`previousHash`), and asked again with it the Center
+ // gives another pair, until one of the pairs given for it is first used, either token of it (`settle`, and below).
+ // Of those pairs the newest is the good one. The refresh token of each of the others is good too (`offered`): a
+ // client goes on with whichever answer it has. From that first use on there is one pair, and every other refresh
+ // token the sign-in has had is used up and remembered. One of those shown again has been copied or replayed, so
+ // that client's sign-in ends and the user signs in again. For its first two minutes (LATE_MS) it may be a late
+ // request: it is told to come back, and nothing ends.
  async refresh(c,siteId,input){
   if(typeof input.refreshToken!=='string'||!/^rssd_rt_[-_A-Za-z0-9]{43}$/.test(input.refreshToken)||typeof input.clientId!=='string')fail(...GRANT);
-  const shown=p.hash(input.refreshToken),access=opaque('rssd_at_'),refresh=opaque('rssd_rt_'),now=this.services.now();
+  const shown=p.hash(input.refreshToken),access=opaque('rssd_at_'),refresh=opaque('rssd_rt_'),now=this.services.now(),longest=now+REFRESH_MS;
   // The tokens are replaced and the account read in one transaction: if the read fails nothing was replaced, and
-  // the client asks again with the token it holds. Of two calls at the same moment one waits for the other here.
-  const row=await this.store.transaction(async db=>{
-   const held=await one(db,`SELECT s.id AS "sessionId",s."tokenHash",s."previousHash",a.id,a.email FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId"
-    WHERE (s."tokenHash"=$1 AND s.expires>$2 OR s."previousHash"=$1 AND s."previousExpires">$2) AND s.kind='client' AND s."siteId"=$3 AND s."clientId"=$4 AND s."revokedAt" IS NULL
-     AND a."orgId"=$5 AND a."poolId"=$6 AND a.status='active' FOR UPDATE OF s`,shown,now,siteId,input.clientId,c.orgId,c.config.pool);
-   if(!held)return null;
-   // Used up by this call. The newest token was shown: the one kept from before it, if there still is one, since the
-   // newest pair is now in use. The one kept from before was shown: the newest, whose pair nobody used.
-   const spent=held.tokenHash===shown?held.previousHash:held.tokenHash;
-   if(spent)await x(db,'INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires) VALUES ($1,$2,$3)',spent,held.sessionId,now+REFRESH_MS);
-   // The token that was shown is the one kept now, to its own end: asking again does not make it last longer.
-   await x(db,`UPDATE rssd_account_sessions SET "previousHash"=$2,"previousExpires"=CASE WHEN "tokenHash"=$2 THEN expires ELSE "previousExpires" END,
-     "tokenHash"=$3,expires=$4,"accessHash"=$5,"accessExpires"=$6,"lastSeenAt"=$7::timestamptz WHERE id=$1`,
-    held.sessionId,shown,p.hash(refresh),now+REFRESH_MS,p.hash(access),now+ACCESS_MS,new Date(now).toISOString());
-   return {...held,account:await this.told(siteId,held,db)};
-  });
-  if(!row){
-   const replayed=await one(this.db,`UPDATE rssd_account_sessions s SET ${ENDED} FROM rssd_account_spent_tokens t
-    WHERE t.hash=$1 AND s.id=t."sessionId" AND s.kind='client' AND s."siteId"=$2 AND s."revokedAt" IS NULL RETURNING s."accountId",s."clientId"`,shown,siteId);
-   if(replayed){
-    await this.ended(replayed.accountId);
-    await this.audit(c.orgId,'account:'+replayed.accountId,'account.client-token-replayed',{accountId:replayed.accountId,poolId:c.config.pool,siteId,clientId:replayed.clientId});
+  // the client asks again with the token it holds.
+  const done=await this.store.transaction(async db=>{
+   // The sign-in is held before the token is judged: of two calls at the same moment one waits for the other here.
+   const id=await signInOf(db,shown),held=id&&await one(db,`SELECT s.id AS "sessionId",s."clientId",s."tokenHash",s.expires,s."previousHash",s."previousExpires",s."revokedAt",s."endReason",a.id,a.email,a.status
+    FROM rssd_account_sessions s JOIN rssd_accounts a ON a.id=s."accountId" WHERE s.id=$1 AND s.kind='client' AND s."siteId"=$2 AND a."orgId"=$3 AND a."poolId"=$4 FOR UPDATE OF s`,id,siteId,c.orgId,c.config.pool);
+   if(!held)return {};
+   if(held.revokedAt)return {removed:held.endReason==='device_removed'&&Number(held.expires)>now};
+   const newest=held.tokenHash===shown,kept=held.previousHash===shown,other=newest||kept?null:await one(db,'SELECT offered,expires FROM rssd_account_spent_tokens WHERE hash=$1',shown);
+   if(other&&!other.offered){
+    if(Number(other.expires)>longest-LATE_MS)return {late:true};
+    await x(db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1`,id);return {replayed:held};
    }
-   // The sign-in of a device that was removed is told so, whichever of its refresh tokens it shows.
-   else if(await one(this.db,`SELECT s.id FROM rssd_account_sessions s WHERE s."endReason"='device_removed' AND s.expires>$2 AND s.kind='client' AND s."siteId"=$3
-     AND (s."tokenHash"=$1 OR s."previousHash"=$1 OR s.id IN (SELECT t."sessionId" FROM rssd_account_spent_tokens t WHERE t.hash=$1))`,shown,now,siteId))
-    fail('这台设备已经从账号里移除',GRANT[1],GRANT[2],{reason:'device_removed'});
-   fail(...GRANT);
+   const until=Number(newest?held.expires:kept?held.previousExpires:other?.expires??0);
+   if(until<=now||held.clientId!==input.clientId||held.status!=='active')return {};
+   const spend=(hash,expires,offered)=>x(db,'INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires,offered) VALUES ($1,$2,$3,$4)',hash,id,expires,offered);
+   // Nobody used the newest pair, as far as the Center knows: its refresh token stays good beside the next one.
+   if(kept)await spend(held.tokenHash,Number(held.expires),true);
+   else{
+    // The pair of the token that was shown is in use from here on. Whatever was given before it or beside it is used up.
+    if(other)await x(db,'DELETE FROM rssd_account_spent_tokens WHERE hash=$1',shown);
+    await x(db,'UPDATE rssd_account_spent_tokens SET offered=false,expires=$2 WHERE "sessionId"=$1 AND offered',id,longest);
+    if(held.previousHash)await spend(held.previousHash,longest,false);
+    if(other)await spend(held.tokenHash,longest,false);
+   }
+   // The token that was shown is the one kept now, to its own end: asking again does not make it last longer.
+   await x(db,`UPDATE rssd_account_sessions SET "previousHash"=$2,"previousExpires"=$3,"tokenHash"=$4,expires=$5,"accessHash"=$6,"accessExpires"=$7,"lastSeenAt"=$8::timestamptz WHERE id=$1`,
+    id,shown,until,p.hash(refresh),longest,p.hash(access),now+ACCESS_MS,new Date(now).toISOString());
+   return {row:{...held,account:await this.told(siteId,held,db)}};
+  });
+  if(done.replayed){
+   const {id,clientId}=done.replayed;
+   await this.ended(id);
+   await this.audit(c.orgId,'account:'+id,'account.client-token-replayed',{accountId:id,poolId:c.config.pool,siteId,clientId});
   }
+  if(done.late)fail('登录刚刚刷新过，请稍后再试',429,'account_rate_limited');
+  // The sign-in of a device that was removed is told so, whichever of its refresh tokens it shows.
+  if(done.removed)fail('这台设备已经从账号里移除',GRANT[1],GRANT[2],{reason:'device_removed'});
+  const row=done.row;
+  if(!row)fail(...GRANT);
   if(!(c.config.clients||[]).some(item=>item.id===input.clientId)){await x(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1`,row.sessionId);await this.ended(row.id);fail(...GRANT);}
   return {body:{tokenType:'Bearer',accessToken:access,expiresIn:ACCESS_MS/1000,refreshToken:refresh,account:row.account}};
  }
  // The first request with a new access token shows that the answer to its refresh arrived: the refresh token before
- // it is used up. Nothing is written when the pair was replaced in the meantime, or another request was first.
+ // it is used up, and so are those given beside it. Nothing is written when the pair was replaced in the meantime,
+ // or another request was first.
  settle(sessionId,accessHash){
   return x(this.db,`WITH was AS (SELECT id,"previousHash" FROM rssd_account_sessions WHERE id=$1 AND "accessHash"=$2 AND "previousHash" IS NOT NULL FOR UPDATE),
-    kept AS (INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires) SELECT "previousHash",id,$3 FROM was)
+    kept AS (INSERT INTO rssd_account_spent_tokens (hash,"sessionId",expires) SELECT "previousHash",id,$3 FROM was),
+    beside AS (UPDATE rssd_account_spent_tokens t SET offered=false,expires=$3 FROM was WHERE t."sessionId"=was.id AND t.offered)
    UPDATE rssd_account_sessions s SET "previousHash"=NULL,"previousExpires"=NULL FROM was WHERE s.id=was.id`,sessionId,accessHash,this.services.now()+REFRESH_MS);
  }
- // The client signs out: its own tokens end, nothing else. It may hold the token before the newest, if the answer
- // to its last refresh was lost.
+ // The client signs out: its own tokens end, nothing else. Whichever refresh token of its sign-in it holds will do:
+ // the answer to its last refresh may have been lost.
  async tokenRevoke(siteId,headers,body){
   const c=await this.context(siteId,headers),input=fields(body,['refreshToken']);
   await this.limit(c,'account:token:'+c.clientIp,60,15*MINUTE);
   if(typeof input.refreshToken==='string'&&/^rssd_rt_[-_A-Za-z0-9]{43}$/.test(input.refreshToken)){
-   const ended=await one(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE ("tokenHash"=$1 OR "previousHash"=$1) AND kind='client' AND "siteId"=$2 AND "revokedAt" IS NULL RETURNING "accountId"`,p.hash(input.refreshToken),siteId);
+   const id=await signInOf(this.db,p.hash(input.refreshToken));
+   const ended=id&&await one(this.db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1 AND kind='client' AND "siteId"=$2 AND "revokedAt" IS NULL RETURNING "accountId"`,id,siteId);
    if(ended)await this.ended(ended.accountId);
   }
   return {body:{signedIn:false}};

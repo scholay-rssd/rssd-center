@@ -105,10 +105,28 @@ async function setup(db,store,{heartbeatMs=25000,maxStreams=300}={}){
  return {owner,services,accounts,devices,relay,storage,events,site,settled,seen,now:()=>now,advance:ms=>{now+=ms;}};
 }
 
+// A transaction of somebody else's, to force an order on calls that need its rows: `blocked(n)` resolves once
+// `n` connections wait for it. Call `end` in any case, or the pool never closes.
+async function beside(pool){
+ const client=await pool.connect();await client.query('BEGIN');let open=true;
+ const query=async(sql,...values)=>(await client.query(sql,values)).rows;
+ return {query,
+  blocked:async(n=1)=>{
+   for(let tries=0;tries<300;tries++){
+    if((await query('SELECT count(DISTINCT pid)::integer AS n FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))'))[0].n>=n)return;
+    await new Promise(resolve=>setTimeout(resolve,10));
+   }
+   throw Error('Nobody waits for this transaction');
+  },
+  end:async(how='ROLLBACK')=>{if(!open)return;open=false;await client.query(how);client.release();}};
+}
+// Whether a call answers within a time that is ample unless it waits for somebody.
+const prompt=(promise,ms=3000)=>{let timer;return Promise.race([promise.then(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]).finally(()=>clearTimeout(timer));};
+
 // What a stream has sent so far, as [event, data] pairs. It reads without waiting: an event is in the queue as soon as it was pushed.
 function drain(stream){
  const out=[];
  for(const chunk of stream.queue.splice(0)){const [,event,data]=/^event: (.*)\ndata: (.*)\n\n$/.exec(chunk.toString('utf8'));out.push([event,JSON.parse(data)]);}
  return out;
 }
-module.exports={open,setup,refused,newSite,address,bytes,messageId,device,drain,CLIENT,PASSWORD,NOW,MINUTE,HOUR,DAY};
+module.exports={open,setup,beside,prompt,refused,newSite,address,bytes,messageId,device,drain,CLIENT,PASSWORD,NOW,MINUTE,HOUR,DAY};

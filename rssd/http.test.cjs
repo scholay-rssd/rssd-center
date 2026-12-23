@@ -372,10 +372,10 @@ test('device, relay and storage routes take a client\'s token, answer no-store a
    inbox:async(site,headers,query)=>{signed(site,headers);asked.push({...query});return {body:{envelopes:[],more:false}};},
    ack:async(site,headers,body)=>{signed(site,headers);return {body:{deleted:body.receipts.length}};}},
   siteStorage:{
-   status:async(site,headers)=>{signed(site,headers);return {body:{epoch:1,cursor:0}};},
-   changes:async(site,headers,query)=>{signed(site,headers);asked.push({...query});if(query.epoch==='1')refuse('云端的数据已被清空',409,'storage_epoch_changed',{epoch:2});return {body:{epoch:2,cursor:4,more:false,changes:[]}};},
-   write:async(site,headers,body)=>{signed(site,headers);return {body:{epoch:body.epoch,cursor:1,results:body.writes.map(({collection,id})=>({collection,id,version:1}))}};},
-   reset:async(site,headers,body)=>{signed(site,headers);return {body:{epoch:body.epoch+1,cursor:5}};}},
+   status:async(site,headers)=>{signed(site,headers);return {body:{epoch:1,cursor:'0'}};},
+   changes:async(site,headers,query)=>{signed(site,headers);asked.push({...query});if(query.epoch==='1')refuse('云端的数据已被清空',409,'storage_epoch_changed',{epoch:2});return {body:{epoch:2,cursor:'4',more:false,changes:[]}};},
+   write:async(site,headers,body)=>{signed(site,headers);return {body:{epoch:body.epoch,results:body.writes.map(({collection,id})=>({collection,id,version:1}))}};},
+   reset:async(site,headers,body)=>{signed(site,headers);return {body:{epoch:body.epoch+1,cursor:'5'}};}},
  };
  const module=await Test.createTestingModule({controllers:[RssdSiteAccountController,RssdSiteRelayController,RssdSiteStorageController],providers:[{provide:RssdService,useValue:service}]}).compile();
  const app=module.createNestApplication();app.useLogger(false);app.use(require('cookie-parser')());
@@ -397,11 +397,11 @@ test('device, relay and storage routes take a client\'s token, answer no-store a
  assert.deepEqual(await call('/relay/send',{to:'full',id:'m',ciphertext:'AA'}),[409,{error:{code:'relay_inbox_full',message:'对方设备暂存已满'}}]);
  assert.deepEqual(await call('/relay/inbox?limit=5&after=1842'),[200,{envelopes:[],more:false}]);
  assert.deepEqual(await call('/relay/ack',{receipts:['1','2']}),[201,{deleted:2}]);
- assert.deepEqual(await call('/storage/status'),[200,{epoch:1,cursor:0}]);
- assert.deepEqual(await call('/storage/changes?after=3&collection=phrases'),[200,{epoch:2,cursor:4,more:false,changes:[]}]);
+ assert.deepEqual(await call('/storage/status'),[200,{epoch:1,cursor:'0'}]);
+ assert.deepEqual(await call('/storage/changes?after=3&collection=phrases'),[200,{epoch:2,cursor:'4',more:false,changes:[]}]);
  assert.deepEqual(await call('/storage/changes?after=3&epoch=1'),[409,{error:{code:'storage_epoch_changed',message:'云端的数据已被清空',epoch:2}}]);
- assert.deepEqual(await call('/storage/write',{epoch:2,writes:[{collection:'phrases',id:'a',base:0,ciphertext:'AA'}]}),[201,{epoch:2,cursor:1,results:[{collection:'phrases',id:'a',version:1}]}]);
- assert.deepEqual(await call('/storage/reset',{epoch:2}),[201,{epoch:3,cursor:5}]);
+ assert.deepEqual(await call('/storage/write',{epoch:2,writes:[{collection:'phrases',id:'a',base:0,ciphertext:'AA'}]}),[201,{epoch:2,results:[{collection:'phrases',id:'a',version:1}]}]);
+ assert.deepEqual(await call('/storage/reset',{epoch:2}),[201,{epoch:3,cursor:'5'}]);
  // What a client asks in the address is passed on as it came: a number there is text.
  assert.deepEqual(asked,[{limit:'5',after:'1842'},{after:'3',collection:'phrases'},{after:'3',epoch:'1'}]);
  // Without a token each is refused in the one shape.

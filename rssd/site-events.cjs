@@ -14,6 +14,8 @@ const MINUTE=60000,HEARTBEAT_MS=25000,BACKLOG=200;
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const fail=(message,status,code)=>p.fail(message,status,code);
 const LISTED='(SELECT jsonb_array_elements_text($1::jsonb))';
+// Where an account's storage stands, as a client is told it: a cursor is a string (site-storage.cjs).
+const stands=({epoch,cursor})=>({epoch,cursor:String(cursor)});
 
 // One open stream: what is to be written to it, in order. The controller writes it out as fast as the client
 // takes it, and sets `cut` to what closes the connection under a client that takes nothing.
@@ -60,7 +62,12 @@ class SiteEvents{
   const gone=()=>this.drop(stream);
   if(signal){if(signal.aborted)gone();else signal.addEventListener('abort',gone,{once:true});}
   try{this.tell(stream,await this.survey([stream]));}catch(error){this.drop(stream);throw error;}
-  if(this.timed&&!this.beat&&this.streams.size){this.beat=setInterval(()=>this.tick().catch(()=>{}),this.heartbeatMs);if(this.beat.unref)this.beat.unref();}
+  if(this.timed&&!this.beat&&this.streams.size){
+   // One heartbeat at a time: where the database takes longer than the interval, they do not pile up.
+   let busy=false;
+   this.beat=setInterval(()=>{if(busy)return;busy=true;this.tick().catch(()=>{}).finally(()=>{busy=false;});},this.heartbeatMs);
+   if(this.beat.unref)this.beat.unref();
+  }
   return {status:200,contentType:'text/event-stream; charset=utf-8',stream};
  }
  drop(stream){
@@ -105,14 +112,14 @@ class SiteEvents{
   const now={relay:relays?survey.waiting.get(survey.at(stream.siteId,stream.accountId,deviceId))||0:0,storage:stores?survey.stored.get(key)||{epoch:1,cursor:0}:null,devices:survey.devices.get(key)||''};
   const was=stream.told;
   if(!was){
-   stream.push('ready',{relay:relays?{waiting:now.relay>0}:null,storage:now.storage,heartbeat:Math.round(this.heartbeatMs/1000)});
+   stream.push('ready',{relay:relays?{waiting:now.relay>0}:null,storage:now.storage&&stands(now.storage),heartbeat:Math.round(this.heartbeatMs/1000)});
    stream.told=now;return;
   }
   // An envelope is numbered above every one before it: a higher number is one the device has not been told of.
   if(now.relay>was.relay)stream.push('relay',{waiting:true});
   // Storage only moves forward. Two looks can finish out of order, and the older one must not take the stream back.
   const ahead=now.storage&&(!was.storage||now.storage.epoch>was.storage.epoch||now.storage.epoch===was.storage.epoch&&now.storage.cursor>was.storage.cursor);
-  if(ahead)stream.push('storage',now.storage);
+  if(ahead)stream.push('storage',stands(now.storage));
   if(now.devices!==was.devices)stream.push('devices',{});
   stream.told={relay:Math.max(now.relay,was.relay),storage:ahead||!now.storage?now.storage:was.storage,devices:now.devices};
  }
@@ -123,7 +130,9 @@ class SiteEvents{
   for(const stream of streams){this.tell(stream,survey);if(stream.open)stream.push('ping',{});}
   // A sign-in that holds its stream is in use: what the account's other devices are shown as its "last seen" follows.
   const held=streams.filter(stream=>stream.open).map(stream=>stream.sessionId),now=this.services.now();
-  if(held.length)await x(this.db,`UPDATE rssd_account_sessions SET "lastSeenAt"=$2::timestamptz WHERE id IN ${LISTED} AND "revokedAt" IS NULL AND "lastSeenAt"<$3::timestamptz`,
+  // It waits for none of them: a row that is in another's hands is passed over, and is noted at the next heartbeat.
+  if(held.length)await x(this.db,`UPDATE rssd_account_sessions SET "lastSeenAt"=$2::timestamptz WHERE id IN
+    (SELECT id FROM rssd_account_sessions WHERE id IN ${LISTED} AND "revokedAt" IS NULL AND "lastSeenAt"<$3::timestamptz FOR UPDATE SKIP LOCKED)`,
    JSON.stringify(held),new Date(now).toISOString(),new Date(now-5*MINUTE).toISOString());
  }
  // Something of this account changed here: its streams are looked at now instead of at the next heartbeat.

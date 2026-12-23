@@ -6,6 +6,9 @@ const {RssdStore}=require('./store.cjs'),{SiteServices}=require('./site-services
 const {SiteAccounts,hashPassword,verifyPassword,email,cookieName,redirectUri,challengeOf,oauthCookieName,returnPath,expiry,settings:accountSettings}=require('./site-accounts.cjs');
 const protocol=require('./protocol.cjs');
 const SECRET='test encryption key '.repeat(3),NOW=Date.parse('2026-12-14T04:00:00Z'),HOME='https://site.example',PASSWORD='correct horse battery';
+const HOUR=3600000,DAY=24*HOUR;
+// How long a request to refresh may be late: two minutes (site-accounts.cjs).
+const LATE=120000;
 let pool,db,store;
 before(async()=>{
  const config=process.env.RSSD_TEST_DATABASE_URL_FILE?JSON.parse(fs.readFileSync(process.env.RSSD_TEST_DATABASE_URL_FILE,'utf8')):{connectionString:process.env.RSSD_TEST_DATABASE_URL};
@@ -72,7 +75,7 @@ test('a password is stored as a salted hash and checked against it',async()=>{
 
 test('a visitor registers, is signed in at once, and signs out and in again',async()=>{
  const f=await setup(),site=await f.site(),browser=await site.browser(),mail=address();
- assert.deepEqual((await browser.session()).body,{csrf:browser.csrf,signedIn:false,account:null,registration:true,emailCodes:false,providers:[]});
+ assert.deepEqual((await browser.session()).body,{csrf:browser.csrf,signedIn:false,account:null,registration:true,emailCodes:false,providers:[],notice:true});
  const made=await browser.register({email:' '+mail.toUpperCase()+' ',password:PASSWORD});
  assert.deepEqual(made.body,{signedIn:true,account:{email:mail}});
  assert.equal(made.sessionCookie.name,cookieName(site.siteId));assert.match(made.sessionCookie.value,/^rssd_acct_[-_A-Za-z0-9]{43}$/);assert.equal(made.sessionCookie.maxAge,60*86400000);
@@ -422,8 +425,8 @@ test('a refresh token is replaced at each use, and replaying an old one ends tha
  await refused(refresh(second.refreshToken,'other'),'account_grant_invalid',400);
  const third=(await refresh(second.refreshToken)).body;
  assert.equal((await me(third.accessToken)).body.account.email,mail);
- // Someone presents a token that was replaced, however long ago: this client is signed out, tokens and all.
- await refused(refresh(first.refreshToken),'account_grant_invalid',400);
+ // Someone presents a token that was used up two minutes ago, or any time before: this client is signed out, tokens and all.
+ f.advance(LATE);await refused(refresh(first.refreshToken),'account_grant_invalid',400);
  await refused(refresh(third.refreshToken),'account_grant_invalid',400);
  await refused(me(third.accessToken),'account_token_invalid',401);
  assert.deepEqual((await db.$queryRawUnsafe('SELECT action FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.client-token-replayed')).length,1);
@@ -443,35 +446,69 @@ test('a client that lost the answer to a refresh asks again with the token it ha
  const first=await signIn(),lost=[await refresh(first.refreshToken),await refresh(first.refreshToken)],second=await refresh(first.refreshToken);
  assert.equal(new Set([first,...lost,second].map(pair=>pair.refreshToken)).size,4);
  assert.equal((await me(second.accessToken)).body.account.email,mail);assert.equal(await live(),1);
- // One pair was good at any time: what was lost opens nothing, and trying it changed nothing.
+ // One access token was good at any time: what was lost opens nothing, and trying it changed nothing.
  for(const pair of [first,...lost])await refused(me(pair.accessToken),'account_token_invalid',401);
  assert.equal((await me(second.accessToken)).body.account.email,mail);
- // The new access token was used, so the answer had arrived. The token before it is used up now: shown again, it ends the sign-in.
- assert.equal(await replays(),0);await refused(refresh(first.refreshToken),'account_grant_invalid',400);
+ // The new access token was used, so the answer had arrived. The token before it is used up now, and two minutes later ends the sign-in when it is shown.
+ f.advance(LATE);assert.equal(await replays(),0);await refused(refresh(first.refreshToken),'account_grant_invalid',400);
  await refused(me(second.accessToken),'account_token_invalid',401);await refused(refresh(second.refreshToken),'account_grant_invalid',400);
  assert.equal(await replays(),1);assert.equal(await live(),0);
  // Using the new refresh token says the same as using the new access token.
  const third=await signIn(),fourth=await refresh(third.refreshToken),fifth=await refresh(fourth.refreshToken);
- await refused(refresh(third.refreshToken),'account_grant_invalid',400);
+ f.advance(LATE);await refused(refresh(third.refreshToken),'account_grant_invalid',400);
  await refused(me(fifth.accessToken),'account_token_invalid',401);assert.equal(await replays(),2);assert.equal(await live(),0);
- // The refresh token of a pair that was lost ends the sign-in when it turns up: somebody has read an answer that the client had not.
- const sixth=await signIn(),stray=await refresh(sixth.refreshToken),kept=await refresh(sixth.refreshToken);
- await refused(refresh(stray.refreshToken),'account_grant_invalid',400);
- await refused(me(kept.accessToken),'account_token_invalid',401);await refused(refresh(sixth.refreshToken),'account_grant_invalid',400);
- assert.equal(await replays(),3);assert.equal(await live(),0);
  // Any service a client calls with its access token counts as its first use, the AI relay's look at the caller too.
  const seventh=await signIn(),eighth=await refresh(seventh.refreshToken),headers={...site.proxy('198.51.100.77'),authorization:'Bearer '+eighth.accessToken};
  assert.equal((await f.accounts.identify(await f.accounts.context(site.siteId,headers),headers,{})).id,id);
- await refused(refresh(seventh.refreshToken),'account_grant_invalid',400);assert.equal(await replays(),4);
- // A client may sign out with the token it has, though a newer pair was made.
- const ninth=await signIn(),unseen=await refresh(ninth.refreshToken);
- await f.accounts.tokenRevoke(site.siteId,site.proxy(),{refreshToken:ninth.refreshToken});
- await refused(refresh(ninth.refreshToken),'account_grant_invalid',400);await refused(me(unseen.accessToken),'account_token_invalid',401);
- assert.equal(await live(),0);assert.equal(await replays(),4);
+ f.advance(LATE);await refused(refresh(seventh.refreshToken),'account_grant_invalid',400);assert.equal(await replays(),3);
+ // A client may sign out with whichever refresh token it has: the one before a pair it never saw, the one of a pair
+ // that another replaced, one that is used up.
+ const over=async(held,...others)=>{
+  await f.accounts.tokenRevoke(site.siteId,site.proxy(),{refreshToken:held.refreshToken});
+  for(const pair of [held,...others]){await refused(refresh(pair.refreshToken),'account_grant_invalid',400);await refused(me(pair.accessToken),'account_token_invalid',401);}
+  assert.equal(await live(),0);assert.equal(await replays(),3);
+ };
+ const ninth=await signIn();await over(ninth,await refresh(ninth.refreshToken));
+ f.advance(HOUR);const tenth=await signIn(),older=await refresh(tenth.refreshToken);await over(older,await refresh(tenth.refreshToken),tenth);
+ const last=await signIn(),newer=await refresh(last.refreshToken);await me(newer.accessToken);await over(last,newer);
+});
+
+test('a request to refresh that comes late, or crosses the next one, costs nobody the sign-in',async()=>{
+ const {f,mail,token,signIn,me}=await clientSetup(),id=await accountId(f,mail);
+ const refresh=async value=>(await token({grantType:'refresh_token',refreshToken:value,clientId:'ime'})).body,works=async pair=>assert.equal((await me(pair.accessToken)).body.account.email,mail);
+ const replays=async()=>(await db.$queryRawUnsafe('SELECT payload FROM rssd_audit WHERE "orgId"=$1 AND action=$2',f.owner.orgId,'account.client-token-replayed')).length;
+ // The client gave up waiting, asked again and uses the answer. Now its first request arrives: it is told to come back later, and that is all.
+ const first=await signIn(),second=await refresh(first.refreshToken);await works(second);
+ f.advance(LATE-1);await refused(refresh(first.refreshToken),'account_rate_limited',429);
+ await works(second);const third=await refresh(second.refreshToken);await works(third);
+ // It arrives before the client has used the answer: the pair the client holds is not the newest any more. Its access
+ // token is no good, and its refresh token still is.
+ const mine=await refresh(third.refreshToken),lost=await refresh(third.refreshToken),unseen=await refresh(third.refreshToken);
+ await refused(me(mine.accessToken),'account_token_invalid',401);
+ f.advance(DAY);const next=await refresh(mine.refreshToken);
+ // From there on that is the pair in use: the others given for the same token, and that token, are used up. For two minutes they are only refused.
+ for(const pair of [third,lost,unseen])await refused(refresh(pair.refreshToken),'account_rate_limited',429);
+ await works(next);await refused(me(unseen.accessToken),'account_token_invalid',401);
+ await refused(refresh(mine.refreshToken),'account_rate_limited',429);
+ await works(next);assert.equal(await replays(),0);
+ // Two of the client's processes ask at the same moment and each keeps its own answer. Either goes on, and the one that comes second finds what the first left.
+ const [one,two]=await Promise.all([refresh(next.refreshToken),refresh(next.refreshToken)]);
+ const open=async pair=>me(pair.accessToken).then(()=>true,()=>false),newest=await open(one)?one:two,other=newest===one?two:one;
+ await works(newest);await refused(refresh(other.refreshToken),'account_rate_limited',429);await works(newest);
+ // After the two minutes a token that is used up is taken for a copy, one that nobody was seen to use as well.
+ f.advance(LATE);await refused(refresh(other.refreshToken),'account_grant_invalid',400);await refused(me(newest.accessToken),'account_token_invalid',401);
+ assert.equal(await replays(),1);
+ // With another client's name it is refused, and the sign-in stays.
+ const fifth=await signIn();await refused(token({grantType:'refresh_token',refreshToken:fifth.refreshToken,clientId:'other'}),'account_grant_invalid',400);await works(fifth);
+ // A pair that nobody used is good for its ninety days, like any other, and no longer.
+ const sixth=await signIn(),stray=await refresh(sixth.refreshToken);await refresh(sixth.refreshToken);
+ f.advance(90*DAY);await refused(refresh(stray.refreshToken),'account_grant_invalid',400);assert.equal(await replays(),1);
+ // No pair is left that is good beside one in use.
+ assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_spent_tokens t JOIN rssd_account_sessions s ON s.id=t."sessionId" WHERE s."accountId"=$1 AND t.offered AND s."previousHash" IS NULL',id))[0].n,0);
 });
 
 test('the token kept for a lost answer keeps its own end, and what ends a sign-in ends it at once',async()=>{
- const {f,site,browser,mail,token,signIn,me}=await clientSetup(),id=await accountId(f,mail),DAY=86400000;
+ const {f,site,browser,mail,token,signIn,me}=await clientSetup(),id=await accountId(f,mail);
  const refresh=async value=>(await token({grantType:'refresh_token',refreshToken:value,clientId:'ime'})).body;
  const first=await signIn();
  f.advance(89*DAY);await refresh(first.refreshToken);
@@ -998,7 +1035,7 @@ test('a session started with a password is not a fresh platform sign-in, and a p
 
 // --- membership ------------------------------------------------------------
 
-const DAY=86400000,at=ms=>new Date(ms).toISOString(),memberOf=until=>({plan:'member',until,entitlements:['ai']});
+const at=ms=>new Date(ms).toISOString(),memberOf=until=>({plan:'member',until,entitlements:['ai']});
 const memberships=id=>db.$queryRawUnsafe('SELECT "siteId" FROM rssd_account_memberships WHERE "accountId"=$1',id);
 const membershipAudit=f=>db.$queryRawUnsafe('SELECT action,actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action LIKE $2',f.owner.orgId,'account.membership-%');
 
@@ -1018,7 +1055,7 @@ test('the owner grants a membership on one site, and that site\'s pages and clie
  const refreshed=(await token({grantType:'refresh_token',refreshToken:before.refreshToken,clientId:'ime'})).body,fresh=await signIn();
  assert.deepEqual(refreshed.account,{email:mail,identities:[],membership:memberOf(until)});assert.deepEqual(fresh.account,{email:mail,identities:[],membership:memberOf(until)});
  // Nothing else in those answers changed, and the other answers that name the account say nothing of it.
- assert.deepEqual(Object.keys(session).sort(),['account','csrf','emailCodes','providers','registration','signedIn']);
+ assert.deepEqual(Object.keys(session).sort(),['account','csrf','emailCodes','notice','providers','registration','signedIn']);
  assert.deepEqual(Object.keys(refreshed).sort(),['accessToken','account','expiresIn','refreshToken','tokenType']);
  assert.deepEqual((await browser.authorizeCheck(ask())).body.account,{email:mail});
  const phone=await site.browser('203.0.113.9');assert.deepEqual((await phone.signIn({email:mail,password:PASSWORD})).body,{signedIn:true,account:{email:mail}});
@@ -1191,7 +1228,7 @@ test('a refresh whose account cannot be read replaces nothing, and the client as
 const noticeRows=accountId=>db.$queryRawUnsafe('SELECT "siteId",version FROM rssd_account_notices WHERE "accountId"=$1 ORDER BY "lastAt" DESC,version',accountId);
 
 test('the version of the notice a visitor ticked is on record with the account, with the first and the latest time',async()=>{
- const f=await setup(),site=await f.site(),sister=await f.site(),mail=address(),DAY=86400000,at=days=>new Date(NOW+days*DAY).toISOString();
+ const f=await setup(),site=await f.site(),sister=await f.site(),mail=address(),at=days=>new Date(NOW+days*DAY).toISOString();
  const notices=async()=>(await f.accounts.find(f.owner,{email:mail})).accounts[0].notices,b=await site.browser();
  await b.register({email:mail,password:PASSWORD,notice:'1'});
  assert.deepEqual(await notices(),[{siteId:site.siteId,version:'1',firstAt:at(0),lastAt:at(0)}]);

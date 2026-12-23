@@ -352,7 +352,7 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities, membership}` or null; `email` is null for an account that has none yet, and `membership` is null for one that is not a member of this site: see Membership), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`) |
+| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities, membership}` or null; `email` is null for an account that has none yet, and `membership` is null for one that is not a member of this site: see Membership), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`), `notice` (true: a page may send the version of the site's notice; see The notice a visitor agrees to) |
 | POST /api/account/email-code | email-code | `email`, `purpose` (`register` or `reset`). Mails a code; see Codes by mail |
 | POST /api/account/register | register | `email`, `password`, and `code` when `emailCodes` is on. Optionally `notice`; see The notice a visitor agrees to. Creates the account and signs it in |
 | POST /api/account/sign-in | sign-in | `email`, `password`, and optionally `notice` |
@@ -439,7 +439,7 @@ creation of a reset code, and granting, changing and ending of a membership
 | `account_email_code_invalid` | 403 | A mailed code that is wrong, spent, replaced, dead after five tries, or expired |
 | `account_email_codes_off` | 403 | The site does not mail codes |
 | `account_mail_failed` | 502 | The mail did not go out; nothing was used up, try again |
-| `account_rate_limited` | 429 | |
+| `account_rate_limited` | 429 | Too many calls. A client's refresh is told so too in one other case; see Clients |
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
 `rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`,
@@ -455,6 +455,11 @@ profile). Its page then sends the version they ticked as `notice`: with
 version is the site's own name for it, 1 to 64 characters of
 `A-Z a-z 0-9 . _ -`, such as `2` or `2026-12-23`. Anything else is
 `account_invalid_request`.
+
+A page sends it only where `session` answers `notice: true`. A Center from
+before this field says nothing of it and refuses it like any unknown field,
+and the whole sign-in with it. So a page may be released before its Center,
+and the Center put back to an earlier image, without locking anyone out.
 
 The Center keeps, for an account on a site, each version with the first and
 the latest time it was ticked there (`rssd_account_notices`, the newest 20).
@@ -667,7 +672,7 @@ is not one. PKCE is what ties a code to the client that asked for it.
 | 4 | Client | Checks `state`, then POST /api/account/token with `grantType: "authorization_code"`, `code`, `codeVerifier`, `clientId`, `redirectUri` and optionally `deviceName`. Returns `tokenType` (`Bearer`), `accessToken`, `expiresIn` (seconds), `refreshToken`, `account` |
 | 5 | Client | Calls `/api/ai/session`, `/api/ai/chat` and `GET /api/account/me` with `Authorization: Bearer ACCESS`. `me` returns `{account, client: {id}}`: the account as it is now, and the client the token was issued to |
 | 6 | Client | Before the access token ends, or on `account_token_invalid`: POST /api/account/token with `grantType: "refresh_token"`, `refreshToken`, `clientId`. Returns the same shape with new tokens |
-| 7 | Client | To sign out: POST /api/account/token/revoke with the `refreshToken` it holds |
+| 7 | Client | To sign out: POST /api/account/token/revoke with the `refreshToken` it holds. Any refresh token the sign-in has had will do, so one that never saw the answer to its last refresh signs out all the same |
 
 `account` in steps 4, 5 and 6 is what `GET /api/account/session` gives the
 site's page, `{email, identities, membership}`:
@@ -691,18 +696,26 @@ cookie to a client.
   access token is dead at once, so a client refreshes in one place, one refresh
   at a time, and not while a request of its own is under way.
 - The answer to a refresh may be lost, so the refresh token that was used stays
-  good until the new pair is first used: its access token with any call, or its
-  refresh token with a refresh. Until then the client asks again with the token
-  it still has, as often as it takes. Each time it gets another pair. The pair
-  before that, which nobody used, is dead: its access token is
-  `account_token_invalid` and its refresh token is used up. The old token keeps
-  its own 90 days; asking again does not make them longer.
-- So a client stores the new pair before it uses it, and uses only the pair of
-  the newest answer. From the first use on, the token before it is used up.
+  good until a pair it was given is first used: the pair's access token with
+  any call, or its refresh token with a refresh. Until then the client asks
+  again with the token it still has, as often as it takes. Each time it gets
+  another pair. The old token keeps its own 90 days; asking again does not make
+  them longer.
+- Of the pairs given for one token, the last one's access token is good. The
+  refresh token of each is. So a client stores a pair before it uses it and
+  goes on with the answer it has. If its access token turns out to be no good,
+  another request of its own came later, and it refreshes with the refresh
+  token beside it.
+- From the first use of one of those pairs on, the token they were given for
+  and the refresh tokens of the others are used up.
 - The Center remembers every refresh token a sign-in has used up
   (`rssd_account_spent_tokens`, hashes). If one of them is presented again,
   it was copied or replayed, so that client's sign-in ends and `rssd_audit`
   records `account.client-token-replayed`. The user signs in again.
+- In the first two minutes after it was used up it may also be a request of the
+  client's own that was late on its way. It gets `account_rate_limited` (429)
+  then, and nothing ends. A client that gets it looks whether another part of
+  it has stored a newer pair. If not, it asks again later, as after any 429.
 - A code is written, and a code is traded for tokens, while holding the
   account's row, as is the ending of an account's sessions. So a password
   change or "sign out everywhere" leaves neither a code nor a client sign-in
@@ -758,6 +771,11 @@ device relay and of storage:
   any 2xx as success.
 - A refusal is `{"error": {"code", "message"}}`. A few say more beside the two,
   each where its code is described: `error.seq`, `error.epoch`, `error.reason`.
+- An answer of 500 or above, and none at all, says nothing of what became of
+  the request: what it asked for may have been done. A client waits and asks
+  again, and learns it from that answer: an envelope that is there already is
+  `stored: false`, an object that was written comes back as a
+  `storage_conflict` with the client's own bytes.
 - Bytes travel as base64url without padding, in requests and in answers.
 - A request body over 4 MiB does not reach these services. The Center answers
   it with its own 413, which is not in the shape above.
@@ -887,9 +905,9 @@ name, one `data:` line of JSON and an empty line:
 
 | Event | Data | |
 | --- | --- | --- |
-| `ready` | `{"relay": {"waiting": true}, "storage": {"epoch": 1, "cursor": 42}, "heartbeat": 25}` | First, once: where things stand. `relay` is null for a sign-in with no device, and where the site has no device relay; `storage` is null where the site has no storage. `heartbeat`: seconds between two `ping`s |
+| `ready` | `{"relay": {"waiting": true}, "storage": {"epoch": 1, "cursor": "42"}, "heartbeat": 25}` | First, once: where things stand. `relay` is null for a sign-in with no device, and where the site has no device relay; `storage` is null where the site has no storage. `heartbeat`: seconds between two `ping`s |
 | `relay` | `{"waiting": true}` | An envelope arrived for this device: fetch `inbox` |
-| `storage` | `{"epoch": 1, "cursor": 43}` | The account's objects changed, or its storage was emptied: fetch `changes` unless that is where the client already stands. A device hears of its own writes too |
+| `storage` | `{"epoch": 1, "cursor": "43"}` | The account's objects changed, or its storage was emptied: fetch `changes` unless that is where the client already stands (the same `epoch` and the same `cursor`). A device hears of its own writes too |
 | `devices` | `{}` | The account's devices changed: one was registered, replaced its record or is gone. Fetch `devices` |
 | `ping` | `{}` | Every 25 seconds, so that either end notices a dead connection |
 | `end` | `{"reason": "signed_out"}` | Last; the Center then closes. `device_removed`: this device was removed from the account, which ended its sign-in; `signed_out`: the sign-in ended in any other of the ways named under Devices, or by running out; `replaced`: the same sign-in opened another stream; `unavailable`: the site has switched its account service off, and the sign-in is as it was |
@@ -902,7 +920,11 @@ not know, and after `unavailable`, it does as after a stream that broke.
   Center looks at every heartbeat, and at once when a device is removed. An
   access token lasts an hour: closing with it would make every client connect
   anew each hour to learn nothing.
-- One stream for one sign-in: a second one ends the first (`replaced`).
+- One stream for one sign-in: a second one ends the first (`replaced`). Then
+  another part of the same client has it, and the one that lost it does not
+  connect again because of it: two that both did would end each other's for
+  ever. It connects when it has a reason of its own, such as its user bringing
+  it to the front.
 - A notice follows the change within a second. The Center also compares where
   things stand at every heartbeat, so one that was lost is made up for within
   25 seconds.
@@ -1012,9 +1034,10 @@ Every `send` counts toward that, one that stores nothing too.
 device ids, the message's number, its size, the two times and the bytes. No
 log and no `rssd_audit` row is written for an envelope, and the bytes are
 never logged. No backup holds an envelope, waiting or delivered: the table is
-unlogged, and the dumps leave the contents of such tables out
-(`rssd/BACKUP.md`). That is also why Postgres empties it when it starts again
-after a crash.
+unlogged, and `rssd/backup.py` leaves the contents of such tables out. Whoever
+dumps the database another way gives that dump the same option
+(`rssd/BACKUP.md`). Unlogged is also why Postgres empties the table when it
+starts again after a crash.
 
 | Code | Status | |
 | --- | --- | --- |
@@ -1047,8 +1070,11 @@ their changes and hands them out; it reads nothing in them.
 - Deleting leaves a tombstone: the next version, no bytes. It is kept 90 days,
   so that a device which was away learns of the deletion instead of bringing
   the object back. Writing over a tombstone takes its version as `base`.
-- Every accepted write gets the account's next change number. `cursor` is such
-  a number: what a client has seen up to.
+- Every accepted write is the account's next change. A `cursor` is a place in
+  their order. It is a string that only the Center reads: a client keeps it and
+  hands it back as it is, and two that are equal are the same place. What a
+  client has seen up to is the cursor of its last `changes`, or of a `reset` it
+  made. The one in `status` and on the stream says where the account stands.
 - The account's storage on a site has an `epoch`, 1 at first. `reset` empties
   it and moves the epoch on. A client keeps the epoch with its cursor. When the
   Center names another, what the client knew of the server is void, and so are
@@ -1061,8 +1087,8 @@ Each is a client's call with its access token. Pages do not call them yet.
 | Site route | Center route | |
 | --- | --- | --- |
 | GET /api/storage/status | status | `{epoch, cursor, objects, bytes, writable, deleteAt, limits}` |
-| GET /api/storage/changes | changes | `after` (0), `limit` (100, at most 200), `collection`, `epoch`. What changed after that cursor, oldest change first: `{epoch, cursor, more, changes}` |
-| POST /api/storage/write | write | `epoch`, `writes` (1 to 100). Returns `{epoch, cursor, results}` |
+| GET /api/storage/changes | changes | `after` (`0`), `limit` (100, at most 200), `collection`, `epoch`. What changed after that cursor, oldest change first: `{epoch, cursor, more, changes}` |
+| POST /api/storage/write | write | `epoch`, `writes` (1 to 100). Returns `{epoch, results}` |
 | POST /api/storage/reset | reset | `epoch`. Deletes everything the account has stored here. Returns `{epoch, cursor}` |
 
 `status`: `objects` and `bytes` count the objects that are not deleted and
@@ -1078,19 +1104,24 @@ An object in `changes`:
 ```
 
 - A tombstone has `deleted: true` and `ciphertext: null`.
-- `after`: the `cursor` of the last answer; 0 lists everything, tombstones
+- `after`: the `cursor` of the last answer; `0` lists everything, tombstones
   included. An object changed several times since appears once, as it is now.
 - An answer holds at most `limit` objects and about 2 MiB of them. `more` says
   that there is more: ask again with the answer's `cursor`. When `more` is
   false the cursor is where the account stands.
+- A client gets its own writes as well. It knows them by their `version` and
+  their bytes.
 - `collection` narrows the answer to one collection. A client that asks by
   collection keeps one cursor for each.
 - `epoch`, when given, is the one the client holds. If the Center's is another
   the answer is `storage_epoch_changed` (409) with `error.epoch`.
 - A cursor older than a tombstone that has been cleared away is
   `storage_cursor_expired` (410): the client may have missed deletions. It
-  asks again from 0, and takes an object it holds unchanged since its last
-  sync, and that the full list does not have, as deleted.
+  asks again from `0`, and takes an object it holds unchanged since its last
+  sync, and that the full list does not have, as deleted. It compares what the
+  list does have by content: an object that is written again once its tombstone
+  is gone begins at version 1, so a version the client knows may be of other
+  bytes. This may also happen in the middle of a list, which then begins again.
 
 `write` takes `epoch`, which must be the Center's (`storage_epoch_changed`
 otherwise), and a list. Each entry is `{collection, id, base, ciphertext}` to
@@ -1106,7 +1137,7 @@ back the others. `results` has one entry for each, in the same order:
 
 | `error` in a result | |
 | --- | --- |
-| `storage_conflict` | `base` is not the current version. `current` is the object as it is now (`{version: 0, deleted: false, ciphertext: null, updatedAt: null}` when there is none): the client merges and writes again from that version |
+| `storage_conflict` | `base` is not the current version. `current` is the object as it is now (`{version: 0, deleted: false, ciphertext: null, updatedAt: null}` when there is none): the client merges and writes again from that version. `current` is left out where the answer would carry more than about 2 MiB of such objects. The first always has it, and the others come with `changes` |
 | `storage_too_large` | The bytes pass `maxObjectBytes` |
 | `storage_full` | The account would pass `maxObjects` or `maxBytes`. Deleting is never refused for this |
 | `storage_invalid` | The entry is not well formed |

@@ -1,7 +1,7 @@
 'use strict';
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
-const {open,setup,refused,device,bytes,messageId,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
+const {open,setup,beside,refused,device,bytes,messageId,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
 let base;
 before(async()=>{base=await open();});
 after(async()=>{if(base)await base.close();});
@@ -127,6 +127,24 @@ test('removing a device ends its sign-in and deletes what waited for it',async()
  assert.deepEqual((await trail(f,'account.device-remove')).map(row=>[row.payload.deviceId,row.payload.platform,row.payload.own]),[[b.id,'ios',false],[c.id,'android',true]]);
 });
 
+test('a call that a removal overtakes changes nothing, and one that comes before it is answered',async()=>{
+ const f=await start(),site=await f.site(),user=await site.browser(),mac=await user.signIn(),phone=await user.signIn(),a=device(),b=device({platform:'ios'});
+ await mac.register(a.record(1));await phone.register(b.record(1));
+ // The phone asks for the computer to be removed, and is itself removed while its call waits for the account.
+ const held=await beside(base.pool);
+ try{
+  await held.query('SELECT id FROM rssd_accounts WHERE id=$1 FOR UPDATE',user.accountId);
+  const asked=refused(phone.remove(a.id),'account_token_invalid',401);await held.blocked();
+  await held.query('UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',await phone.sessionId());
+  await held.end('COMMIT');await asked;
+ }finally{await held.end();}
+ assert.deepEqual(ids(await mac.devices()),[a.id]);assert.deepEqual(await rows('SELECT "deviceId" FROM rssd_account_removed_devices WHERE "accountId"=$1',user.accountId),[]);
+ // A device is removed right after it was registered: the call that registered it answers with what it registered.
+ const pad=await user.signIn(),c=device({platform:'android'}),audit=f.accounts.audit;
+ f.accounts.audit=async(...args)=>{f.accounts.audit=audit;await mac.remove(c.id);return audit.apply(f.accounts,args);};
+ assert.equal((await pad.register(c.record(1))).deviceId,c.id);assert.deepEqual(ids(await mac.devices()),[a.id]);
+});
+
 test('a removed device does not come back under its key, and the sign-in that tried registers with new ones',async()=>{
  const f=await start(),site=await f.site(),user=await site.browser(),mac=await user.signIn(),phone=await user.signIn(),a=device(),b=device({platform:'ios'});
  const listed=async(siteId=site.siteId)=>(await rows('SELECT "deviceId" FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 ORDER BY "deviceId"',siteId,user.accountId)).map(row=>row.deviceId);
@@ -220,10 +238,12 @@ test('a device goes with its sign-in, however the sign-in ends',async()=>{
  assert.deepEqual(await left(s.user.accountId),{devices:1,envelopes:1});assert.deepEqual(ids(await s.two.devices()),[s.b.id]);
  assert.equal((await s.two.inbox()).envelopes.length,1);
 
- // A refresh token shown a second time ends that sign-in.
+ // A refresh token that is used up ends that sign-in when it is shown again, except in the first two minutes.
  s=await scene();
  const spent=s.one.tokens.refreshToken;await s.one.refresh();await s.one.devices();
- await refused(f.accounts.token(site.siteId,site.proxy('198.51.100.77'),{grantType:'refresh_token',refreshToken:spent,clientId:'ime'}),'account_grant_invalid');
+ const again=()=>f.accounts.token(site.siteId,site.proxy('198.51.100.77'),{grantType:'refresh_token',refreshToken:spent,clientId:'ime'});
+ await refused(again(),'account_rate_limited',429);assert.deepEqual(await left(s.user.accountId),{devices:2,envelopes:2});
+ f.advance(2*MINUTE);await refused(again(),'account_grant_invalid');
  assert.deepEqual(await left(s.user.accountId),{devices:1,envelopes:1});
 
  // The password is changed on the site: every client signs in again, so every device is gone.

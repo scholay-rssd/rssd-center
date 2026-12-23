@@ -64,7 +64,7 @@ export class RssdSiteAccountController {
   try{
    for await(const chunk of answer.stream){
     if(res.destroyed)break;
-    if(!res.write(chunk))await new Promise<void>(resolve=>{res.once('drain',resolve);res.once('close',resolve);});
+    if(!res.write(chunk))await new Promise<void>(resolve=>{const on=()=>{res.off('drain',on);res.off('close',on);resolve();};res.on('drain',on);res.on('close',on);});
    }
   }catch{}finally{if(!res.destroyed)res.end();}
  }

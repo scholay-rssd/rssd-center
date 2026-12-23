@@ -77,6 +77,7 @@ function fields(body,names){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>!names.includes(key)))fail('请求格式不正确',400,'account_invalid_request');
  return body;
 }
+const OVER=['登录已过期',401,'account_token_invalid'];
 const LIVE='s."revokedAt" IS NULL AND s.expires>';
 // What ending a sign-in writes, wherever it is done: its tokens are no good from here on, and the name its device gave goes at once.
 const ENDED='"revokedAt"=CURRENT_TIMESTAMP,"deviceName"=NULL';
@@ -102,10 +103,12 @@ class SiteDevices{
  // The sign-in a client's access token names. Every route here is a client's own call.
  async client(siteId,headers){
   const c=await this.accounts.context(siteId,headers),account=await this.accounts.bearer(c,c.config.pool,headers);
-  if(!account)fail('登录已过期',401,'account_token_invalid');
+  if(!account)fail(...OVER);
   await this.accounts.seen(account);
   return {c,account};
  }
+ // Whether a sign-in is still good, looked at under the account's lock: nothing starts or ends one without it.
+ live(db,sessionId,now){return one(db,`SELECT s.id FROM rssd_account_sessions s WHERE s.id=$1 AND ${LIVE}$2`,sessionId,now);}
  shown(row,sessionId){return {deviceId:row.deviceId,signedRecord:row.record,platform:row.platform,name:row.name,registeredAt:iso(row.createdAt),lastSeenAt:iso(row.lastSeenAt),current:row.sessionId===sessionId};}
  row(db,siteId,accountId,deviceId){
   return one(db,`SELECT d."deviceId",d.record,d.platform,d.name,d."createdAt",d."sessionId",s."lastSeenAt" FROM rssd_account_devices d JOIN rssd_account_sessions s ON s.id=d."sessionId"
@@ -119,9 +122,11 @@ class SiteDevices{
   await this.accounts.limit(c,'account:device:'+account.sessionId,60,HOUR);
   const given=record(input.signedRecord);
   const now=this.services.now(),at=new Date(now).toISOString(),stale=seq=>({refused:['设备记录不是最新的',409,'account_device_stale',{seq}]});
+  // What the answer shows is read before the lock is let go: the device may be removed right after.
+  const kept=async(db,how)=>({how,row:await this.row(db,siteId,account.id,given.deviceId)});
   // Under the account's lock, as everything that starts or ends a sign-in: none of those can slip in around it.
   const done=await this.accounts.locked(account.id,async db=>{
-   if(!await one(db,`SELECT s.id FROM rssd_account_sessions s WHERE s.id=$1 AND ${LIVE}$2`,account.sessionId,now))return {refused:['登录已过期',401,'account_token_invalid']};
+   if(!await this.live(db,account.sessionId,now))return {refused:OVER};
    // The account removed this device: its key does not come back. The sign-in stays free, for the key the client makes next.
    if(await one(db,'SELECT "deviceId" FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3',siteId,account.id,given.deviceId))return {refused:['这台设备已经从账号里移除',409,'account_device_removed']};
    // What is left of sign-ins that have ended is not a device the account has.
@@ -134,28 +139,28 @@ class SiteDevices{
    if(!stored){
     await x(db,`INSERT INTO rssd_account_devices ("siteId","accountId","deviceId","sessionId",record,platform,name,seq,"createdAt","updatedAt")
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint,$9::timestamptz,$9::timestamptz)`,siteId,account.id,given.deviceId,account.sessionId,...write);
-    return {how:'registered'};
+    return kept(db,'registered');
    }
    const was=BigInt(stored.seq);
    if(stored.sessionId===account.sessionId){
     // The same number again is a call repeated: the same record, whatever its signature bytes.
-    if(given.seq===was&&Buffer.from(stored.record,'base64url').subarray(0,-SIGNATURE).equals(given.encoding))return {how:'same'};
+    if(given.seq===was&&Buffer.from(stored.record,'base64url').subarray(0,-SIGNATURE).equals(given.encoding))return kept(db,'same');
     if(given.seq<=was)return stale(stored.seq);
     await x(db,`UPDATE rssd_account_devices SET record=$4,platform=$5,name=$6,seq=$7::bigint,"updatedAt"=$8::timestamptz WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3`,siteId,account.id,given.deviceId,...write);
-    return {how:'replaced'};
+    return kept(db,'replaced');
    }
    // Another sign-in of the account holds this device. A record above the stored one was signed after it, by
    // the key itself, which a copy of the stored record cannot be: the device takes its place and the earlier sign-in ends.
    if(given.seq<=was)return stale(stored.seq);
    await x(db,`UPDATE rssd_account_sessions SET ${ENDED} WHERE id=$1 AND "revokedAt" IS NULL`,stored.sessionId);
    await x(db,`UPDATE rssd_account_devices SET "sessionId"=$4,record=$5,platform=$6,name=$7,seq=$8::bigint,"updatedAt"=$9::timestamptz WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3`,siteId,account.id,given.deviceId,account.sessionId,...write);
-   return {how:'taken'};
+   return kept(db,'taken');
   });
   if(done.refused)fail(...done.refused);
   if(done.how==='registered'||done.how==='taken')await this.accounts.audit(c.orgId,'account:'+account.id,'account.device-register',
    {accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId,deviceId:given.deviceId,platform:given.platform,...(done.how==='taken'?{takenOver:true}:{})});
   if(done.how!=='same')this.changed(account.id);
-  return {body:{device:this.shown(await this.row(this.db,siteId,account.id,given.deviceId),account.sessionId)}};
+  return {body:{device:this.shown(done.row,account.sessionId)}};
  }
 
  // The account's devices on this site, the calling one first, then the one seen last. `account` tells the client
@@ -173,20 +178,25 @@ class SiteDevices{
   const {c,account}=await this.client(siteId,headers),deviceId=fields(body,['deviceId']).deviceId;
   if(typeof deviceId!=='string'||!DEVICE_ID.test(deviceId))fail('请求格式不正确',400,'account_invalid_request');
   await this.accounts.limit(this.accounts.pool(c),'account:device-remove:'+account.id,30,HOUR);
-  const removed=await this.accounts.locked(account.id,async db=>{
+  const now=this.services.now();
+  const done=await this.accounts.locked(account.id,async db=>{
+   // A sign-in that has ended since removes nothing any more: its own device may be the one that was just removed.
+   if(!await this.live(db,account.sessionId,now))return {refused:OVER};
    // The device first: a `send` that holds its row finishes before this, and its envelope goes with the rest.
    const row=await one(db,'DELETE FROM rssd_account_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3 RETURNING "sessionId",platform',siteId,account.id,deviceId);
    // Remembered also when the device is not here just now: one that lost its sign-in still has its key.
    await x(db,`INSERT INTO rssd_account_removed_devices ("siteId","accountId","deviceId","removedAt") VALUES ($1,$2,$3,$4::timestamptz)
-    ON CONFLICT ("siteId","accountId","deviceId") DO UPDATE SET "removedAt"=EXCLUDED."removedAt"`,siteId,account.id,deviceId,new Date(this.services.now()).toISOString());
+    ON CONFLICT ("siteId","accountId","deviceId") DO UPDATE SET "removedAt"=EXCLUDED."removedAt"`,siteId,account.id,deviceId,new Date(now).toISOString());
    await x(db,`DELETE FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId" IN
     (SELECT "deviceId" FROM rssd_account_removed_devices WHERE "siteId"=$1 AND "accountId"=$2 ORDER BY "removedAt" DESC,"deviceId" OFFSET ${REMOVED_KEPT})`,siteId,account.id);
-   if(!row)return null;
+   if(!row)return {};
    await x(db,`UPDATE rssd_account_sessions SET ${ENDED},"endReason"='device_removed' WHERE id=$1 AND "revokedAt" IS NULL`,row.sessionId);
    await x(db,`DELETE FROM rssd_account_sessions WHERE id IN (SELECT id FROM rssd_account_sessions WHERE "accountId"=$1 AND "endReason" IS NOT NULL ORDER BY "revokedAt" DESC,id OFFSET ${REMOVED_KEPT})`,account.id);
    await x(db,'DELETE FROM rssd_relay_envelopes WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3',siteId,account.id,deviceId);
-   return row;
+   return {removed:row};
   });
+  if(done.refused)fail(...done.refused);
+  const removed=done.removed;
   if(removed){
    await this.accounts.audit(c.orgId,'account:'+account.id,'account.device-remove',{accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId,deviceId,platform:removed.platform,own:removed.sessionId===account.sessionId});
    this.changed(account.id);

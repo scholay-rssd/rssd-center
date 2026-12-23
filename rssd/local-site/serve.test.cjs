@@ -1,7 +1,7 @@
 'use strict';
 // The site on this machine (serve.cjs), called over HTTP the way a page and a client application call a site.
 // Needs its one dependency: npm ci --prefix rssd/local-site
-const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{randomBytes}=require('node:crypto');
+const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path'),{randomBytes}=require('node:crypto');
 const {createLocalSite,options,ROUTES,STREAMED}=require('./serve.cjs'),{challengeOf}=require('../site-accounts.cjs'),{device,bytes,messageId}=require('../site-clients.test.fixture.cjs');
 
 const CLIENT={id:'ime',name:'输入法',redirectUris:['xsime://sign-in']},PASSWORD='correct horse battery';
@@ -80,7 +80,7 @@ test('it answers the routes the Center\'s controllers answer, and no others',()=
 
 test('a page signs its visitor in over plain HTTP, and a client trades the page\'s code for tokens',async()=>{
  const page=browser(),opened=await page.open();
- assert.equal(opened.status,200);assert.deepEqual({...opened.body,csrf:''},{csrf:'',signedIn:false,account:null,registration:true,emailCodes:false,providers:[]});
+ assert.equal(opened.status,200);assert.deepEqual({...opened.body,csrf:''},{csrf:'',signedIn:false,account:null,registration:true,emailCodes:false,providers:[],notice:true});
  // The cookies are the Center's, less what a browser would not keep from a plain HTTP address.
  assert.match(opened.cookies[0],/^rssd-visitor-local-site=[^;]+; Max-Age=31536000; Path=\/; HttpOnly; SameSite=Strict$/);
  const email=address(),registered=await page.call('register',{email,password:PASSWORD});
@@ -112,7 +112,7 @@ test('two devices of one account: their records, the relay, storage and the noti
  const stale=await mac.post('/api/account/device',{signedRecord:a.record(1,{name:'改了名'})});assert.equal(stale.status,409);assert.deepEqual([stale.body.error.code,stale.body.error.seq],['account_device_stale','1']);
  const heard=await phone.listen();assert.equal(heard.status,200);assert.match(heard.headers.get('content-type'),/^text\/event-stream/);assert.equal(heard.headers.get('x-accel-buffering'),'no');
  // A sign-in that has said nothing of its device has no envelopes to hear of.
- assert.deepEqual(await heard.next(),['ready',{relay:null,storage:{epoch:1,cursor:0},heartbeat:1}]);
+ assert.deepEqual(await heard.next(),['ready',{relay:null,storage:{epoch:1,cursor:'0'},heartbeat:1}]);
  assert.equal((await phone.post('/api/account/device',{signedRecord:b.record(1)})).status,201);
  assert.equal((await heard.next())[0],'devices');
  const listed=await mac.get('/api/account/devices');assert.deepEqual(listed.body.devices.map(item=>[item.deviceId,item.platform,item.current]),[[a.id,'macos',true],[b.id,'ios',false]]);
@@ -137,9 +137,9 @@ test('two devices of one account: their records, the relay, storage and the noti
 
  // Storage: a write is told to the other device, which reads it by cursor.
  const wrote=await mac.post('/api/storage/write',{epoch:1,writes:[{collection:'settings',id:'main',base:0,ciphertext:bytes(64)}]});
- assert.equal(wrote.status,201,JSON.stringify(wrote.body));assert.deepEqual(wrote.body,{epoch:1,cursor:1,results:[{collection:'settings',id:'main',version:1}]});
- assert.deepEqual(await heard.next(),['storage',{epoch:1,cursor:1}]);
- const changes=await phone.get('/api/storage/changes?after=0');assert.equal(changes.body.changes.length,1);assert.equal(changes.body.cursor,1);
+ assert.equal(wrote.status,201,JSON.stringify(wrote.body));assert.deepEqual(wrote.body,{epoch:1,results:[{collection:'settings',id:'main',version:1}]});
+ assert.deepEqual(await heard.next(),['storage',{epoch:1,cursor:'1'}]);
+ const changes=await phone.get('/api/storage/changes?after=0');assert.equal(changes.body.changes.length,1);assert.equal(changes.body.cursor,'1');
  const clash=await phone.post('/api/storage/write',{epoch:1,writes:[{collection:'settings',id:'main',base:0,ciphertext:bytes(8)}]});
  assert.equal(clash.status,201);assert.deepEqual([clash.body.results[0].error,clash.body.results[0].current.version],['storage_conflict',1]);
  const moved=await phone.post('/api/storage/write',{epoch:2,writes:[{collection:'settings',id:'main',base:1,ciphertext:bytes(8)}]});
@@ -165,7 +165,11 @@ test('a client that lost the answer to a refresh asks again, until it has used t
  const lost=await refresh(held),again=await refresh(held);assert.deepEqual([lost.status,again.status],[201,201]);
  assert.equal((await client.get('/api/account/me',lost.body.accessToken)).status,401);
  assert.equal((await client.get('/api/account/me',again.body.accessToken)).status,200);
- // The new access token was used: the old refresh token shown now is a replay, and ends the sign-in.
+ // The new access token was used, so the old refresh token is used up. Shown at once it may be a late request, and
+ // is only refused. Two minutes on it is a replay, and ends the sign-in.
+ const late=await refresh(held);assert.deepEqual([late.status,late.body.error.code],[429,'account_rate_limited']);
+ assert.equal((await client.get('/api/account/me',again.body.accessToken)).status,200);
+ await owner('/clock',{advance:120});
  const replayed=await refresh(held);assert.equal(replayed.status,400);assert.deepEqual([replayed.body.error.code,'reason' in replayed.body.error],['account_grant_invalid',false]);
  assert.equal((await client.get('/api/account/me',again.body.accessToken)).status,401);
 });
@@ -200,7 +204,7 @@ test('the owner\'s part: limits, the clock, counts, and an account that is shut'
 
  // The clock: an hour on, the access token is dead and a refresh gives a new pair. Eight days on, the envelope is gone.
  const heard=await phone.listen();assert.equal((await heard.next())[0],'ready');
- const later=await owner('/clock',{advance:3601});assert.equal(later.status,200);assert.equal(later.body.ahead,3601);
+ const later=await owner('/clock',{advance:3601});assert.equal(later.status,200);assert.equal(later.body.ahead,120+3601);
  assert.equal((await mac.get('/api/account/me')).status,401);
  assert.equal((await mac.refresh()).status,201);assert.equal((await mac.get('/api/account/me')).status,200);
  assert.equal((await owner('/clock',{advance:-1})).status,400);
@@ -222,6 +226,9 @@ test('the owner\'s part: limits, the clock, counts, and an account that is shut'
 
 test('what a site refuses before the Center is asked, and the options of the command',async()=>{
  const missing=await fetch(base+'/api/account/nothing');assert.equal(missing.status,404);assert.equal((await missing.json()).error.code,'not_found');
+ // A client that joins a base address ending in "/" with a route asks for "//…", and one may send no path at all. Neither ends the process.
+ const asked=target=>new Promise((resolve,reject)=>http.get({host:'127.0.0.1',port:site.server.address().port,path:target},response=>{response.resume();response.on('end',()=>resolve(response.statusCode));}).on('error',reject));
+ assert.equal(await asked('//'),404);assert.equal(await asked('//api/account/session'),404);assert.equal(await asked('*%'),400);
  const broken=await fetch(base+'/api/account/token',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'});assert.equal(broken.status,400);
  const large=await fetch(base+'/api/storage/write',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pad:'x'.repeat(4*1024*1024)})}).catch(()=>({status:413}));assert.equal(large.status,413);
  // A caller cannot name the site's credential or its own address: the site's proxy writes both.

@@ -457,6 +457,9 @@ ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "endReason" TEXT;
 ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "previousHash" TEXT;
 ALTER TABLE rssd_account_sessions ADD COLUMN IF NOT EXISTS "previousExpires" BIGINT;
 CREATE INDEX IF NOT EXISTS rssd_account_sessions_previous ON rssd_account_sessions ("previousHash") WHERE "previousHash" IS NOT NULL;
+-- `offered`: the token is not used up yet. It is of a pair that another replaced before anyone used it, and is good
+-- until one of the pairs given for the same token is first used.
+ALTER TABLE rssd_account_spent_tokens ADD COLUMN IF NOT EXISTS offered BOOLEAN NOT NULL DEFAULT false;
 -- The device relay (rssd/site-relay.cjs): an envelope waiting for one device of an account, sealed by another.
 -- `ciphertext` is the envelope's bytes as base64url, which the Center never reads. `size` is their number.
 -- A row goes when its device acknowledges it, when it expires, or with its device.

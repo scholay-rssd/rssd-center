@@ -27,7 +27,7 @@ function timezone(value){try{new Intl.DateTimeFormat('en',{timeZone:value});}cat
 function dayIn(zone){const format=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'});return at=>format.format(new Date(at));}
 
 class SiteServices{
- constructor(store,{secret,now=Date.now}={}){this.store=store;this.db=store.db;this.cipher=new CredentialCipher(secret);this.now=now;}
+ constructor(store,{secret,now=Date.now}={}){this.store=store;this.db=store.db;this.cipher=new CredentialCipher(secret);this.now=now;this.turns=new Map();}
 
  // The owner registers a site once. The proxy credential is returned only
  // when it is created or replaced; the Center keeps its hash.
@@ -103,6 +103,14 @@ class SiteServices{
  csrf(context,visitor){return context.hash('csrf:'+visitor);}
  // Browser requests must come from the site's own pages with the visitor's token.
  sameSite(context,headers,visitor){return headers.origin===context.home&&Boolean(visitor)&&equal(headers['x-rssd-csrf'],this.csrf(context,visitor));}
+
+ // One at a time for a key: work that would only wait in the database for the same row. Here it waits without a
+ // connection. Sixty requests of one account at once would otherwise each hold one, and leave none to anybody else.
+ async inTurn(key,work){
+  const before=this.turns.get(key),mine=(async()=>{await before?.catch(()=>{});return work();})();
+  this.turns.set(key,mine);
+  try{return await mine;}finally{if(this.turns.get(key)===mine)this.turns.delete(key);}
+ }
 
  // Counters. Keys are stored hashed; a counter starts again once its window has passed.
  async take(context,key,max,windowMs,failure){

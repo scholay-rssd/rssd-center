@@ -94,15 +94,15 @@ class SiteRelay{
   let done;
   try{
    for(const [key,max,windowMs] of counted){await this.services.take(c,key,max,windowMs,RATE);taken.push(key);}
-   done=await this.store.transaction(async db=>{
+   done=await this.services.inTurn('relay:'+siteId+':'+who.id,()=>this.store.transaction(async db=>{
     // The receiving device's row is held while its inbox is counted: two envelopes cannot both take the last place,
     // and a device that is being removed is either still there for this envelope to go with it, or already gone.
     // It is held before the envelope gets its receipt and until the envelope is there to be seen. So the receipts of
     // one device's envelopes follow the order in which they appear, and none turns up behind an `after` (inbox) that
     // has passed it. Keep the lock ahead of the INSERT.
-    const to=await one(db,`SELECT d."deviceId" FROM rssd_account_devices d JOIN rssd_account_sessions s ON s.id=d."sessionId" AND s."revokedAt" IS NULL AND s.expires>$4
-     WHERE d."siteId"=$1 AND d."accountId"=$2 AND d."deviceId"=$3 FOR UPDATE OF d`,siteId,who.id,input.to,now);
-    if(!to)return {refused:['没有这台设备',404,'relay_recipient_unknown']};
+    // Its sign-in is looked at after that: a device that is just signing in again gets another one in the meantime.
+    const to=await one(db,'SELECT "sessionId" FROM rssd_account_devices WHERE "siteId"=$1 AND "accountId"=$2 AND "deviceId"=$3 FOR UPDATE',siteId,who.id,input.to);
+    if(!to||!await one(db,'SELECT id FROM rssd_account_sessions WHERE id=$1 AND "revokedAt" IS NULL AND expires>$2',to.sessionId,now))return {refused:['没有这台设备',404,'relay_recipient_unknown']};
     const same=['"siteId"=$1 AND "accountId"=$2 AND "fromDeviceId"=$3 AND "messageId"=$4',siteId,who.id,deviceId,input.id];
     // One that waited past its time is not a repeat's first: it makes way.
     await x(db,'DELETE FROM rssd_relay_envelopes WHERE '+same[0]+' AND expires<=$5',...same.slice(1),now);
@@ -114,7 +114,7 @@ class SiteRelay{
     const made=await x(db,`INSERT INTO rssd_relay_envelopes ("siteId","accountId","fromDeviceId","toDeviceId","messageId",size,ciphertext,expires,"createdAt")
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz) ON CONFLICT ("siteId","accountId","fromDeviceId","messageId") DO NOTHING`,siteId,who.id,deviceId,input.to,input.id,size,input.ciphertext,expires,iso(now));
     return made?{stored:true,expires}:{stored:false,expires};
-   });
+   }));
   }catch(error){await release();throw error;}
   if(done.refused){await release();fail(...done.refused);}
   if(done.stored)this.arrived(who.id);else await release();
@@ -128,15 +128,13 @@ class SiteRelay{
   const asked=query?.limit===undefined?20:Number(query.limit);
   if(!Number.isInteger(asked)||asked<1||asked>50||query?.after!==undefined&&(typeof query.after!=='string'||!RECEIPT.test(query.after)))fail(...INVALID);
   await this.services.take(c,'relay:inbox:'+who.sessionId,CALLS_PER_MINUTE,MINUTE,RATE);
-  const rows=await q(this.db,`SELECT seq::text AS receipt,"messageId","fromDeviceId","createdAt",expires,size,ciphertext FROM rssd_relay_envelopes
-   WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3 AND expires>$4 AND seq>$5::bigint ORDER BY seq LIMIT ${asked+1}`,siteId,who.id,deviceId,this.services.now(),query?.after??'0');
-  // An answer of a bounded size: as many as fit, and always the first.
-  const envelopes=[];let bytes=0;
-  for(const row of rows.slice(0,asked)){
-   if(envelopes.length&&bytes+row.size>ANSWER_BYTES)break;
-   bytes+=row.size;envelopes.push({receipt:row.receipt,id:row.messageId,from:row.fromDeviceId,sentAt:iso(row.createdAt),expiresAt:iso(Number(row.expires)),ciphertext:row.ciphertext});
-  }
-  return {body:{envelopes,more:envelopes.length<rows.length}};
+  // An answer of a bounded size: as many as fit, and always the first. The bytes of the others are not read.
+  const rows=await q(this.db,`WITH page AS (SELECT * FROM rssd_relay_envelopes WHERE "siteId"=$1 AND "accountId"=$2 AND "toDeviceId"=$3 AND expires>$4 AND seq>$5::bigint ORDER BY seq LIMIT ${asked+1}),
+    counted AS (SELECT page.*,row_number() OVER (ORDER BY seq) AS nth,sum(size) OVER (ORDER BY seq) AS upto,(count(*) OVER ())::integer AS found FROM page)
+   SELECT seq::text AS receipt,"messageId","fromDeviceId","createdAt",expires,ciphertext,found FROM counted WHERE nth=1 OR nth<=${asked} AND upto<=${ANSWER_BYTES} ORDER BY seq`,
+   siteId,who.id,deviceId,this.services.now(),query?.after??'0');
+  const envelopes=rows.map(row=>({receipt:row.receipt,id:row.messageId,from:row.fromDeviceId,sentAt:iso(row.createdAt),expiresAt:iso(Number(row.expires)),ciphertext:row.ciphertext}));
+  return {body:{envelopes,more:rows.length>0&&rows.length<rows[0].found}};
  }
 
  // The device has what it fetched: those envelopes are deleted at once. A receipt that is not its own is passed over.

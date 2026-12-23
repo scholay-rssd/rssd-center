@@ -1,8 +1,8 @@
 'use strict';
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
-const {open,setup,refused,device,drain,bytes,messageId,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
-const {SiteDevices}=require('./site-devices.cjs'),{SiteRelay}=require('./site-relay.cjs'),{SiteStorage}=require('./site-storage.cjs');
+const {open,setup,beside,prompt,refused,device,drain,bytes,messageId,PASSWORD,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
+const {SiteDevices}=require('./site-devices.cjs'),{SiteRelay}=require('./site-relay.cjs'),{SiteStorage}=require('./site-storage.cjs'),{SiteEvents}=require('./site-events.cjs');
 let base;
 before(async()=>{base=await open();});
 after(async()=>{if(base)await base.close();});
@@ -24,16 +24,16 @@ test('a stream opens with where things stand',async()=>{
  const f=await start(),site=await f.site(),{user,mac,phone,b}=await pair(f,site);
  const opened=await phone.listen();
  assert.deepEqual([opened.status,opened.contentType],[200,'text/event-stream; charset=utf-8']);
- assert.deepEqual(drain(opened.stream),[['ready',{relay:{waiting:false},storage:{epoch:1,cursor:0},heartbeat:25}]]);
+ assert.deepEqual(drain(opened.stream),[['ready',{relay:{waiting:false},storage:{epoch:1,cursor:'0'},heartbeat:25}]]);
  // Things move while the client is away: at the next connection it is told so, and fetches what it lacks.
  f.events.close();
  await mac.send({to:b.id,id:messageId(),ciphertext:bytes(8)});await mac.write([put('settings','main',0),put('settings','more',0)]);
- assert.deepEqual(drain((await phone.listen()).stream),[['ready',{relay:{waiting:true},storage:{epoch:1,cursor:2},heartbeat:25}]]);
+ assert.deepEqual(drain((await phone.listen()).stream),[['ready',{relay:{waiting:true},storage:{epoch:1,cursor:'2'},heartbeat:25}]]);
  // Nothing waits for the device that sent it.
- assert.deepEqual(drain((await mac.listen()).stream),[['ready',{relay:{waiting:false},storage:{epoch:1,cursor:2},heartbeat:25}]]);
+ assert.deepEqual(drain((await mac.listen()).stream),[['ready',{relay:{waiting:false},storage:{epoch:1,cursor:'2'},heartbeat:25}]]);
  // A sign-in with no device has no inbox.
  const bare=await user.signIn();
- assert.deepEqual(drain((await bare.listen()).stream),[['ready',{relay:null,storage:{epoch:1,cursor:2},heartbeat:25}]]);
+ assert.deepEqual(drain((await bare.listen()).stream),[['ready',{relay:null,storage:{epoch:1,cursor:'2'},heartbeat:25}]]);
  // An envelope that is past its time does not wait any more.
  f.advance(8*DAY);await phone.refresh();
  assert.deepEqual(drain((await phone.listen()).stream)[0][1].relay,{waiting:false});
@@ -59,12 +59,12 @@ test('an envelope, a change in storage and a change among the devices are announ
  await mac.send({to:b.id,id:messageId(),ciphertext:body});assert.deepEqual(await told(onPhone),[['relay',{waiting:true}]]);
  // A write: every device of the account hears where its storage stands now, the writer too.
  await mac.write([put('settings','main',0),put('phrases','p-1',0)]);
- assert.deepEqual(await told(onPhone),[['storage',{epoch:1,cursor:2}]]);assert.deepEqual(await told(onMac),[['storage',{epoch:1,cursor:2}]]);
+ assert.deepEqual(await told(onPhone),[['storage',{epoch:1,cursor:'2'}]]);assert.deepEqual(await told(onMac),[['storage',{epoch:1,cursor:'2'}]]);
  // A call in which nothing was accepted says nothing.
  await phone.write([put('settings','main',0)]);assert.deepEqual(await told(onMac),[]);
  // Emptying it is told as the new epoch.
  await phone.reset(1);
- assert.deepEqual(await told(onMac),[['storage',{epoch:2,cursor:3}]]);assert.deepEqual(await told(onPhone),[['storage',{epoch:2,cursor:3}]]);
+ assert.deepEqual(await told(onMac),[['storage',{epoch:2,cursor:'3'}]]);assert.deepEqual(await told(onPhone),[['storage',{epoch:2,cursor:'3'}]]);
  // A device is registered, replaces its record, is removed: the others hear that the list changed.
  const pad=await user.signIn(),c=device({platform:'android',name:'平板'});await told(onMac);await told(onPhone);
  await pad.register(c.record(1));
@@ -147,8 +147,8 @@ test('the heartbeat says that the connection is alive, and makes up for a notice
  await elsewhere.storage.write(site.siteId,mac.headers(),{epoch:1,writes:[put('settings','main',0)]});
  assert.deepEqual(await heard(f,onPhone),[]);
  await f.events.tick();
- assert.deepEqual(drain(onPhone),[['relay',{waiting:true}],['storage',{epoch:1,cursor:1}],['ping',{}]]);
- assert.deepEqual(drain(onMac),[['storage',{epoch:1,cursor:1}],['ping',{}]]);
+ assert.deepEqual(drain(onPhone),[['relay',{waiting:true}],['storage',{epoch:1,cursor:'1'}],['ping',{}]]);
+ assert.deepEqual(drain(onMac),[['storage',{epoch:1,cursor:'1'}],['ping',{}]]);
  // Told once: the next heartbeat has nothing to add.
  await f.events.tick();assert.deepEqual(drain(onPhone),[['ping',{}]]);
  // A sign-in that holds its stream is in use: its last seen follows the heartbeat, to within five minutes.
@@ -160,6 +160,25 @@ test('the heartbeat says that the connection is alive, and makes up for a notice
  // With nobody listening the heartbeat asks nothing.
  drain(onMac);f.events.close();assert.equal(f.events.streams.size,0);await f.events.tick();
  assert.deepEqual(drain(onMac),[]);assert.equal(onMac.open,false);
+});
+
+test('a heartbeat waits for nobody, and the next one waits for it',async()=>{
+ const f=await start(),site=await f.site(),{mac,phone}=await pair(f,site),onMac=await listening(mac);await listening(phone);
+ const seenAt=async client=>new Date((await rows('SELECT "lastSeenAt" FROM rssd_account_sessions WHERE id=$1',await client.sessionId()))[0].lastSeenAt).getTime();
+ // Somebody holds one of the sign-ins, as a password change does with all of them. Its last seen is left for next time.
+ f.advance(6*MINUTE);const was=await seenAt(mac),held=await beside(base.pool);
+ try{
+  await held.query('SELECT id FROM rssd_account_sessions WHERE id=$1 FOR UPDATE',await mac.sessionId());
+  const beat=f.events.tick();assert.equal(await prompt(beat),true);assert.deepEqual(drain(onMac),[['ping',{}]]);
+ }finally{await held.end();}
+ assert.deepEqual([await seenAt(mac),await seenAt(phone)],[was,f.now()]);
+ await f.events.tick();assert.equal(await seenAt(mac),f.now());
+ // Where the database is slower than the interval, one heartbeat is under way at a time.
+ const events=new SiteEvents(base.store,f.services,f.accounts,{heartbeatMs:10});let running=0,most=0,beats=0;
+ await events.open(site.siteId,mac.headers());
+ events.tick=async()=>{beats++;most=Math.max(most,++running);await new Promise(resolve=>setTimeout(resolve,35));running--;if(beats===2)throw Error('the database is away');};
+ try{for(let tries=0;beats<4&&tries<300;tries++)await new Promise(resolve=>setTimeout(resolve,10));}finally{events.close();}
+ assert.equal(most,1);assert(beats>=4);
 });
 
 test('one stream for a sign-in, and so many on the whole Center',async()=>{
@@ -212,7 +231,7 @@ test('what is written out is one event after another; a client that reads nothin
  await mac.send({to:b.id,id:messageId(),ciphertext:bytes(8)});await f.settled();await f.events.tick();
  // The backend stops: the stream closes, and what was written before stays written.
  f.events.close();await reading;
- assert.deepEqual(written,['event: ready\ndata: {"relay":{"waiting":false},"storage":{"epoch":1,"cursor":0},"heartbeat":25}\n\n','event: relay\ndata: {"waiting":true}\n\n','event: ping\ndata: {}\n\n']);
+ assert.deepEqual(written,['event: ready\ndata: {"relay":{"waiting":false},"storage":{"epoch":1,"cursor":"0"},"heartbeat":25}\n\n','event: relay\ndata: {"waiting":true}\n\n','event: ping\ndata: {}\n\n']);
  // Two hundred events wait unread: the stream is closed, and the client connects again when it is back.
  const stuck=(await phone.listen()).stream;let cut=0;stuck.cut=()=>{cut++;};
  for(let index=0;index<199;index++)stuck.push('ping',{});

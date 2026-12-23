@@ -1,7 +1,7 @@
 'use strict';
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
-const {open,setup,refused,newSite,device,bytes,messageId,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
+const {open,setup,beside,refused,newSite,device,bytes,messageId,MINUTE,HOUR,DAY}=require('./site-clients.test.fixture.cjs');
 const {SiteRelay,settings}=require('./site-relay.cjs');
 let base;
 before(async()=>{base=await open();});
@@ -92,6 +92,19 @@ test('an envelope goes only to a device the same account has on the same site',a
  assert.deepEqual((await mac.inbox()).envelopes.map(item=>item.from),[a.id]);assert.deepEqual((await there.inbox()).envelopes.map(item=>item.from),[c.id]);
  // Refused sends took nothing from the allowance, and told nobody.
  assert.equal(f.seen.filter(id=>id===other.user.accountId).length,2);
+});
+
+test('a device that is just signing in again is still there to be sent to',async()=>{
+ const f=await start(),site=await f.site(),{user,mac,phone,b}=await pair(f,site),again=await user.signIn(),held=await beside(base.pool);
+ try{
+  // What `register` does when the device comes back under another sign-in, stopped before it is done.
+  await held.query('UPDATE rssd_account_devices SET "sessionId"=$1 WHERE "accountId"=$2 AND "deviceId"=$3',await again.sessionId(),user.accountId,b.id);
+  const sent=mac.send({to:b.id,id:messageId(),ciphertext:bytes(8)});await held.blocked();
+  await held.query('UPDATE rssd_account_sessions SET "revokedAt"=CURRENT_TIMESTAMP WHERE id=$1',await phone.sessionId());
+  await held.end('COMMIT');
+  assert.equal((await sent).stored,true);
+ }finally{await held.end();}
+ assert.equal((await again.inbox()).envelopes.length,1);
 });
 
 test('sending is a member\'s; a device still receives what was stored once the membership is over',async()=>{
