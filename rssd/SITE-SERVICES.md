@@ -118,6 +118,7 @@ does not name, and an upstream with no such list are let through.
 | `maxBodyBytes` | 1048576 | |
 | `maxConcurrent` | 10 | Answers in progress for the site |
 | `ownKey` | false | Whether a visitor may bring a key |
+| `keepConversations` | true | Whether conversations are kept for callers who agreed to it; see What is stored |
 | `platforms` | none | The outside platforms whose users may call from inside the platform; see Platform users |
 
 The day is the site's, by its timezone. A request that gets no answer (the
@@ -180,8 +181,30 @@ the minute and recorded as usage.
 ### What is stored
 
 `rssd_ai_usage` holds counts by site, day, caller (hashed), kind of caller, model:
-requests and, when the upstream reports them, input and output tokens. Questions and answers
-are not stored or logged.
+requests and, when the upstream reports them, input and output tokens.
+
+Questions and answers are kept only for a caller who agreed to it, and never logged. The caller's
+app says so with each request: `conversation_consent`, a field of the request body holding the
+version of the notice the user agreed to (1 to 64 printable ASCII characters, the app's own
+naming). The field is read by the Center and never passed to the upstream. A request without it
+keeps nothing, and so does every request of a site whose `keepConversations` is false.
+
+`rssd_ai_conversations` then holds one row for a request that was answered: the site, the time,
+the caller (the same hash as in `rssd_ai_usage`), the kind of caller, the model, the notice
+version, the text of the caller's last message and the text of the answer, each cut at 20,000
+characters. The system text, earlier turns, pictures, keys and the caller's own identity are not
+in it. This applies to own-key requests too; the key itself is never stored.
+
+- A row is deleted 183 days after it was written.
+- `conversation_consent: "withdrawn"` takes the agreement back: every row of that caller on
+  that site is deleted, the model is asked nothing, no allowance is used, and the answer is
+  `{"conversations":"deleted"}`. The app sends it once when its user unticks the agreement and
+  then stops sending the field.
+- Only the owner reads the rows: `GET /site-services/SITE/ai/conversations?limit=50&before=ID`,
+  newest first. No other role of the organization and no site can.
+
+A site that keeps conversations says so in its notice to users, with what is kept, for how long
+and who the conversation is sent to (the rssd repository's `docs/privacy-notice-template.md`).
 
 ### Errors
 

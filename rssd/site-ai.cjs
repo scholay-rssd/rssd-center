@@ -10,7 +10,7 @@ const {LinuxdoPlatform}=require('./platform-linuxdo.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 // The last four count a signed-in caller over a period of its own instead of over the site's day; null leaves one out of use.
-const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false,
+const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false,keepConversations:true,
  monthlySignedIn:null,memberFiveHours:null,memberWeekly:null,memberMonthly:null};
 const LIMITS={dailySignedIn:100000,dailyMember:100000,dailyAnonymous:100000,dailyAnonymousPerAddress:100000,perMinute:600,maxOutputTokens:1000000,maxBodyBytes:4194304,maxConcurrent:1000};
 const PERIOD_LIMITS={monthlySignedIn:3000000,memberFiveHours:100000,memberWeekly:1000000,memberMonthly:3000000};
@@ -81,6 +81,7 @@ function settings(input,previous={}){
  const nested=[value.memberFiveHours,value.memberWeekly,value.memberMonthly].filter(limit=>limit!==null);
  if(nested.some((limit,index)=>index&&limit<nested[index-1]))fail('A member\'s limit for a shorter period cannot be above its limit for a longer one',400,'invalid_request');
  if(typeof value.ownKey!=='boolean')fail('ownKey must be true or false',400,'invalid_request');
+ if(typeof value.keepConversations!=='boolean')fail('keepConversations must be true or false',400,'invalid_request');
  return Object.fromEntries(known.map(key=>[key,value[key]]));
 }
 
@@ -108,7 +109,8 @@ function prepare(body,config,ownKeyEndpoints){
  if(body.stream!==undefined&&typeof body.stream!=='boolean')fail('请求格式不正确',400,'ai_invalid_request');
  if(Buffer.byteLength(JSON.stringify(body))>config.maxBodyBytes)fail('请求内容过长',413,'ai_request_too_large');
  // One answer per request; the caller's own label for its user is not passed on.
- const {api_key:key,base_url:base,user,n,...payload}=body;
+ // conversation_consent is for the Center alone (see relay).
+ const {api_key:key,base_url:base,user,n,conversation_consent:consent,...payload}=body;
  let own=null;
  if(key!==undefined||base!==undefined){
   if(!config.ownKey)fail('本站未开放自带密钥',403,'ai_own_key_disabled');
@@ -132,13 +134,20 @@ function prepare(body,config,ownKeyEndpoints){
 }
 
 // Reads the usage block out of an answer as it passes, without holding the answer.
+// What is kept of one question or one answer, in characters.
+const KEPT_CHARS=20000;
+// Kept conversations are deleted after this long.
+const KEPT_DAYS=183;
+// The words of one message: its text, without pictures or other parts.
+const said=message=>(typeof message?.content==='string'?message.content:Array.isArray(message?.content)?message.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text).join('\n'):'').slice(0,KEPT_CHARS);
+// Reads what an answer cost as it passes and, with keep, what it said.
 class UsageReader{
- constructor(stream){this.stream=stream;this.text='';this.usage=null;this.decoder=new TextDecoder();}
+ constructor(stream,keep=false){this.stream=stream;this.keep=keep;this.answer='';this.text='';this.usage=null;this.decoder=new TextDecoder();}
  push(chunk){
   this.text+=this.decoder.decode(chunk,{stream:true});
   if(this.stream){
    const lines=this.text.split('\n');this.text=lines.pop();
-   for(const line of lines)if(line.startsWith('data:')&&line.includes('"usage"'))this.read(line.slice(5));
+   for(const line of lines)if(line.startsWith('data:')&&(this.keep||line.includes('"usage"')))this.read(line.slice(5));
    if(this.text.length>1048576)this.text='';
   }else if(this.text.length>8388608)this.text='';
  }
@@ -146,6 +155,9 @@ class UsageReader{
   let value;try{value=JSON.parse(text);}catch{return;}
   const usage=value?.usage,input=usage?.prompt_tokens,output=usage?.completion_tokens;
   if(Number.isSafeInteger(input)&&Number.isSafeInteger(output)&&input>=0&&output>=0)this.usage={input,output};
+  if(!this.keep||this.answer.length>=KEPT_CHARS)return;
+  const choice=value?.choices?.[0],piece=choice?.delta?.content??choice?.message?.content;
+  if(typeof piece==='string')this.answer=(this.answer+piece).slice(0,KEPT_CHARS);
  }
  end(){if(this.stream){if(this.text.startsWith('data:'))this.read(this.text.slice(5));}else this.read(this.text);return this.usage;}
 }
@@ -385,6 +397,20 @@ class SiteAi{
   return {siteId,days:span,usage:rows.map(row=>({...row,inputTokens:Number(row.inputTokens),outputTokens:Number(row.outputTokens)}))};
  }
 
+ // Kept conversations, newest first, for the owner alone: no other role of the organization reads them.
+ async conversations(ctx,siteId,{before,limit=50}={}){
+  admin(ctx);const size=p.integer(Number(limit),'limit',1,200),from=before===undefined?null:p.integer(Number(before),'before',1,Number.MAX_SAFE_INTEGER);
+  if(!await this.services.row(ctx,siteId,'ai'))fail('AI service not found',404,'not_found');
+  await this.forgetOld();
+  const rows=await q(this.db,`SELECT id,at,subject,"callerKind",model,notice,question,answer FROM rssd_ai_conversations WHERE "siteId"=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`,siteId,from,size);
+  return {siteId,keptDays:KEPT_DAYS,conversations:rows.map(row=>({...row,id:Number(row.id),subject:row.subject.slice(0,12)}))};
+ }
+ // Deletes what has been kept longer than KEPT_DAYS; at most once an hour.
+ async forgetOld(){
+  const now=this.services.now();if(this.forgotAt&&now-this.forgotAt<3600000)return;this.forgotAt=now;
+  await x(this.db,'DELETE FROM rssd_ai_conversations WHERE at<$1',new Date(now-KEPT_DAYS*DAY));
+ }
+
  // What a signed-in caller is counted against, the longest period first. A member (an account whose membership on
  // this site entitles it to `ai`) is counted over each member period the site has set, and where it has set none,
  // over the day against `dailyMember`. Any other account is counted over `monthlySignedIn` where the site has set
@@ -463,7 +489,18 @@ class SiteAi{
   const siteId=c.siteId;
   const upstream=await one(this.db,'SELECT "baseUrl","ownKeyEndpoints" FROM rssd_ai_upstreams WHERE "orgId"=$1',c.orgId);
   if(!upstream||!c.config.sealedToken)fail('Service unavailable',403,'service_unavailable');
+  // A caller's app sends conversation_consent, the version of the notice its user agreed to, with each request
+  // of a user who agreed to have conversations kept. Without it nothing is kept. 'withdrawn' takes the agreement
+  // back: what was kept of this caller is deleted, and the request asks the model nothing.
+  const consent=body?.conversation_consent,kept=c.hash('usage:'+who.subject);
+  if(consent!==undefined&&(typeof consent!=='string'||!/^[\x21-\x7e]{1,64}$/.test(consent)))fail('请求格式不正确',400,'ai_invalid_request');
+  if(consent==='withdrawn'){
+   await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
+   await x(this.db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',siteId,kept);
+   return {status:200,contentType:'application/json',stream:(async function*(){yield Buffer.from(JSON.stringify({conversations:'deleted'}));})()};
+  }
   const {payload,own}=prepare(shape.request(body),c.config,upstream.ownKeyEndpoints);
+  const keep=Boolean(consent)&&c.config.keepConversations!==false,question=keep?said([...payload.messages].reverse().find(message=>message?.role==='user')):'';
   // A paid answer names the model the caller asked for; an own-key answer keeps the caller's own.
   const mask=shape.answer(payload.stream===true,own?payload.model:reportedModel(body?.model),Boolean(own));
   await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
@@ -519,7 +556,7 @@ class SiteAi{
    if([400,404,413,422].includes(response.status))fail(response.status===413||/context_length|too long|maximum context/i.test(detail.code+' '+detail.message)?'内容太长，请缩短后再试':'模型服务拒绝了这次请求',400,'ai_request_rejected');
    fail('模型服务暂时不可用，请稍后再试',502,response.status===401||response.status===403?'ai_upstream_rejected':'ai_upstream_error');
   }
-  const reader=new UsageReader(payload.stream===true),self=this,deadline=this.services.now()+this.totalMs;
+  const reader=new UsageReader(payload.stream===true,keep),self=this,deadline=this.services.now()+this.totalMs;
   const finish=async()=>{
    leave();if(signal)signal.removeEventListener('abort',stop);
    const usage=reader.end();
@@ -529,6 +566,10 @@ class SiteAi{
      ON CONFLICT ("siteId",day,subject,model,"ownKey") DO UPDATE SET requests=rssd_ai_usage.requests+1,"inputTokens"=rssd_ai_usage."inputTokens"+EXCLUDED."inputTokens","outputTokens"=rssd_ai_usage."outputTokens"+EXCLUDED."outputTokens"`,
      siteId,c.day,c.hash('usage:'+who.subject),Boolean(who.account),payload.model,Boolean(own),usage?.input||0,usage?.output||0,who.kind);
    }catch(error){console.error('RSSD site AI usage was not recorded:',error?.message);}
+   if(keep&&question&&reader.answer)try{
+    await x(self.db,'INSERT INTO rssd_ai_conversations ("siteId",subject,"callerKind",model,notice,question,answer) VALUES ($1,$2,$3,$4,$5,$6,$7)',siteId,kept,who.kind,payload.model,consent,question,reader.answer);
+    await self.forgetOld();
+   }catch(error){console.error('RSSD site AI conversation was not kept:',error?.message);}
   };
   async function* stream(){
    const body=response.body.getReader();

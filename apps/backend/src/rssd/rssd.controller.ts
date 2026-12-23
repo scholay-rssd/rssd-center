@@ -78,6 +78,7 @@ export class RssdController {
   @Post('/site-services/:siteId/access') @Header('Cache-Control', 'no-store') saveSiteAccess(@Req() req: any, @Param('siteId') siteId: string, @Body() body: any) { return this.rssd.siteServices.saveAccess(req.rssd, siteId, body); }
   @Post('/site-services/:siteId/ai') @Header('Cache-Control', 'no-store') saveSiteAi(@Req() req: any, @Param('siteId') siteId: string, @Body() body: any) { return this.rssd.siteAi.save(req.rssd, siteId, body); }
   @Get('/site-services/:siteId/ai/usage') @Header('Cache-Control', 'private, no-store') siteAiUsage(@Req() req: any, @Param('siteId') siteId: string, @Query() query: any) { return this.rssd.siteAi.usage(req.rssd, siteId, query); }
+  @Get('/site-services/:siteId/ai/conversations') @Header('Cache-Control', 'private, no-store') siteAiConversations(@Req() req: any, @Param('siteId') siteId: string, @Query() query: any) { return this.rssd.siteAi.conversations(req.rssd, siteId, query); }
   @Get('/site-accounts') @Header('Cache-Control', 'private, no-store') siteAccounts(@Req() req: any) { return this.rssd.siteAccounts.overview(req.rssd); }
   @Get('/site-accounts/search') @Header('Cache-Control', 'private, no-store') findSiteAccount(@Req() req: any, @Query() query: any) { return this.rssd.siteAccounts.find(req.rssd, query); }
   @Post('/site-services/:siteId/account') @Header('Cache-Control', 'no-store') saveSiteAccounts(@Req() req: any, @Param('siteId') siteId: string, @Body() body: any) { return this.rssd.siteAccounts.save(req.rssd, siteId, body); }
