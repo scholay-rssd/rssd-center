@@ -119,6 +119,7 @@ does not name, and an upstream with no such list are let through.
 | `maxConcurrent` | 10 | Answers in progress for the site |
 | `ownKey` | false | Whether a visitor may bring a key |
 | `keepConversations` | true | Whether conversations are kept for callers who agreed to it; see What is stored |
+| `keepSignedIn` | false | Set it only where the site's sign-in and registration pages let nobody in without agreeing to the notice. Every signed-in caller's conversations are then kept, with no mark from the app; the row's notice version reads `sign-in` |
 | `platforms` | none | The outside platforms whose users may call from inside the platform; see Platform users |
 
 The day is the site's, by its timezone. A request that gets no answer (the
@@ -200,6 +201,8 @@ in it. This applies to own-key requests too; the key itself is never stored.
   that site is deleted, the model is asked nothing, no allowance is used, and the answer is
   `{"conversations":"deleted"}`. The app sends it once when its user unticks the agreement and
   then stops sending the field.
+- A signed-in user of a site with `keepSignedIn` takes the agreement back by asking the owner, who deletes
+  what was kept of that account: `POST /site-services/SITE/ai/conversations/forget {"accountId":"…"}`.
 - Only the owner reads the rows: `GET /site-services/SITE/ai/conversations?limit=50&before=ID`,
   newest first. No other role of the organization and no site can.
 

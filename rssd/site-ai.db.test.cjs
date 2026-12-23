@@ -589,3 +589,21 @@ test('a conversation is kept only for a caller whose app says the user agreed, a
  f.advance(3600001);await read(await other.ask({conversation_consent:'notice-1',messages:[{role:'user',content:'新的'}]}));
  assert.deepEqual((await kept()).map(row=>row.question),['新的']);
 });
+
+test('where signing in means agreeing, a signed-in caller\'s conversations are kept without a mark and a visitor\'s are not',async()=>{
+ const identify=async(c,headers)=>headers.authorization==='Bearer user'?{id:'account-1',client:'app',entitlements:[]}:null;
+ const f=await setup({settings:{keepSignedIn:true},identify}),b=await f.browser();
+ const kept=()=>db.$queryRawUnsafe('SELECT question,"callerKind","noticeVersion" FROM rssd_ai_conversations WHERE "siteId"=$1 ORDER BY id',f.siteId);
+ await read(await b.ask());assert.equal((await kept()).length,0);
+ await read(await f.ai.chat(f.siteId,{...f.proxy(),authorization:'Bearer user'},{},{messages:[{role:'user',content:'登录后问的'}],stream:true}));
+ assert.deepEqual(await kept(),[{question:'登录后问的',callerKind:'account',noticeVersion:'sign-in'}]);
+ // The site's switch for keeping anything still rules.
+ await f.ai.save(f.owner,f.siteId,{workspaceId:'research',enabled:true,settings:{models:['fast','deep'],defaultModel:'fast',keepSignedIn:true,keepConversations:false}});
+ await read(await f.ai.chat(f.siteId,{...f.proxy(),authorization:'Bearer user'},{},{messages:[{role:'user',content:'关掉之后'}],stream:true}));
+ assert.equal((await kept()).length,1);
+ // The owner deletes what was kept of an account that takes the agreement back.
+ await refused(f.ai.forgetAccount({...f.owner,admin:false},f.siteId,{accountId:'account-1'}),'forbidden',403);
+ assert.deepEqual(await f.ai.forgetAccount(f.owner,f.siteId,{accountId:'someone-else'}),{siteId:f.siteId,deleted:0});
+ assert.deepEqual(await f.ai.forgetAccount(f.owner,f.siteId,{accountId:'account-1'}),{siteId:f.siteId,deleted:1});
+ assert.equal((await kept()).length,0);
+});
