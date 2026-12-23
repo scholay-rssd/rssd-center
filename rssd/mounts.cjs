@@ -8,7 +8,7 @@
 // The first kind is `persona`: a preset person of the persona library kept outside this repository, stored
 // as the library's own writing snapshot. Which persona writes a work is decided by persona-voice.mjs, an
 // unchanged copy of contracts/persona-voice.mjs in the rssd repository; see docs/persona-voice.md there.
-const {randomUUID}=require('node:crypto');
+const {createHash,randomUUID}=require('node:crypto');
 const p=require('./protocol.cjs');
 const {admin}=require('./store.cjs');
 const rows=(db,sql,...values)=>db.$queryRawUnsafe(sql,...values);
@@ -16,6 +16,18 @@ const one=async(db,sql,...values)=>(await rows(db,sql,...values))[0]||null;
 const execute=(db,sql,...values)=>db.$executeRawUnsafe(sql,...values);
 const audit=(db,ctx,action,payload)=>execute(db,'INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,$4,$5::jsonb)',ctx.orgId,randomUUID(),ctx.workerId||ctx.userId||'owner',action,JSON.stringify(payload));
 const PERSONA='persona';
+// A persona's picture: small, because the pages draw it at 16 to 40 pixels and every page load carries all of them.
+const AVATAR_BYTES=64*1024;
+const AVATAR_TYPES=[['image/png',b=>b.subarray(0,8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]))],['image/jpeg',b=>b[0]===0xff&&b[1]===0xd8&&b[2]===0xff],
+ ['image/webp',b=>b.subarray(0,4).toString('latin1')==='RIFF'&&b.subarray(8,12).toString('latin1')==='WEBP']];
+const avatarPicture=dataUrl=>{
+ const match=typeof dataUrl==='string'&&/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+ if(!match)p.fail('The picture must be a PNG, JPEG or WebP data URL',400,'invalid_avatar');
+ const data=Buffer.from(match[2],'base64');
+ if(!data.length||data.length>AVATAR_BYTES)p.fail('The picture must be at most '+AVATAR_BYTES/1024+' KB',400,'invalid_avatar');
+ if(!AVATAR_TYPES.find(([type])=>type===match[1])[1](data))p.fail('The picture is not the '+match[1]+' it says it is',400,'invalid_avatar');
+ return {type:match[1],data,hash:createHash('sha256').update(data).digest('hex')};
+};
 // How far back `balanced` looks when it counts which personas a section used.
 const USAGE_DAYS=30;
 // It is an ES module, so it is loaded once on first use.
@@ -96,6 +108,31 @@ class RssdMounts {
   admin(ctx);const all=await this.library(this.db,ctx.orgId),byId=new Map();
   for(const entry of all){const row=byId.get(entry.id)||{id:entry.id,revisions:[]};row.revisions.push(entry.revision);Object.assign(row,{revision:entry.revision,snapshotHash:entry.snapshotHash,founder:entry.founder,summary:entry.summary,active:entry.active});byId.set(entry.id,row);}
   return {personas:[...byId.values()]};
+ }
+
+ /**
+  * A persona's picture for the Center's own pages. It is not part of the persona's content: no writer gets
+  * it, no revision carries it, and it is the library owner's to supply. `input.dataUrl` is a PNG, JPEG or
+  * WebP of at most 64 KB as a data URL (it has to fit the default request limit), or null to take the picture away. Owner only.
+  */
+ async savePersonaAvatar(ctx,id,input={}){
+  admin(ctx);p.id(id,'persona id');
+  if(!await one(this.db,'SELECT 1 FROM rssd_mounts WHERE "orgId"=$1 AND kind=$2 AND id=$3 LIMIT 1',ctx.orgId,PERSONA,id))p.fail('Persona not found',404,'not_found');
+  if(input.dataUrl===null){
+   await execute(this.db,'DELETE FROM rssd_persona_avatars WHERE "orgId"=$1 AND id=$2',ctx.orgId,id);
+   await audit(this.db,ctx,'mounts.personas.avatar.remove',{id});return {id,avatar:null};
+  }
+  const picture=avatarPicture(input.dataUrl);
+  await execute(this.db,`INSERT INTO rssd_persona_avatars ("orgId",id,type,hash,data) VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT ("orgId",id) DO UPDATE SET type=EXCLUDED.type,hash=EXCLUDED.hash,data=EXCLUDED.data,"updatedAt"=CURRENT_TIMESTAMP`,ctx.orgId,id,picture.type,picture.hash,picture.data);
+  await audit(this.db,ctx,'mounts.personas.avatar.save',{id,hash:picture.hash,bytes:picture.data.length});
+  return {id,avatar:picture.hash};
+ }
+
+ /** Every persona picture of this Center as a data URL, for anyone signed in to it. */
+ async personaAvatars(ctx){
+  const found=await rows(this.db,'SELECT id,type,hash,data FROM rssd_persona_avatars WHERE "orgId"=$1 ORDER BY id',ctx.orgId);
+  return {avatars:found.map(row=>({id:row.id,hash:row.hash,dataUrl:'data:'+row.type+';base64,'+Buffer.from(row.data).toString('base64')}))};
  }
 
  /**

@@ -43,6 +43,26 @@ async function fixture({voice,count=3}={}){
  return {owner,ctx,device,order,packet,signed,setVoice};
 }
 
+test('a persona picture is the owner\'s to set, replace and remove; it is checked and no part of the persona',async()=>{
+ const f=await fixture({count:2});
+ const png=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(40,1)]),webp=Buffer.concat([Buffer.from('RIFF'),Buffer.alloc(4),Buffer.from('WEBP'),Buffer.alloc(30,2)]);
+ const url=(type,data)=>'data:'+type+';base64,'+data.toString('base64'),hash=data=>createHash('sha256').update(data).digest('hex');
+ assert.deepEqual(await mounts.personaAvatars(f.owner),{avatars:[]});
+ assert.deepEqual(await mounts.savePersonaAvatar(f.owner,'P0001',{dataUrl:url('image/png',png)}),{id:'P0001',avatar:hash(png)});
+ assert.deepEqual(await mounts.savePersonaAvatar(f.owner,'P0001',{dataUrl:url('image/webp',webp)}),{id:'P0001',avatar:hash(webp)});
+ // Anyone signed in to this Center sees the pictures, and only this Center's.
+ assert.deepEqual(await mounts.personaAvatars(f.ctx),{avatars:[{id:'P0001',hash:hash(webp),dataUrl:url('image/webp',webp)}]});
+ assert.deepEqual(await mounts.personaAvatars({orgId:randomUUID(),admin:true}),{avatars:[]});
+ await assert.rejects(mounts.savePersonaAvatar(f.ctx,'P0002',{dataUrl:url('image/png',png)}),{code:'forbidden'});
+ await assert.rejects(mounts.savePersonaAvatar(f.owner,'P0099',{dataUrl:url('image/png',png)}),{code:'not_found'});
+ for(const bad of [{},{dataUrl:'https://example.com/a.png'},{dataUrl:url('image/svg+xml',png)},{dataUrl:url('image/png',webp)},{dataUrl:url('image/png',Buffer.concat([png,Buffer.alloc(64*1024)]))}])
+  await assert.rejects(mounts.savePersonaAvatar(f.owner,'P0002',bad),{code:'invalid_avatar',status:400});
+ // The list of personas and what a writer is handed are as they were.
+ assert.equal(JSON.stringify(await mounts.personas(f.owner)).includes('avatar'),false);
+ assert.deepEqual(await mounts.savePersonaAvatar(f.owner,'P0001',{dataUrl:null}),{id:'P0001',avatar:null});
+ assert.deepEqual(await mounts.personaAvatars(f.owner),{avatars:[]});
+});
+
 test('the library keeps every revision unchanged; only the owner writes it, and a list carries no content',async()=>{
  const f=await fixture({count:0});
  assert.deepEqual(await mounts.savePersonas(f.owner,{personas:[persona(1),persona(2)]}),{personas:[{id:'P0001',revision:'p0001.v1',status:'created'},{id:'P0002',revision:'p0002.v1',status:'created'}]});

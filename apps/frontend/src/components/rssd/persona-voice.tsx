@@ -3,7 +3,8 @@
 // rules how a new work gets the persona that writes it and whose name signs it.
 import {useCallback,useEffect,useState} from 'react';
 import Icon from './view/components/Icon';
-import {LetterTile,WorkspaceIcon} from './view/center/preview/PreviewIcons';
+import {WorkspaceIcon} from './view/center/preview/PreviewIcons';
+import {PersonaMark,avatarDataUrl,usePersonaAvatars} from './persona-avatar';
 import './cards-personas.css';
 type Row=Record<string,any>;
 type Api=(path:string,method?:string,data?:unknown)=>Promise<any>;
@@ -40,10 +41,10 @@ export function usePersonaLibrary(api:Api){
   return {personas,error,reload:load};
 }
 
-const label=(p:Row)=>p.id+(p.missing?'（库里没有）':p.active===false?'（已停用）':'');
+const label=(p:Row)=>(p.founder?.name?p.founder.name+' · ':'')+p.id+(p.missing?'（库里没有）':p.active===false?'（已停用）':'');
 
 /** One section's persona settings, inside the section's fieldset of the rules form. */
-export function SectionVoice({section,personas,onChange}:{section:Row;personas:Row[];onChange:(policy:Row)=>void}){
+export function SectionVoice({section,personas,avatars,onChange}:{section:Row;personas:Row[];avatars?:Map<string,string>;onChange:(policy:Row)=>void}){
   const policy=section.policy,mode=voiceModeOf(policy),voice=policy.voice||{};
   const byline:'persona'|'site'=voice.byline||'persona',range:'all'|string[]=voice.range||'all';
   const set=(change:Partial<{mode:VoiceMode;persona:string;range:'all'|string[];fallback:string;byline:'persona'|'site'}>)=>onChange(withVoice(policy,{mode,persona:voice.persona,range,fallback:voice.fallback,byline,...change}));
@@ -61,7 +62,7 @@ export function SectionVoice({section,personas,onChange}:{section:Row;personas:R
       <fieldset><legend>范围</legend>
         <label className="ca-check"><input type="radio" name={'range-'+section.id} checked={range==='all'} onChange={()=>set({range:'all'})}/>人格库里全部在用的人格，新加入的自动包括</label>
         <label className="ca-check"><input type="radio" name={'range-'+section.id} checked={Array.isArray(range)} onChange={()=>set({range:Array.isArray(range)?range:[]})}/>只用下面勾选的</label>
-        {Array.isArray(range)&&options.map(p=><label className="ca-check" key={p.id}><input type="checkbox" checked={range.includes(p.id)} onChange={e=>set({range:e.target.checked?[...range,p.id]:range.filter(id=>id!==p.id)})}/>{label(p)}</label>)}
+        {Array.isArray(range)&&options.map(p=><label className="ca-check" key={p.id}><input type="checkbox" checked={range.includes(p.id)} onChange={e=>set({range:e.target.checked?[...range,p.id]:range.filter(id=>id!==p.id)})}/><PersonaMark id={p.id} name={p.founder?.name||p.id} size={18} avatars={avatars}/>{label(p)}</label>)}
       </fieldset>
       <label>兜底人格<select value={voice.fallback||''} onChange={e=>set({fallback:e.target.value})}><option value="">不设：选不出时不用人格</option>{options.map(p=><option key={p.id} value={p.id}>{label(p)}</option>)}</select></label>
       {mode==='choose'&&<small>写作方动笔前从范围里看到最多 5 位候选的简介，按题目选一位并写明理由；没选出时用兜底人格。</small>}
@@ -116,6 +117,15 @@ export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
   const [usage,setUsage]=useState<{days:number;by:Map<string,Row>}|null>(null),[usageError,setUsageError]=useState('');
   const loadUsage=useCallback(()=>api('/mounts/personas/usage').then((result:Row)=>{setUsage({days:result.days,by:new Map((result.usage||[]).map((row:Row)=>[row.id,row]))});setUsageError('');}).catch(e=>setUsageError(message(e))),[api]);
   useEffect(()=>{void loadUsage();},[loadUsage]);
+  const {avatars,reload:reloadAvatars}=usePersonaAvatars(api);
+  // A picture is the owner's to supply; null takes it away.
+  const picture=async(row:Row,file:File|null)=>{
+    setBusy(true);setError('');setNotice('');
+    try{
+      await api('/mounts/personas/'+encodeURIComponent(row.id)+'/avatar','PUT',{dataUrl:file?await avatarDataUrl(file):null});
+      setNotice((row.founder?.name||row.id)+(file?' 的头像已保存。':' 的头像已移除。'));await reloadAvatars();
+    }catch(e){setError(message(e));}finally{setBusy(false);}
+  };
   const {named,all}=usedBy(registry);
   const active=(personas||[]).filter(row=>row.active),total=(key:string)=>[...(usage?.by.values()||[])].reduce((n,row)=>n+(row[key]||0),0);
   const day=(value:string)=>new Date(value).toLocaleDateString('zh-CN',{month:'short',day:'numeric'});
@@ -156,7 +166,7 @@ export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
         const shown=open.has(row.id)?uses:uses.slice(0,SHOWN_SECTIONS),hidden=uses.length-shown.length;
         const used=usage?.by.get(row.id),name=row.founder?.name||row.id;
         return <article className={'ca-item pv-card'+(row.active?'':' pv-retired')} key={row.id} aria-label={row.id}>
-          <header className="ca-item-head"><LetterTile name={name} size={36}/>
+          <header className="ca-item-head"><PersonaMark id={row.id} name={name} size={40} avatars={avatars}/>
             <div><h3 title="署名">{name}</h3><small>{row.id}</small></div>
             <span className="cp-state">{row.active?'在用':'已停用'}</span></header>
           {row.summary?.core&&<p className="pv-core" title={row.summary.core}>{row.summary.core}</p>}
@@ -174,7 +184,10 @@ export function PersonaLibrary({api,registry}:{api:Api;registry:Row[]}){
               <span className="ca-meta"><Icon name="clock" size={13}/>最近 {day(used.lastUsedAt)}</span></>
             :<span className="ca-meta" aria-label="使用情况"><Icon name="circle" size={13}/>尚未使用</span>)}
           <footer className="ca-item-foot"><span className="ca-meta" title="当前版本"><Icon name="tag" size={13}/>{row.revision}{row.revisions?.length>1&&<> · 共 {row.revisions.length} 个版本</>}</span>
-            <span className="ca-row-actions"><button className="cp-text-button" disabled={busy} onClick={()=>void retire(row,row.active)}>{row.active?'停用':'恢复'}</button></span></footer>
+            <span className="ca-row-actions">
+              <label className={'cp-text-button pv-picture'+(busy?' pv-disabled':'')}>{avatars.has(row.id)?'换头像':'加头像'}<input type="file" accept="image/png,image/jpeg,image/webp" aria-label={'选择 '+name+' 的头像'} disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void picture(row,file);}}/></label>
+              {avatars.has(row.id)&&<button className="cp-text-button" disabled={busy} onClick={()=>void picture(row,null)}>移除头像</button>}
+              <button className="cp-text-button" disabled={busy} onClick={()=>void retire(row,row.active)}>{row.active?'停用':'恢复'}</button></span></footer>
         </article>;
       })}
     </div>

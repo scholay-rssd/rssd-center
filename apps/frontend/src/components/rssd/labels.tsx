@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import './center-admin.css';
 import './cards-labels.css';
 import { usePaged } from './view/center/preview/parts';
-import { LetterTile } from './view/center/preview/PreviewIcons';
+import { PlatformMark } from './view/center/preview/PreviewIcons';
 import Icon from './view/components/Icon';
 
 type Row = Record<string, any>;
@@ -77,7 +77,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
       <div className="cl-terms" role="region" aria-label="热词">
         {!single && feed.latest.length > 0 && cards.length > 0 && <div className="ca-hot-grid">
           {cards.map(card => <article key={card.id} className="ca-hot-card cl-card" aria-label={card.name}>
-            <header><LetterTile name={card.name} size={30} />
+            <header><PlatformMark id={card.id} name={card.name} size={30} />
               <div><h3>{card.name}</h3><small>{card.boardLabel}</small></div>
               <span className={stateClass(card.status)}>{states[card.status] || card.status}</span></header>
             {card.snapshot ? <p className="ca-meta" title="这份热词的采集时间"><Icon name="clock" size={13} /><time>{when(card.snapshot.observedAt)}</time><span>采集 · 共 {card.snapshot.rows.length} 个</span></p>
@@ -88,7 +88,7 @@ export function CenterLabels({ api }: { api: (path: string, method?: string, dat
           </article>)}
         </div>}
         {single && rows.length > 0 && <article className="ca-hot-card cl-card cl-full" aria-label={single.name}>
-          <header><LetterTile name={single.name} size={34} />
+          <header><PlatformMark id={single.id} name={single.name} size={34} />
             <div><h3>{single.name}</h3><small>{single.boardLabel}{kinds.size === 1 ? ' · ' + [...kinds][0] : ''}</small></div>
             <span className={stateClass(single.status)}>{states[single.status] || single.status}</span>
             <span className="ca-meta" title="这份热词的采集时间"><Icon name="clock" size={13} /><time>{when(feed.latest.find((s: Row) => s.platformId === single.id)?.observedAt)}</time><span>采集 · {term ? `${rows.length} 个匹配` : `共 ${rows.length} 个`}</span></span>

@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useState} from 'react';
 import {SectionVoice,usePersonaLibrary,voiceProblem} from './persona-voice';
+import {usePersonaAvatars} from './persona-avatar';
 type Row=Record<string,any>;
 type Api=(path:string,method?:string,data?:unknown)=>Promise<any>;
 
@@ -8,7 +9,7 @@ export function WorkspacePolicy({workspace,api,onSaved}:{workspace:Row;api:Api;o
   const [draft,setDraft]=useState<Row>(structuredClone(workspace)),[destinations,setDestinations]=useState<Row[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   useEffect(()=>{setDraft(structuredClone(workspace));},[workspace]);
   useEffect(()=>{api('/destinations').then(setDestinations).catch(e=>setError(e.message));},[api]);
-  const {personas}=usePersonaLibrary(api);
+  const {personas}=usePersonaLibrary(api),{avatars}=usePersonaAvatars(api);
   const setPolicy=(index:number,policy:Row)=>setDraft(old=>({...old,sections:old.sections.map((s:Row,i:number)=>i===index?{...s,policy}:s)}));
   const update=(index:number,key:string,value:unknown)=>setDraft(old=>({...old,sections:old.sections.map((s:Row,i:number)=>i===index?{...s,policy:{...s.policy,[key]:value}}:s)}));
   // A section is signed by a persona only when both its ID and its name are filled in; clearing both removes it.
@@ -32,7 +33,7 @@ export function WorkspacePolicy({workspace,api,onSaved}:{workspace:Row;api:Api;o
       <label>写作要求<textarea rows={5} value={section.policy.instructions||''} onChange={e=>update(index,'instructions',e.target.value)}/></label>
       <label>品牌署名<input value={section.policy.brand?.name||''} onChange={e=>update(index,'brand',{...section.policy.brand,name:e.target.value})}/></label>
       <label>品牌网址<input type="url" value={section.policy.brand?.url||''} onChange={e=>update(index,'brand',{...section.policy.brand,url:e.target.value})}/></label>
-      <SectionVoice section={section} personas={personas||[]} onChange={policy=>setPolicy(index,policy)}/>
+      <SectionVoice section={section} personas={personas||[]} avatars={avatars} onChange={policy=>setPolicy(index,policy)}/>
       {section.policy.persona&&!section.policy.voice&&<>
         <label>署名人格编号<input value={section.policy.persona?.id||''} pattern="[a-zA-Z0-9][a-zA-Z0-9._:-]*" onChange={e=>updatePersona(index,'id',e.target.value)}/></label>
         <label>署名人格名字<input value={section.policy.persona?.name||''} maxLength={80} placeholder="印在文章上的作者名" onChange={e=>updatePersona(index,'name',e.target.value)}/></label>

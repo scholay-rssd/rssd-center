@@ -13,3 +13,9 @@
 .rssd-desktop .pv-card .ca-item-foot>.ca-meta{overflow:hidden;white-space:nowrap}
 .rssd-desktop .pv-card.pv-retired :is(.ca-item-head h3,.pv-core){color:var(--muted)}
 .rssd-desktop .pv-card.pv-retired .cp-brand{opacity:.55}
+/* A persona's picture, where there is one (persona-avatar.tsx). */
+.rssd-desktop .pv-avatar{flex:none;display:block;border-radius:50%;object-fit:cover;background:var(--cp-surface-2,var(--panel))}
+.rssd-desktop .pv-card.pv-retired .pv-avatar{opacity:.55;filter:grayscale(1)}
+.rssd-desktop .pv-picture{position:relative;cursor:pointer}
+.rssd-desktop .pv-picture>input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.rssd-desktop .pv-picture.pv-disabled{opacity:.5;pointer-events:none}

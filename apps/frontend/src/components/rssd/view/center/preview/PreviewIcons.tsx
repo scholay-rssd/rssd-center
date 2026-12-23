@@ -39,6 +39,22 @@ export function LetterTile({ name, size = 28 }: { name: string; size?: number })
   );
 }
 
+/** The platforms with a mark under /rssd-ui/platforms (see the README there). */
+export const PLATFORM_MARKS = new Set(["36kr", "baidu", "bilibili", "cls", "coolapk", "douban", "douyin", "github", "hackernews", "hupu", "juejin", "kuaishou", "sspai", "thepaper", "tieba", "toutiao", "wallstreetcn", "weibo", "xueqiu", "zhihu"]);
+const PLATFORM_FILES: Record<string, string> = { discourse: "/rssd-ui/platforms/discourse.svg" };
+
+/** The mark of a platform a list or a set of terms comes from: its logo where the Center ships one, else a letter. A board id such as weibo-hot counts as weibo. */
+export function PlatformMark({ id, name, size = 28 }: { id?: string; name: string; size?: number }) {
+  const key = String(id || "").toLowerCase(), base = key.split(/[-_.\s]/)[0];
+  const file = PLATFORM_FILES[key] || PLATFORM_FILES[base] || (PLATFORM_MARKS.has(key) ? key : PLATFORM_MARKS.has(base) ? base : "");
+  if (!file) return <LetterTile name={name} size={size} />;
+  return (
+    <span className="cp-brand cp-platform-mark" style={{ width: size, height: size }} aria-hidden="true">
+      <img src={file.startsWith("/") ? file : "/rssd-ui/platforms/" + file + ".png"} alt="" width={size} height={size} />
+    </span>
+  );
+}
+
 export function DestinationIcon({
   name,
   workspaceId,

@@ -223,3 +223,6 @@
 .rssd-desktop .ca-meta svg{flex:none}
 .rssd-desktop .cp-brand-letter{font-weight:600;line-height:1;color:#222}
 .rssd-desktop .ca-item .cp-progress{width:100%}
+/* A platform's own mark (PlatformMark): the logo on a light tile so dark logos read in dark mode. */
+.rssd-desktop .cp-platform-mark{flex:none;align-self:center;padding:3px;border-radius:6px;background:#fff;overflow:hidden}
+.rssd-desktop .cp-platform-mark img{display:block;width:100%;height:100%;object-fit:contain;filter:none}

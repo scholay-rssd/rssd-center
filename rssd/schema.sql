@@ -251,6 +251,12 @@ CREATE TABLE IF NOT EXISTS rssd_mounts (
  hash TEXT NOT NULL,entry JSONB NOT NULL,content JSONB NOT NULL,"retiredAt" TIMESTAMPTZ(3),
  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",kind,id,revision)
 );
+-- A persona's picture for the Center's own pages, supplied by the owner. It is no part of a revision and no
+-- writer receives it. One row per persona, replaced in place.
+CREATE TABLE IF NOT EXISTS rssd_persona_avatars (
+ "orgId" TEXT NOT NULL,id TEXT NOT NULL,type TEXT NOT NULL,hash TEXT NOT NULL,data BYTEA NOT NULL,
+ "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY ("orgId",id)
+);
 -- Site metrics: daily aggregates archived from GA4 and Clarity (see site-metrics.cjs).
 CREATE TABLE IF NOT EXISTS rssd_site_metrics_daily (
  "orgId" TEXT NOT NULL,source TEXT NOT NULL CHECK (source IN ('ga4','clarity','gsc')),day DATE NOT NULL,
