@@ -16,7 +16,7 @@ test('a refusal for content is told from the code, whichever way the service or 
   [{code:'IPInfringementSuspect',message:'Input data is suspected of being involved in IP infringement.'},'input'],
   // The aggregator's own word check, its plugins, and what it makes of a provider's block.
   [{code:'sensitive_words_detected',type:'new_api_error',message:'user sensitive words detected'},'input'],
-  [{code:'request_rejected',type:'new_api_error',message:'blocked'},'input'],[{code:'response_rejected',type:'new_api_error',message:'blocked'},'output'],
+  [{code:'request_rejected',type:'new_api_error',message:'Request rejected by policy (code: request_filtered)'},'input'],[{code:'response_rejected',type:'new_api_error',message:'The reply was flagged by content moderation (code: moderation.flagged)'},'output'],
   [{code:'prompt_blocked',type:'new_api_error',message:'x'},'input'],
   // The code only in `type`, and a service that says nothing more.
   [{type:'data_inspection_failed',message:''},'unknown'],
@@ -36,8 +36,11 @@ test('a check that failed or is busy, a request that is malformed and a spent bu
   {code:'internal_error.data_inspection',message:'Content moderation service unavailable.'},{code:'timeout.data_inspection',message:'Timed out during the data inspection process.'},
   {code:'InternalError.DataInspection',message:'Content moderation service unavailable.'},{code:'context_length_exceeded',message:'messages too long'},{code:'insufficient_user_quota',message:'额度不足'},
   {code:'invalid_parameter_error',message:'content field is a required field'},{code:'bad_response_status_code',message:'bad response status code 400'},
-  // Codes that mean content only in the aggregator's own mouth.
-  {code:'request_rejected',type:'invalid_request_error',message:'x'},{code:'constructor',message:''},{code:400,type:null,message:7},{},null,undefined])assert.equal(refusalOf(error),null,JSON.stringify(error));
+  // A plugin of the aggregator's that is about something else, and its codes in another service's mouth.
+  {code:'request_rejected',type:'new_api_error',message:'At most 3 pictures (code: too_many_pictures)'},{code:'response_rejected',type:'new_api_error',message:'blocked'},{code:'request_rejected',type:'invalid_request_error',message:'x (code: request_filtered)'},
+  // An error that quotes the request, which can hold the very sentence.
+  ...["'","\"",'`','“','‘','「'].map(mark=>({code:'invalid_parameter_error',message:`Unknown role ${mark}Input data may contain inappropriate content.`})),
+  {code:'constructor',message:''},{code:400,type:null,message:7},{},null,undefined])assert.equal(refusalOf(error),null,JSON.stringify(error));
 });
 
 test('it is found in a whole answer and in a piece of a streamed one, as an error or as the reason an answer ended',()=>{
@@ -45,6 +48,7 @@ test('it is found in a whole answer and in a piece of a streamed one, as an erro
  assert.deepEqual(refusalIn({error,id:'chatcmpl-1',request_id:'1'}),{stage:'output',code:'data_inspection_failed'});
  // The provider's own shape, with no error object around it.
  assert.deepEqual(refusalIn({code:'DataInspectionFailed',message:'Input data may contain inappropriate content.',request_id:'1'}),{stage:'input',code:'DataInspectionFailed'});
+ assert.deepEqual(refusalIn({error:'Input data may contain inappropriate content.'}),{stage:'input',code:'unknown'});
  assert.deepEqual(refusalIn({choices:[{delta:{},finish_reason:'content_filter'}]}),{stage:'output',code:'content_filter'});
  assert.deepEqual(refusalIn({choices:[{message:{content:'半'},finish_reason:'content_filter'}]}),{stage:'output',code:'content_filter'});
  for(const value of [{choices:[{delta:{content:'data_inspection_failed'},finish_reason:null}]},{choices:[{finish_reason:'stop'}]},{choices:[],usage:{prompt_tokens:1}},{error:{message:'server on fire'}},{error:'Input data'},null,7,'x',[]])assert.equal(refusalIn(value),null,JSON.stringify(value));

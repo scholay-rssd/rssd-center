@@ -520,8 +520,8 @@ CREATE UNLOGGED TABLE IF NOT EXISTS rssd_ai_reviews (
  id BIGINT PRIMARY KEY DEFAULT nextval('rssd_ai_review_numbers'),"siteId" TEXT NOT NULL,at TIMESTAMPTZ(3) NOT NULL,subject TEXT NOT NULL,
  "accountId" TEXT REFERENCES rssd_accounts(id) ON DELETE CASCADE,"callerKind" TEXT NOT NULL,client TEXT,model TEXT NOT NULL,question TEXT NOT NULL,answer TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS rssd_ai_reviews_site ON rssd_ai_reviews ("siteId",id);
-CREATE INDEX IF NOT EXISTS rssd_ai_reviews_account ON rssd_ai_reviews ("accountId",id);
+CREATE INDEX IF NOT EXISTS rssd_ai_reviews_site ON rssd_ai_reviews ("siteId",at,id);
+CREATE INDEX IF NOT EXISTS rssd_ai_reviews_account ON rssd_ai_reviews ("accountId",at,id);
 CREATE INDEX IF NOT EXISTS rssd_ai_reviews_at ON rssd_ai_reviews (at);
 -- Requests the upstream turned down for their content, or whose answer it stopped for that. Who asked is the account's
 -- id, or for a caller who is not signed in the hash of rssd_ai_usage. `stage`: which of the two did not pass.
@@ -530,9 +530,8 @@ CREATE TABLE IF NOT EXISTS rssd_ai_refusals (
  id BIGSERIAL PRIMARY KEY,"siteId" TEXT NOT NULL,at TIMESTAMPTZ(3) NOT NULL,"accountId" TEXT,subject TEXT,"callerKind" TEXT NOT NULL,client TEXT,ip TEXT NOT NULL,port INTEGER,
  model TEXT NOT NULL,"ownKey" BOOLEAN NOT NULL,source TEXT,stage TEXT NOT NULL CHECK (stage IN ('input','output','unknown')),code TEXT NOT NULL,question TEXT NOT NULL,answer TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS rssd_ai_refusals_site ON rssd_ai_refusals ("siteId",id);
-CREATE INDEX IF NOT EXISTS rssd_ai_refusals_account ON rssd_ai_refusals ("accountId",id);
-CREATE INDEX IF NOT EXISTS rssd_ai_refusals_at ON rssd_ai_refusals (at);
+CREATE INDEX IF NOT EXISTS rssd_ai_refusals_site ON rssd_ai_refusals ("siteId",at,id);
+CREATE INDEX IF NOT EXISTS rssd_ai_refusals_account ON rssd_ai_refusals ("accountId",at,id);
 -- One line for each request that was sent to a model, and no word of it. `source` is 'typing' for one the client
 -- sent by itself while its user typed. `code` says why there was no whole answer.
 CREATE TABLE IF NOT EXISTS rssd_ai_calls (
@@ -540,9 +539,8 @@ CREATE TABLE IF NOT EXISTS rssd_ai_calls (
  model TEXT NOT NULL,"ownKey" BOOLEAN NOT NULL,source TEXT,outcome TEXT NOT NULL CHECK (outcome IN ('answered','refused','failed','interrupted')),code TEXT,
  "inputTokens" BIGINT,"outputTokens" BIGINT,ms INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS rssd_ai_calls_site ON rssd_ai_calls ("siteId",id);
-CREATE INDEX IF NOT EXISTS rssd_ai_calls_account ON rssd_ai_calls ("accountId",id);
-CREATE INDEX IF NOT EXISTS rssd_ai_calls_at ON rssd_ai_calls (at);
+CREATE INDEX IF NOT EXISTS rssd_ai_calls_site ON rssd_ai_calls ("siteId",at,id);
+CREATE INDEX IF NOT EXISTS rssd_ai_calls_account ON rssd_ai_calls ("accountId",at,id);
 -- How many days an organization keeps what its site services record of accounts and callers: the account.*, storage.*
 -- and compliance.* rows of rssd_audit, rssd_ai_usage, rssd_ai_refusals and rssd_ai_calls (rssd/site-records.cjs). No row
 -- means the owner has set no period, and then nothing of the first two is deleted.

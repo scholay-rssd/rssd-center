@@ -12,7 +12,7 @@
 // Where it differs from a site on the internet:
 // - It speaks plain HTTP, on loopback only. A browser keeps no `Secure` cookie from such an address, so a
 //   page's two cookies go out without `Secure` and without the `__Host-` in their names. A client sends none.
-// - /account/authorize/ is a plain page that stands in for the site's own: enough to register, sign in and agree.
+// - /account/authorize/ is a plain page that stands in for the site's own: enough to register, sign in and let a client in.
 // - Every caller has this machine's address, so the limits counted by network address are reached sooner.
 // - The model refuses a question for its content when it is told to: "#refuse-input" in a question turns it down before
 //   any answer, "#refuse-output" stops the answer after the first words. The site keeps compliance records, as a public one may.
@@ -126,9 +126,9 @@ async function show(){
  $('sign').hidden=check.signedIn;$('agree').hidden=!check.signedIn;
  if(check.signedIn){$('client').textContent=check.client.name;$('who').textContent=check.account.email||'（没有邮箱的账号）';}
 }
-const run=work=>work().catch(error=>say(error.message));
-$('sign').addEventListener('submit',event=>{event.preventDefault();const form=new FormData(event.target);run(async()=>{await call(event.submitter.value,{email:form.get('email'),password:form.get('password')});await show();});});
-$('yes').addEventListener('click',()=>run(async()=>{location.href=(await call('authorize',asked)).callback;}));
+const run=work=>work().catch(error=>say(error.message)),back=async()=>{location.href=(await call('authorize',asked)).callback;};
+$('sign').addEventListener('submit',event=>{event.preventDefault();const form=new FormData(event.target);run(async()=>{await call(event.submitter.value,{email:form.get('email'),password:form.get('password')});try{await back();}catch(error){await show();throw error;}});});
+$('yes').addEventListener('click',()=>run(back));
 $('other').addEventListener('click',()=>run(async()=>{await call('sign-out',{});await show();}));
 run(show);
 </script></html>`;

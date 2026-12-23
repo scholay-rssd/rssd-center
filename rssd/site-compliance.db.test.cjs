@@ -2,7 +2,7 @@
 // Needs a dedicated rssd_*test Postgres database (RSSD_TEST_DATABASE_URL or _FILE), as in CI. The model service is a double
 // that replays the shapes a refusal takes (content-refusal.cjs); no refused content is needed for that, and none is here.
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),{randomUUID}=require('node:crypto');
-const {open,setup,beside,refused,device,PASSWORD,NOW,DAY,HOUR}=require('./site-clients.test.fixture.cjs');
+const {open,setup,beside,prompt,refused,device,PASSWORD,NOW,DAY,HOUR}=require('./site-clients.test.fixture.cjs');
 const {SiteAi,REFUSED}=require('./site-ai.cjs'),{SiteRecords}=require('./site-records.cjs'),{SiteCompliance}=require('./site-compliance.cjs');
 let base;before(async()=>{base=await open();});after(async()=>{if(base)await base.close();});
 const rows=(sql,...args)=>base.db.$queryRawUnsafe(sql,...args);
@@ -16,6 +16,13 @@ const stream=(...parts)=>()=>new Response(parts.join(''),{headers:{'content-type
 const answers=stream(chunk('好'),chunk(null,'stop'),USAGE,DONE);
 const json=(value,status=200)=>()=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
 const read=async answer=>{let text='';for await(const part of answer.stream)text+=Buffer.from(part).toString('utf8');return text;};
+
+// An answer that says its first word, and the rest once it is told to.
+function paused(f){
+ let go;const wait=new Promise(resolve=>{go=resolve;}),text=part=>new TextEncoder().encode(part);
+ f.reply(()=>new Response(new ReadableStream({async start(controller){controller.enqueue(text(chunk('半')));await wait;controller.enqueue(text(chunk('句','stop')+DONE));controller.close();}}),{headers:{'content-type':'text/event-stream'}}));
+ return go;
+}
 
 // An organization with a site whose accounts, clients and AI are on, a period of 190 days, and compliance records on unless a test says otherwise.
 async function start({on=true,days=190,ai:given={},options={}}={}){
@@ -154,21 +161,112 @@ test('a refusal in the middle of a streamed answer ends it with the same code, a
 });
 
 test('a refusal sent as a whole answer with HTTP 200 is answered as a refusal, and an answer that never became whole as an error',async()=>{
- const f=await start(),user=await f.reader(),before=await user.remaining();
+ const f=await start(),user=await f.reader(),before=await user.remaining(),counted=async()=>(await rows('SELECT sum(requests)::integer AS n,sum("outputTokens")::integer AS words FROM rssd_ai_usage WHERE "siteId"=$1',f.siteId))[0];
  for(const [value,stage,answer] of [[INSPECTED('Output'),'output',''],[{choices:[{message:{content:'前半'},finish_reason:'content_filter'}],usage:{prompt_tokens:3,completion_tokens:4}},'output','前半']]){
   f.reply(json(value));await refused(user.ask({stream:false}),REFUSED.code,400);
   const row=(await f.refusals()).at(-1);assert.deepEqual([row.stage,row.question,row.answer],[stage,'问',answer]);
  }
- assert.equal(Number((await f.log()).at(-1).outputTokens),4);assert.equal((await f.refusals()).length,2);
+ // What the service counted for a refused answer it is paid for, and so it is in the site's own count.
+ assert.equal(Number((await f.log()).at(-1).outputTokens),4);assert.equal((await f.refusals()).length,2);assert.deepEqual(await counted(),{n:2,words:4});
  f.reply(json({object:'error'}));await refused(user.ask({stream:false}),'ai_upstream_error',502);
  f.reply(()=>new Response('{"choices":[{"mess',{headers:{'content-type':'application/json'}}));await refused(user.ask({stream:false}),'ai_upstream_error',502);
  f.reply(()=>new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{"choices"'));controller.error(Error('broke'));}}),{headers:{'content-type':'application/json'}}));await refused(user.ask({stream:false}),'ai_upstream_error',502);
- assert.deepEqual((await f.log()).slice(2).map(row=>[row.outcome,row.code]),[['failed','ai_upstream_error'],['interrupted','upstream_stopped'],['interrupted','upstream_stopped']]);
+ const pieces=(...sizes)=>()=>new Response(new ReadableStream({pull(controller){const size=sizes.shift();if(size===undefined)controller.close();else controller.enqueue(new Uint8Array(size).fill(97));}}),{headers:{'content-type':'application/json'}});
+ f.reply(pieces(8388608,1,5));await refused(user.ask({stream:false}),'ai_upstream_error',502);
+ assert.deepEqual((await f.log()).slice(2).map(row=>[row.outcome,row.code]),[['failed','ai_upstream_error'],['interrupted','upstream_stopped'],['interrupted','upstream_stopped'],['interrupted','too_large']]);
  assert.equal(await user.remaining(),before);assert.deepEqual(await f.reviews(),[]);assert.equal(f.ai.active,0);
  // A whole answer passes as it did: the caller's own word for the model, and nothing else changed.
  f.reply(json({id:'1',model:'fast',choices:[{message:{content:'整段'},finish_reason:'stop'}],usage:{prompt_tokens:1,completion_tokens:2}}));
  const answer=await user.ask({stream:false,model:'xsime-ai'});assert.equal(answer.contentType,'application/json');assert.deepEqual(JSON.parse(await read(answer)),{id:'1',model:'xsime-ai',choices:[{message:{content:'整段'},finish_reason:'stop'}],usage:{prompt_tokens:1,completion_tokens:2}});
- assert.equal((await f.reviews()).length,1);assert.equal((await rows('SELECT sum(requests)::integer AS n FROM rssd_ai_usage WHERE "siteId"=$1',f.siteId))[0].n,1);
+ assert.equal((await f.reviews()).length,1);assert.deepEqual(await counted(),{n:7,words:6});
+ // With the caller's own key a refusal gets the same code. Whatever else its service says passes on as it came, at any size.
+ const own={stream:false,api_key:'sk-own-key',base_url:'https://models.example/v1',model:'mine'},had=(await f.log()).length;
+ f.reply(json(INSPECTED('Output')));await refused(user.ask(own),REFUSED.code,400);const row=(await f.refusals()).at(-1);assert.deepEqual([row.ownKey,row.question,row.answer],[true,'','']);
+ for(const value of [{error:{message:'no such model'}},{choices:[{message:{content:'整段'}}]}]){f.reply(json(value));assert.deepEqual(JSON.parse(await read(await user.ask(own))),value);}
+ f.reply(()=>new Response('{"choices":[{"mess',{headers:{'content-type':'application/json'}}));await refused(user.ask(own),'ai_upstream_error',502);
+ f.reply(pieces(8388608,1,5));assert.equal((await read(await user.ask(own))).length,8388614);
+ assert.deepEqual((await f.log()).slice(had).map(row=>[row.outcome,row.code]),[['refused',REFUSED.code],['failed','ai_upstream_error'],['answered',null],['interrupted','upstream_stopped'],['interrupted','too_large']]);
+ assert.equal((await f.reviews()).length,1);assert.equal(f.ai.active,0);assert.equal(f.ai.flights.size,0);
+});
+
+test('five refusals a day use up nothing, and any more do, so that nobody fills the records for free',async()=>{
+ const f=await start(),user=await f.reader(),other=await f.reader(),[first,second]=[await f.visitor(),await f.visitor()],left=await user.remaining();
+ const refuse=async(who,times)=>{for(let i=0;i<times;i++){f.reply(i%2?json(INSPECTED('Input'),400):stream(line(INSPECTED('Input')),DONE));await who.ask().then(read,error=>assert.equal(error.code,REFUSED.code));}};
+ await refuse(user,5);assert.equal(await user.remaining(),left);
+ await refuse(user,3);assert.equal(await user.remaining(),left-3);assert.equal((await f.refusals()).length,8);
+ // Anybody else has five of their own. Visitors share theirs by address, since clearing cookies makes a new one.
+ await refuse(other,5);assert.equal(await other.remaining(),left);
+ await refuse(first,3);await refuse(second,2);assert.deepEqual([(await first.session()).remaining,(await second.session()).remaining],[100,100]);
+ await refuse(second,1);assert.deepEqual([(await first.session()).remaining,(await second.session()).remaining],[100,99]);
+ // Whatever else goes wrong is no refusal and costs nothing, however often.
+ f.reply(json({error:{message:'x'}},500));for(let i=0;i<7;i++)await refused(user.ask(),'ai_upstream_error',502);assert.equal(await user.remaining(),left-3);
+ // The next day it is five again.
+ f.advance(DAY);await user.client.refresh();await refuse(user,5);assert.equal(await user.remaining(),100);await refuse(user,1);assert.equal(await user.remaining(),99);
+});
+
+test('an answer is with the caller before it is written down, and a record or a count that fails changes nothing for the caller',async()=>{
+ const f=await start({ai:{keepSignedIn:true}}),user=await f.reader(),whole=json({choices:[{message:{content:'整段'},finish_reason:'stop'}]});
+ // While somebody holds the table of calls, the answer has come and its line has not.
+ f.reply(whole);const holder=await beside(base.pool);
+ try{
+  await holder.query('LOCK TABLE rssd_ai_calls IN EXCLUSIVE MODE');
+  const asking=user.ask({stream:false});assert(await prompt(asking),'The answer waits for its records');
+  const parts=(await asking).stream[Symbol.asyncIterator]();assert.match(Buffer.from((await parts.next()).value).toString(),/整段/);assert.equal(f.ai.active,0);
+  const rest=parts.next();await holder.blocked();assert.deepEqual(await f.log(),[]);await holder.end();assert.equal((await rest).done,true);
+ }finally{await holder.end();}
+ assert.deepEqual((await f.log()).map(row=>row.outcome),['answered']);
+ // An allowance that cannot be given back: the caller hears what happened to the request, and the records have it.
+ const give=f.services.giveBack,{error:real}=console,lines=[];f.services.giveBack=async()=>{throw Object.assign(Error('秘密'),{code:'P2024'});};console.error=(...args)=>{lines.push(args.map(String).join(' '));};
+ try{
+  f.reply(json(INSPECTED('Input'),400));await refused(user.ask(),REFUSED.code,400);
+  f.reply(stream(line(INSPECTED('Input')),DONE));assert.equal(await read(await user.ask()),line({error:REFUSED})+DONE);
+  f.reply(json({error:{message:'x'}},500));await refused(user.ask(),'ai_upstream_error',502);
+  f.reply(()=>{throw Error('connect refused');});await refused(user.ask(),'ai_upstream_unreachable',502);
+  f.reply(json({object:'error'}));await refused(user.ask({stream:false}),'ai_upstream_error',502);
+ }finally{f.services.giveBack=give;console.error=real;}
+ assert.deepEqual((await f.log()).slice(1).map(row=>row.outcome),['refused','refused','failed','failed','failed']);assert.equal((await f.refusals()).length,2);
+ assert.deepEqual(lines,Array(5).fill('RSSD site AI allowance was not given back: P2024'));assert.deepEqual([f.ai.active,f.ai.flights.size],[0,0]);
+});
+
+test('an error that an aggregator writes into a stream it had only kept open is told like any other',async()=>{
+ const f=await start(),user=await f.reader(),ping=': PING\n\n',bare=value=>JSON.stringify(value);
+ f.reply(stream(ping,ping,bare(INSPECTED('Input'))));assert.equal(await read(await user.ask()),ping+ping+line({error:REFUSED}));
+ f.reply(stream(ping,bare({error:{message:'server on fire',code:'x'}})));assert.equal(await read(await user.ask()),ping+bare({error:{message:'server on fire',code:'x'}}));
+ // In the messages format the caller is told as well.
+ f.reply(stream(ping,bare(INSPECTED('Input'))));const told=await read(await f.ai.chat(f.siteId,user.client.headers(),{},{max_tokens:9,stream:true,messages:[{role:'user',content:'问'}]},{format:'messages'}));
+ assert.deepEqual(JSON.parse(/event: error\ndata: (.*)/.exec(told)[1]).error.code,REFUSED.code);
+ assert.deepEqual((await f.log()).map(row=>row.outcome),['refused','failed','refused']);assert.deepEqual((await f.refusals()).map(row=>[row.stage,row.question]),[['input','问'],['input','问']]);
+ // As the text of an error, which one kind of service sends, it is told too, and with the switch off all of it is as it was.
+ const text={error:'Input data may contain inappropriate content.'};f.reply(json(text,400));await refused(user.ask(),REFUSED.code,400);
+ await f.turn(false);f.reply(json(text,400));await refused(user.ask(),'ai_request_rejected',400);
+ f.reply(stream(ping,bare(INSPECTED('Input'))));assert.equal(await read(await user.ask()),ping+bare(INSPECTED('Input')));assert.equal((await f.refusals()).length,3);
+});
+
+test('once the switch is off nothing more is written, not even of what was asked before',async()=>{
+ const f=await start({ai:{keepSignedIn:true}}),user=await f.reader(),visitor=await f.visitor();
+ for(const who of [user,visitor]){const go=paused(f),reading=read(await who.ask());await f.turn(false);go();assert.match(await reading,/句/);await f.turn(true);}
+ for(const table of TABLES)assert.deepEqual(await f.rows(table),[],table);
+ // One the service refuses at that moment, too. What the account lets the site keep is another matter.
+ f.reply(async()=>{await f.turn(false);return json(INSPECTED('Input'),400)();});await refused(user.ask(),REFUSED.code,400);
+ for(const table of TABLES)assert.deepEqual(await f.rows(table),[],table);assert.equal((await f.conversations()).length,1);
+});
+
+test('taking the agreement back also means the answer that is still coming',async()=>{
+ const f=await start(),user=await f.reader(),visitor=await f.visitor(),withdraw=async who=>JSON.parse(await read(await who.ask({conversation_consent:'withdrawn'}))),agreed={conversation_consent:'2'};
+ for(const who of [user,visitor]){
+  await read(await who.ask(agreed));assert.equal((await f.conversations()).length,1);
+  let go=paused(f),reading=read(await who.ask(agreed));assert.deepEqual(await withdraw(who),{conversations:'deleted'});go();await reading;assert.deepEqual(await f.conversations(),[]);
+  // Somebody else's stays, and so does what is asked after it.
+  const elsewhere=who===user?visitor:user;go=paused(f);reading=read(await who.ask(agreed));await withdraw(elsewhere);go();await reading;assert.equal((await f.conversations()).length,1);await withdraw(who);f.reply(answers);
+ }
+ // At the very moment it is written down: the account's row is held, the answer waits for it, and the agreement goes meanwhile.
+ const holder=await beside(base.pool);
+ try{
+  await holder.query('SELECT id FROM rssd_accounts WHERE id=$1 FOR UPDATE',user.accountId);const waiting=user.ask(agreed).then(read);await holder.blocked();
+  for(const flight of f.ai.flights)assert.equal(flight.caller,f.siteId+' account:'+user.accountId);
+  await withdraw(user);await holder.end();await waiting;
+ }finally{await holder.end();}
+ assert.deepEqual(await f.conversations(),[]);assert.equal(f.ai.flights.size,0);
 });
 
 test('the call log has one line for each request sent to a model: who, from where, how it went, and no word of it',async()=>{
@@ -183,13 +281,19 @@ test('the call log has one line for each request sent to a model: who, from wher
  const last=async()=>{const {outcome,code}=(await f.log()).at(-1);return [outcome,code];},open=(...parts)=>call=>new Response(new ReadableStream({start(controller){for(const part of parts)controller.enqueue(new TextEncoder().encode(part));call.signal.addEventListener('abort',()=>{try{controller.error(Error('aborted'));}catch{}});}}),{headers:{'content-type':'text/event-stream'}});
  f.reply(()=>{throw Error('connect refused');});await refused(user.ask(),'ai_upstream_unreachable',502);assert.deepEqual(await last(),['failed','ai_upstream_unreachable']);
  f.reply(stream(chunk('半'),line({error:{message:'server on fire'}}),DONE));await read(await user.ask());assert.deepEqual(await last(),['failed','ai_upstream_error']);
- f.reply(stream(chunk('半')));await read(await user.ask());assert.deepEqual(await last(),['interrupted','upstream_stopped']);
+ // An aggregator writes its last line after an answer that broke off, too.
+ for(const cut of [stream(chunk('半')),stream(chunk('半'),USAGE,DONE)]){f.reply(cut);await read(await user.ask());assert.deepEqual(await last(),['interrupted','upstream_stopped']);}
  f.reply(open(chunk('半')));await read(await user.ask());assert.deepEqual(await last(),['interrupted','upstream_silent']);
  {const gone=new AbortController(),answer=await user.ask({},{signal:gone.signal}),parts=answer.stream[Symbol.asyncIterator]();await parts.next();gone.abort();await parts.next().catch(()=>{});assert.deepEqual(await last(),['interrupted','caller_left']);}
  {const answer=await user.ask(),parts=answer.stream[Symbol.asyncIterator]();await parts.next();await parts.return();assert.deepEqual(await last(),['interrupted','caller_left']);}
  {const gone=new AbortController();f.reply(()=>{gone.abort();throw Error('aborted');});await assert.rejects(user.ask({},{signal:gone.signal}));assert.deepEqual(await last(),['interrupted','caller_left']);}
  // An answer that broke off after some words was seen, and is kept for review.
- assert.deepEqual((await f.reviews()).map(item=>item.answer),['好','好','半','半','半','半','半']);
+ assert.deepEqual((await f.reviews()).map(item=>item.answer),['好','好','半','半','半','半','半','半']);
+ // So is one of which only the thinking or a call of a tool had come, and one of which nothing had is not.
+ const piece=delta=>line({choices:[{delta,finish_reason:null}]}),seen=(await f.reviews()).length;
+ for(const delta of [{role:'assistant',content:null,reasoning_content:'想'},{tool_calls:[{index:0,id:'1',function:{name:'f',arguments:''}}]}]){f.reply(stream(piece(delta)));await read(await user.ask());}
+ assert.deepEqual((await f.reviews()).slice(seen).map(item=>[item.question,item.answer]),[['问',''],['问','']]);
+ f.reply(stream(piece({role:'assistant',content:''})));await read(await user.ask());assert.equal((await f.reviews()).length,seen+2);
  // A request that was never sent on is no call: out of the allowance, malformed, too many at once.
  const count=(await f.log()).length;f.reply(answers);await f.save({dailySignedIn:0});await refused(user.ask(),'ai_daily_limit',429);await refused(user.ask({messages:[]}),'ai_invalid_request',400);assert.equal((await f.log()).length,count);await f.save({});
  // The port is on record only where the proxy says one that can be.
@@ -264,11 +368,10 @@ test('an answer that is still coming when the account says no, or is deleted, le
  // With review copies and without: a copy waits for the account's row by itself, a conversation does so alone too.
  for(const on of [true,false]){
   const f=await start({on,ai:{keepSignedIn:true}}),user=await f.reader(),reviewed=async()=>(await f.reviews()).length;
-  const paused=()=>{let go;const wait=new Promise(resolve=>{go=resolve;});f.reply(()=>new Response(new ReadableStream({async start(controller){controller.enqueue(new TextEncoder().encode(chunk('半')));await wait;controller.enqueue(new TextEncoder().encode(chunk('句','stop')+DONE));controller.close();}}),{headers:{'content-type':'text/event-stream'}}));return go;};
-  let go=paused(),answer=await user.ask(),reading=read(answer);await user.improve(false);go();await reading;
+  let go=paused(f),answer=await user.ask(),reading=read(answer);await user.improve(false);go();await reading;
   assert.deepEqual(await f.conversations(),[]);assert.equal(await reviewed(),on?1:0);
   // Turned back on while one that began under the "no" is coming: that one is not kept.
-  go=paused();answer=await user.ask();reading=read(answer);await user.improve(true);go();await reading;assert.deepEqual(await f.conversations(),[]);
+  go=paused(f);answer=await user.ask();reading=read(answer);await user.improve(true);go();await reading;assert.deepEqual(await f.conversations(),[]);
   // While somebody holds the account to change it, an answer waits before it is kept, and then sees what was decided.
   f.reply(answers);const holder=await beside(base.pool);
   try{
@@ -278,7 +381,7 @@ test('an answer that is still coming when the account says no, or is deleted, le
   assert.deepEqual(await f.conversations(),[]);assert.equal(await reviewed(),on?3:0);await user.improve(true);
   // The account is deleted. That its answer cannot be kept is no failure, and nothing is said of one.
   const {error:real}=console,lines=[];console.error=(...args)=>{lines.push(args.join(' '));};
-  try{go=paused();answer=await user.ask();reading=read(answer);await f.accounts.deleteAccount(f.siteId,user.headers,user.cookies,{password:PASSWORD});go();await reading;}finally{console.error=real;}
+  try{go=paused(f);answer=await user.ask();reading=read(answer);await f.accounts.deleteAccount(f.siteId,user.headers,user.cookies,{password:PASSWORD});go();await reading;}finally{console.error=real;}
   assert.deepEqual(lines,[]);assert.deepEqual(await f.reviews(),[]);assert.deepEqual(await f.conversations(),[]);
   if(on)assert.equal((await f.log()).at(-1).accountId,user.accountId);
  }
@@ -330,6 +433,30 @@ test('the records are switched on only with a period of 183 days or more, which 
  assert.deepEqual((await f.trail('compliance.switch')).map(row=>[row.payload.siteId,row.payload.enabled]),[[f.siteId,true],[second.siteId,true],[f.siteId,false],[second.siteId,false],[f.siteId,true]]);
 });
 
+test('a period that is too short for the records, as an older image takes one, is not followed while a switch is on',async()=>{
+ const on=await start(),off=await start({on:false}),quiet=await on.site();
+ for(const f of [on,off]){
+  // The row as that image writes it, past the check.
+  await rows('UPDATE rssd_site_record_periods SET days=30 WHERE "orgId"=$1',f.owner.orgId);
+  for(const ago of [31,182,184]){
+   const at=new Date(f.now()-ago*DAY).toISOString();
+   for(const siteId of f===on?[f.siteId,quiet.siteId]:[f.siteId]){
+    await rows(`INSERT INTO rssd_ai_calls ("siteId",at,subject,"callerKind",ip,model,"ownKey",outcome,ms) VALUES ($1,$2::timestamptz,'x','visitor','203.0.113.7','fast',false,'answered',1)`,siteId,at);
+    await rows(`INSERT INTO rssd_ai_refusals ("siteId",at,subject,"callerKind",ip,model,"ownKey",stage,code,question,answer) VALUES ($1,$2::timestamptz,'x','visitor','203.0.113.7','fast',false,'input','x','问','')`,siteId,at);
+   }
+   await rows('INSERT INTO rssd_ai_usage ("siteId",day,subject,"signedIn",model,"ownKey",requests) VALUES ($1,$2,$3,false,$4,false,1)',f.siteId,at.slice(0,10),'x','fast');
+   await rows(`INSERT INTO rssd_audit ("orgId",id,actor,action,payload,"createdAt") VALUES ($1,$2,'account:x','account.old','{}'::jsonb,$3::timestamptz)`,f.owner.orgId,randomUUID(),at);
+  }
+  // What there is, as the owner's page tells it: that of the organization's own sites, and since when.
+  const {refusals,calls}=await f.records.overview(f.owner);assert.deepEqual([refusals,calls],Array(2).fill({count:f===on?6:3,oldest:new Date(f.now()-184*DAY).toISOString()}));
+  await f.records.sweep();
+ }
+ const left=async(f,siteId=f.siteId)=>Promise.all([['rssd_ai_calls','"siteId"',siteId],['rssd_ai_refusals','"siteId"',siteId],['rssd_ai_usage','"siteId"',siteId]].map(async([table,column,id])=>(await rows(`SELECT count(*)::integer AS n FROM ${table} WHERE ${column}=$1`,id))[0].n));
+ assert.deepEqual([...await left(on),(await on.trail('account.old')).length],[2,2,2,2]);
+ // A site of the same organization with its switch off, and an organization with none on, have the thirty days.
+ assert.deepEqual((await left(on,quiet.siteId)).slice(0,2),[0,0]);assert.deepEqual([...await left(off),(await off.trail('account.old')).length],[0,0,0,0]);
+});
+
 test('a period cannot be shortened at the moment a site is switched on',async()=>{
  for(const days of [30,null]){
   const f=await start({on:false}),holder=await beside(base.pool);
@@ -378,18 +505,23 @@ test('a list is asked for by account and by the site\'s days, a page at a time, 
  const asks=async(who,question)=>{await who.client.refresh();return refused(who.ask({messages:[{role:'user',content:question}]}),REFUSED.code,400);};
  await asks(user,'十四日');f.advance(12*HOUR-1);await asks(other,'十四日末');f.advance(1);await asks(user,'十五日');f.advance(DAY);await asks(user,'十六日');
  const list=async(query,name='refusals')=>(await f.compliance.list(f.owner,f.siteId,name,query)).items.map(item=>new Date(item.at).toISOString()),size=async query=>(await list(query)).length;
- assert.equal(await size({}),4);assert.equal(await size({account:user.accountId}),3);assert.equal(await size({account:' '+other.email.toUpperCase()+' '}),1);assert.equal(await size({account:'nobody@mail.example'}),0);assert.equal(await size({account:'someone'}),0);
+ assert.equal(await size({}),4);assert.equal(await size({account:user.accountId}),3);assert.equal(await size({account:' '+other.email.toUpperCase()+' '}),1);assert.equal(await size({account:'nobody@mail.example'}),0);assert.equal(await size({account:user.accountId.toUpperCase()}),0);assert.equal(await size({account:'someone'}),0);
  assert.deepEqual(await list({from:'2026-12-15',to:'2026-12-15'}),['2026-12-14T16:00:00.000Z']);assert.equal(await size({to:'2026-12-14'}),2);assert.equal(await size({from:'2026-12-15'}),2);assert.equal(await size({from:'2026-12-14',to:'2026-12-16',account:user.accountId}),3);assert.equal((await list({account:other.accountId,to:'2026-12-14'},'calls')).length,1);
- for(const query of [{from:'2026-13-01'},{to:'2026-02-30'},{from:'yesterday'},{limit:0},{limit:201},{before:'x'},{account:'x'.repeat(300)}])await assert.rejects(f.compliance.list(f.owner,f.siteId,'refusals',query),{status:400},JSON.stringify(query));
+ for(const query of [{from:'2026-13-01'},{to:'2026-02-30'},{from:'yesterday'},{from:'0000-01-01'},{to:'0001-01-01'},{to:'1999-12-31'},{limit:0},{limit:201},{before:'x'},{before:''},{before:'5'},{before:'1.2.3'},{before:'-1.2'},{before:'99999999999999999.1'},{before:'1.99999999999999999'},{account:'x'.repeat(300)}])await assert.rejects(f.compliance.list(f.owner,f.siteId,'refusals',query),{status:400},JSON.stringify(query));
  // Pages of two, the newest first.
- const first=await f.compliance.list(f.owner,f.siteId,'refusals',{limit:'2'}),second=await f.compliance.list(f.owner,f.siteId,'refusals',{limit:2,before:String(first.next)});
- assert.deepEqual([...first.items,...second.items].map(item=>item.id),(await f.refusals()).map(row=>Number(row.id)).reverse());assert.equal(second.next,null);
+ const paged=async(name,limit)=>{const items=[];for(let before;;){const page=await f.compliance.list(f.owner,f.siteId,name,{limit,...(before?{before}:{})});assert(page.items.length<=limit);items.push(...page.items);if(!page.next)return items;assert.equal(typeof page.next,'string');before=page.next;}};
+ assert.deepEqual((await paged('refusals','2')).map(item=>item.id),(await f.refusals()).map(row=>Number(row.id)).reverse());
+ // By the time of the request, not by when it was written down: a long answer is written after a later short one. Several can have come at one time.
+ for(const at of ['2026-12-10T00:00:00Z','2026-12-14T04:00:00Z','2026-12-14T04:00:00Z','2026-12-30T00:00:00Z'])await rows(`INSERT INTO rssd_ai_calls ("siteId",at,subject,"callerKind",ip,model,"ownKey",outcome,ms) VALUES ($1,$2::timestamptz,'x','visitor','203.0.113.7','fast',false,'answered',1)`,f.siteId,at);
+ const sorted=(await f.log()).map(row=>[new Date(row.at).getTime(),Number(row.id)]).sort((a,b)=>b[0]-a[0]||b[1]-a[1]);
+ for(const limit of [1,2,3,200])assert.deepEqual((await paged('calls',limit)).map(item=>[Date.parse(item.at),item.id]),sorted,String(limit));
  // The export has the words, the oldest first, and says who took what.
  const whole=await f.compliance.export(f.owner,f.siteId,{from:'2026-12-14',to:'2026-12-15'});assert.deepEqual(whole.items.map(item=>item.question),['十四日','十四日末','十五日']);assert.equal(whole.next,null);
  const single=await f.compliance.export(f.owner,f.siteId,{id:whole.items[1].id});assert.deepEqual(single.items.map(item=>[item.question,item.account.email]),[['十四日末',other.email]]);
  assert.deepEqual((await f.compliance.export(f.owner,f.siteId,{from:'2026-12-14',to:'2026-12-16',account:other.accountId})).items.length,1);assert.deepEqual((await f.compliance.export(f.owner,f.siteId,{from:'2026-11-01',to:'2026-11-02'})).items,[]);
- assert.deepEqual((await f.trail('compliance.export')).map(row=>[row.payload.count,row.payload.first,row.payload.last]),[[3,whole.items[0].id,whole.items[2].id],[1,whole.items[1].id,whole.items[1].id],[1,whole.items[1].id,whole.items[1].id]]);
- for(const input of [undefined,{},{from:'2026-12-14'},{to:'2026-12-14'},{id:'1'},{id:0},{from:'x',to:'y'},{from:'2026-12-14',to:'2026-12-15',limit:5}])await assert.rejects(async()=>f.compliance.export(f.owner,f.siteId,input),{status:400},JSON.stringify(input));
+ // Which ones, by their numbers, and not those of others that lie between them.
+ assert.deepEqual((await f.trail('compliance.export')).map(row=>row.payload),[whole.items.map(item=>item.id),[whole.items[1].id],[whole.items[1].id]].map(ids=>({siteId:f.siteId,record:'refusal',count:ids.length,ids})));
+ for(const input of [undefined,{},{from:'2026-12-14'},{to:'2026-12-14'},{id:'1'},{id:0},{from:'x',to:'y'},{from:'2026-12-14',to:'2026-12-15',limit:5},{from:'2026-12-14',to:'2026-12-15',after:7}])await assert.rejects(async()=>f.compliance.export(f.owner,f.siteId,input),{status:400},JSON.stringify(input));
  await refused(f.compliance.export(f.owner,f.siteId,{id:99999999}),'not_found',404);
  // More than a hundred come in several calls, none twice and none missing.
  for(let copies=0;copies<250;copies++)await rows(`INSERT INTO rssd_ai_refusals ("siteId",at,subject,"callerKind",ip,model,"ownKey",stage,code,question,answer) VALUES ($1,$2::timestamptz,'x','visitor','203.0.113.7','fast',false,'input','x',$3,'')`,f.siteId,'2026-12-20T00:00:00Z',String(copies));

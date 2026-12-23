@@ -29,7 +29,7 @@ class SiteRecords{
  async overview(ctx){
   admin(ctx);
   const written=table=>one(this.db,`SELECT (SELECT count(*) FROM (SELECT 1 FROM ${table} r JOIN rssd_site_access a ON a."siteId"=r."siteId" WHERE a."orgId"=$1 LIMIT ${COUNTED}) counted)::integer AS count,
-   (SELECT min(r.at) FROM ${table} r JOIN rssd_site_access a ON a."siteId"=r."siteId" WHERE a."orgId"=$1) AS oldest`,ctx.orgId);
+   (SELECT min(o.at) FROM rssd_site_access a CROSS JOIN LATERAL (SELECT r.at FROM ${table} r WHERE r."siteId"=a."siteId" ORDER BY r.at LIMIT 1) o WHERE a."orgId"=$1) AS oldest`,ctx.orgId);
   const [period,audit,usage,refusals,calls,least]=await Promise.all([
    one(this.db,'SELECT days FROM rssd_site_record_periods WHERE "orgId"=$1',ctx.orgId),
    one(this.db,`SELECT count(*)::integer AS count,min("createdAt") AS oldest FROM rssd_audit WHERE "orgId"=$1 AND ${OURS}`,ctx.orgId),
@@ -59,14 +59,17 @@ class SiteRecords{
  // most once an hour. A count goes by its day, which is the site's own calendar day.
  async sweep(){
   const now=this.services.now();if(this.sweptAt&&now-this.sweptAt<HOUR)return;this.sweptAt=now;
-  for(const {orgId,days} of await q(this.db,'SELECT "orgId",days FROM rssd_site_record_periods')){
+  // An image from before compliance records lets the owner set a period that is too short for a site with them. It is not followed.
+  for(const {orgId,days} of await q(this.db,`SELECT p."orgId",CASE WHEN EXISTS (SELECT 1 FROM rssd_site_access a WHERE a."orgId"=p."orgId" AND a.compliance) THEN GREATEST(p.days,$1::integer) ELSE p.days END AS days
+   FROM rssd_site_record_periods p`,LEAST_WITH_COMPLIANCE)){
    const before=new Date(now-days*DAY).toISOString();
    await x(this.db,`DELETE FROM rssd_audit WHERE "orgId"=$1 AND "createdAt"<$2::timestamptz AND ${OURS}`,orgId,before);
    await x(this.db,'DELETE FROM rssd_ai_usage WHERE "siteId" IN (SELECT "siteId" FROM rssd_site_access WHERE "orgId"=$1) AND day<$2',orgId,before.slice(0,10));
   }
   // What a site kept while its compliance records were on does not stay for good where the period was taken back since.
   for(const table of ['rssd_ai_refusals','rssd_ai_calls'])await x(this.db,`DELETE FROM ${table} r USING rssd_site_access a LEFT JOIN rssd_site_record_periods p ON p."orgId"=a."orgId"
-   WHERE a."siteId"=r."siteId" AND r.at<$1::timestamptz-make_interval(days=>COALESCE(p.days,$2::integer))`,new Date(now).toISOString(),SUGGESTED);
+   WHERE a."siteId"=r."siteId" AND r.at<$1::timestamptz-make_interval(days=>GREATEST(COALESCE(p.days,$2::integer),CASE WHEN a.compliance THEN $3::integer ELSE 0 END))`,
+   new Date(now).toISOString(),SUGGESTED,LEAST_WITH_COMPLIANCE);
  }
 }
 module.exports={SiteRecords,inTurn,LEAST_WITH_COMPLIANCE};

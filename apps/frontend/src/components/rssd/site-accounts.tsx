@@ -23,7 +23,8 @@ const platforms: Row = { linuxdo: 'LINUX DO' };
 const identityText = (list?: Row[]) => (list || []).map(item => `${platforms[item.platform] || item.platform}：${item.label}`).join('、');
 // An account that came in through a platform may have no address: it is named by who it is there.
 const nameOf = (account: Row) => account.email || identityText(account.identities) || account.id;
-export const when = (value?: string | null) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—');
+/** A time by the owner's own clock, or by that of a place such as Asia/Shanghai. */
+export const when = (value?: string | null, timeZone?: string) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false, timeZone }) : '—');
 const memberText = (held?: Row) => (!held ? '不是会员' : !held.live ? `会员已于 ${when(held.until)} 到期` : held.until ? `会员，到 ${when(held.until)} 为止` : '会员，长期有效');
 
 function AccountDrawer({ api, site, registry, pools, mail, onClose, onSaved }: { api: RssdApi; site: Row; registry: Row[]; pools: Row[]; mail: boolean; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {

@@ -52,6 +52,12 @@ test('with a period, what is older goes, and only what the site services recorde
  assert((await f.actions()).includes('account.revoke'));
 });
 
+test('there can be very many calls, and they are counted only so far',async()=>{
+ const f=await start(),add=(from,to)=>rows(`INSERT INTO rssd_ai_calls ("siteId",at,subject,"callerKind",ip,model,"ownKey",outcome,ms) SELECT $1,$2::timestamptz+make_interval(secs=>i),'x','visitor','203.0.113.7','fast',false,'answered',1 FROM generate_series($3::integer,$4::integer) i`,
+  f.siteId,new Date(NOW-DAY).toISOString(),from,to),calls=async()=>(await f.records.overview(f.owner)).calls,oldest=new Date(NOW-DAY).toISOString();
+ await add(0,9);assert.deepEqual(await calls(),{count:10,oldest});await add(10,100009);assert.deepEqual(await calls(),{count:100000,oldest});
+});
+
 test('only the owner sets the period, and it is a whole number of days from 30 to 3650',async()=>{
  const f=await start();
  for(const input of [undefined,null,[],{},{days:'190'},{days:29},{days:3651},{days:190.5},{days:0}])await assert.rejects(async()=>f.records.save(f.owner,input),{status:400});

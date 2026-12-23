@@ -256,7 +256,7 @@ function Records({ api, records, onSaved }: { api: RssdApi; records: Row; onSave
     <h3>记录的保存期限</h3>
     <p>账号的操作记录（注册、登录、发放会员、添加和移除设备、注销等）、AI 用量计数，以及打开了合规记录的站点的拒答记录和调用日志。账号注销以后它们还在，到期才删。审核副本不按这个期限，固定留 30 天。</p>
     <p className="cp-muted">现有操作记录 {amount(records.audit)}；用量计数 {amount(records.usage, records.usage.oldest + 'T00:00')}；拒答记录 {amount(records.refusals)}；调用日志 {amount(records.calls)}。</p>
-    {!running && <p className="cp-notice">还没有定期限，现在一条都不删。</p>}
+    {!running && <p className="cp-notice">还没有定期限：操作记录和用量计数现在一条都不删，拒答记录和调用日志留 {records.suggested} 天。</p>}
     {needed && <p className="cp-muted">有站点打开了合规记录，期限不能少于 {least} 天，也不能停止清理。</p>}
     {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
     <label>保存天数<input name="days" type="number" required min={least} max={3650} step={1} defaultValue={records.days ?? records.suggested} key={String(records.days)} onChange={() => setAsked(false)} /><small>超过这个天数的永久删除，每小时清理一次。加密备份里的最多再留 8 周。</small></label>

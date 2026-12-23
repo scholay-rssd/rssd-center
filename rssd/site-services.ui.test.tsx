@@ -238,7 +238,7 @@ test('how long records are kept is one setting: nothing is deleted before the ow
  render(<SiteServices api={api} registry={registry}/>);
  const form=await screen.findByRole('form',{name:'记录的保存期限'}),days=()=>within(form).getByLabelText(/^保存天数/) as HTMLInputElement;
  // The number is filled in and nothing has been sent: opening the page starts no deleting.
- expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(days().value).toBe('190');
+ expect(within(form).getByText('还没有定期限：操作记录和用量计数现在一条都不删，拒答记录和调用日志留 190 天。')).toBeTruthy();expect(days().value).toBe('190');
  const day=(value:string)=>new Date(value).toLocaleDateString('zh-CN');
  // The Center stops counting calls at a hundred thousand, and the page does not pass that off as the number.
  expect(form.textContent).toContain(`现有操作记录 1,280 条，最早的是 ${day('2026-12-14T04:00:00.000Z')}；用量计数 0 条；拒答记录 2 条，最早的是 ${day('2026-12-20T04:00:00.000Z')}；调用日志 100,000 条以上，最早的是 ${day('2026-12-15T04:00:00.000Z')}。`);
@@ -250,12 +250,12 @@ test('how long records are kept is one setting: nothing is deleted before the ow
  fireEvent.change(days(),{target:{value:'200'}});expect(within(form).queryByRole('alert')).toBeNull();
  press('保存并开始清理');expect(sent()).toEqual([]);press('确认删除更早的记录');
  await screen.findByText('记录保存 200 天，更早的会在几分钟内删除');expect(sent()).toEqual([{days:200}]);
- expect(within(form).queryByText('还没有定期限，现在一条都不删。')).toBeNull();expect(within(form).queryByRole('alert')).toBeNull();expect(days().value).toBe('200');
+ expect(within(form).queryByText('还没有定期限：操作记录和用量计数现在一条都不删，拒答记录和调用日志留 190 天。')).toBeNull();expect(within(form).queryByRole('alert')).toBeNull();expect(days().value).toBe('200');
  // A shorter one is asked about too, a longer one is not.
  fireEvent.change(days(),{target:{value:'199'}});press('保存期限');expect(within(form).getByRole('alert').textContent).toMatch(warning);expect(sent()).toEqual([{days:200}]);
  fireEvent.change(days(),{target:{value:'365'}});press('保存期限');await screen.findByText('记录保存 365 天，更早的会在几分钟内删除');expect(sent()).toEqual([{days:200},{days:365}]);
  press('停止清理');await screen.findByText('记录不再清理');expect(sent().at(-1)).toEqual({days:null});
- expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(days().value).toBe('190');
+ expect(within(form).getByText('还没有定期限：操作记录和用量计数现在一条都不删，拒答记录和调用日志留 190 天。')).toBeTruthy();expect(days().value).toBe('190');
  // What the form says comes with the answer to the save. It does not hang on reading the page again.
  expect(calls.filter(([path])=>path==='/site-services')).toHaveLength(1);
 });
@@ -269,7 +269,7 @@ test('a period that could not be saved leaves the form as it was, with the reaso
  expect(form.textContent).toContain(`用量计数 912 条，最早的是 ${new Date(2026,11,14).toLocaleDateString('zh-CN')}；`);
  fireEvent.click(within(form).getByRole('button',{name:'保存并开始清理'}));fireEvent.click(within(form).getByRole('button',{name:'确认删除更早的记录'}));
  await waitFor(()=>expect(within(form).getByRole('alert').textContent).toBe('Network down'));
- expect(within(form).getByText('还没有定期限，现在一条都不删。')).toBeTruthy();expect(within(form).getByRole('button',{name:'保存并开始清理'})).toBeTruthy();
+ expect(within(form).getByText('还没有定期限：操作记录和用量计数现在一条都不删，拒答记录和调用日志留 190 天。')).toBeTruthy();expect(within(form).getByRole('button',{name:'保存并开始清理'})).toBeTruthy();
 });
 
 test('a refusal to switch storage on is shown in the form, which stays open',async()=>{

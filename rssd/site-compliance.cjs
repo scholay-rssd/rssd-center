@@ -34,8 +34,22 @@ function row(list,item){
   ...rest,...(list.fields.includes('inputTokens')?{inputTokens:number(rest.inputTokens),outputTokens:number(rest.outputTokens)}:{})};
 }
 function calendarDay(value,label){
- if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||new Date(value+'T00:00:00Z').toJSON()?.slice(0,10)!==value)p.fail(label+' is a day, YYYY-MM-DD',400,'invalid_request');
+ if(typeof value!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(value)||new Date(value+'T00:00:00Z').toJSON()?.slice(0,10)!==value)p.fail(label+' is a day, YYYY-MM-DD',400,'invalid_request');
  return value;
+}
+// Where a page of a list ends, for the next one to go on from: the time and the number of its last row.
+const place=item=>Date.parse(item.at)+'.'+item.id;
+function beyond(where,given,label,sign){
+ const [,at,id]=/^(\d{1,14})\.(\d{1,15})$/.exec(typeof given==='string'?given:'')||p.fail(label+' is what the page before gave as next',400,'invalid_request');
+ where.all.push(`(r.at,r.id)${sign}(${where.value(new Date(Number(at)).toISOString())}::timestamptz,${where.value(Number(id))}::bigint)`);
+}
+// Writes one row, {column: value} with the site first, unless the site's switch was turned off since the request
+// came: an answer can take minutes.
+const TYPES={at:'timestamptz',port:'integer',ownKey:'boolean',inputTokens:'bigint',outputTokens:'bigint',ms:'integer'};
+function write(db,table,values){
+ const names=Object.keys(values);
+ return x(db,`INSERT INTO ${table} (${names.map(name=>`"${name}"`).join(',')}) SELECT ${names.map((name,index)=>`$${index+1}::${TYPES[name]??'text'}`).join(',')}
+  FROM rssd_site_access WHERE "siteId"=$1 AND compliance`,...Object.values(values));
 }
 
 class SiteCompliance{
@@ -68,17 +82,15 @@ class SiteCompliance{
  // the words. `c` and `who` are the relay's own (site-ai.cjs). It never throws: an answer that was given is not taken
  // back because it could not be written down.
  async note(c,who,{at,model,ownKey,source,outcome,code=null,usage=null,refusal=null,question='',answer=''}){
-  const account=who.account?.id??null,from=[c.siteId,new Date(at).toISOString(),account,account?null:c.hash('usage:'+who.subject),who.kind,who.account?.clientId??null,c.clientIp,c.clientPort,storable(model),ownKey,source];
-  const insert=async(what,sql,...values)=>{try{await x(this.db,sql,...from,...values);}catch(error){console.error(`RSSD site AI ${what} was not recorded:`,reason(error));}};
-  if(refusal)await insert('refusal',`INSERT INTO rssd_ai_refusals ("siteId",at,"accountId",subject,"callerKind",client,ip,port,model,"ownKey",source,stage,code,question,answer)
-   VALUES ($1,$2::timestamptz,$3::text,$4::text,$5,$6::text,$7,$8::integer,$9,$10,$11::text,$12,$13,$14,$15)`,refusal.stage,storable(refusal.code),ownKey?'':storable(question),ownKey?'':storable(answer));
-  await insert('call',`INSERT INTO rssd_ai_calls ("siteId",at,"accountId",subject,"callerKind",client,ip,port,model,"ownKey",source,outcome,code,"inputTokens","outputTokens",ms)
-   VALUES ($1,$2::timestamptz,$3::text,$4::text,$5,$6::text,$7,$8::integer,$9,$10,$11::text,$12,$13::text,$14::bigint,$15::bigint,$16)`,outcome,code,usage?.input??null,usage?.output??null,Math.max(0,Math.round(this.services.now()-at)));
+  const accountId=who.account?.id??null,call={siteId:c.siteId,at:new Date(at).toISOString(),accountId,subject:accountId?null:c.hash('usage:'+who.subject),callerKind:who.kind,client:who.account?.clientId??null,
+   ip:c.clientIp,port:c.clientPort,model:storable(model),ownKey,source},words=text=>ownKey?'':storable(text);
+  const add=async(what,table,more)=>{try{await write(this.db,table,{...call,...more});}catch(error){console.error(`RSSD site AI ${what} was not recorded:`,reason(error));}};
+  if(refusal)await add('refusal','rssd_ai_refusals',{stage:refusal.stage,code:storable(refusal.code),question:words(question),answer:words(answer)});
+  await add('call','rssd_ai_calls',{outcome,code,inputTokens:usage?.input??null,outputTokens:usage?.output??null,ms:Math.max(0,Math.round(this.services.now()-at))});
  }
  // The copy for security review. For a caller who is signed in, `db` is a transaction that holds the account's row.
  async review(db,c,who,{at,model,question,answer}){
-  await x(db,`INSERT INTO rssd_ai_reviews ("siteId",at,subject,"accountId","callerKind",client,model,question,answer) VALUES ($1,$2::timestamptz,$3,$4::text,$5,$6::text,$7,$8,$9)`,
-   c.siteId,new Date(at).toISOString(),c.hash('usage:'+who.subject),who.account?.id??null,who.kind,who.account?.clientId??null,model,question,answer);
+  await write(db,'rssd_ai_reviews',{siteId:c.siteId,at:new Date(at).toISOString(),subject:c.hash('usage:'+who.subject),accountId:who.account?.id??null,callerKind:who.kind,client:who.account?.clientId??null,model,question,answer});
  }
  // Deletes the review copies whose 30 days are over, whether or not the site still keeps any. The backend's timer
  // calls here each minute, and it looks at most once an hour. Refusals and calls go with the other records (site-records.cjs).
@@ -95,8 +107,9 @@ class SiteCompliance{
  async where(ctx,siteId,{account,from,to}={}){
   const {timezone}=await this.site(ctx,siteId),values=[siteId,ctx.orgId],all=['r."siteId"=$1'],value=item=>'$'+values.push(item);
   if(account!==undefined&&account!==''){
-   const name=p.text(account,'account',254).trim();
-   all.push(name.includes('@')?`r."accountId" IN (SELECT id FROM rssd_accounts WHERE "orgId"=$2 AND email=${value(name.toLowerCase())})`:`r."accountId"=${value(name)}`);
+   // One address can stand for an account in each of the organization's pools.
+   const name=p.text(account,'account',254).trim(),ids=name.includes('@')?(await q(this.db,'SELECT id FROM rssd_accounts WHERE "orgId"=$1 AND email=$2',ctx.orgId,name.toLowerCase())).map(found=>found.id):[name];
+   all.push(`r."accountId"=ANY(${value(ids)}::text[])`);
   }
   if(from!==undefined&&from!=='')all.push(`r.at>=${value(new Date(this.services.dayStarts(timezone,calendarDay(from,'from'))).toISOString())}::timestamptz`);
   if(to!==undefined&&to!=='')all.push(`r.at<${value(new Date(this.services.dayStarts(timezone,new Date(Date.parse(calendarDay(to,'to')+'T00:00:00Z')+DAY).toISOString().slice(0,10))).toISOString())}::timestamptz`);
@@ -105,17 +118,17 @@ class SiteCompliance{
  async rows(list,{all,values,value},{words=false,oldest=false,limit}){
   // A copy whose time is up is not given, even before the timer gets to it.
   if(list===LISTS.reviews)all.push(`r.at>=${value(this.until())}::timestamptz`);
-  const columns=[...list.fields.map(name=>`r."${name}"`),...(list.words?words?['r.question','r.answer']:['length(r.question) AS "questionChars"','length(r.answer) AS "answerChars"']:[])];
+  const order=oldest?'ASC':'DESC',columns=[...list.fields.map(name=>`r."${name}"`),...(list.words?words?['r.question','r.answer']:['length(r.question) AS "questionChars"','length(r.answer) AS "answerChars"']:[])];
   return (await q(this.db,`SELECT r.id,r.at,r."accountId",r.subject,r."callerKind",r.client,a.email,a.status,
    (SELECT i.label FROM rssd_account_identities i WHERE i."accountId"=a.id ORDER BY i.platform LIMIT 1) AS label,${columns.join(',')}
-   FROM ${list.table} r LEFT JOIN rssd_accounts a ON a.id=r."accountId" AND a."orgId"=$2 WHERE ${all.join(' AND ')} ORDER BY r.id ${oldest?'ASC':'DESC'} LIMIT ${value(limit)}::bigint`,...values)).map(item=>row(list,item));
+   FROM ${list.table} r LEFT JOIN rssd_accounts a ON a.id=r."accountId" AND a."orgId"=$2 WHERE ${all.join(' AND ')} ORDER BY r.at ${order},r.id ${order} LIMIT ${value(limit)}::bigint`,...values)).map(item=>row(list,item));
  }
  // A page of one list, the newest first and without a word of any question or answer: those are read one at a time.
  async list(ctx,siteId,name,{before,limit=PAGE,...query}={}){
   admin(ctx);const list=LISTS[name],size=p.integer(Number(limit),'limit',1,200),where=await this.where(ctx,siteId,query);
-  if(before!==undefined)where.all.push(`r.id<${where.value(p.integer(Number(before),'before',1,Number.MAX_SAFE_INTEGER))}::bigint`);
+  if(before!==undefined)beyond(where,before,'before','<');
   const items=await this.rows(list,where,{limit:size+1}),more=items.length>size;
-  return {siteId,items:items.slice(0,size),next:more?items[size-1].id:null,...(name==='reviews'?{keptDays:REVIEW_DAYS}:{})};
+  return {siteId,items:items.slice(0,size),next:more?place(items[size-1]):null,...(name==='reviews'?{keptDays:REVIEW_DAYS}:{})};
  }
  // One refusal or one review copy with its words. Who read which is on record before the words are given.
  async open(ctx,siteId,name,id){
@@ -127,18 +140,19 @@ class SiteCompliance{
   return {siteId,item};
  }
  // Refusals with their words, for the owner to hand over: one by its id, or those of some days, the oldest first and
- // a hundred at a time. `next` is the `after` of the following call, or null at the end. Each call is on record.
+ // a hundred at a time. `next` is the `after` of the following call, or null at the end. Each call is on record, with
+ // the number of every refusal it gave.
  async export(ctx,siteId,input){
   admin(ctx);p.object(input,'export');
   if(Object.keys(input).some(key=>!['id','from','to','account','after'].includes(key)))p.fail('Unknown export field',400,'invalid_request');
   const {id,after,...query}=input,where=await this.where(ctx,siteId,query);
   if(id===undefined&&(!query.from||!query.to))p.fail('Name one record, or the first and the last day',400,'invalid_request');
   if(id!==undefined)where.all.push(`r.id=${where.value(p.integer(id,'id',1,Number.MAX_SAFE_INTEGER))}::bigint`);
-  if(after!==undefined)where.all.push(`r.id>${where.value(p.integer(after,'after',1,Number.MAX_SAFE_INTEGER))}::bigint`);
+  if(after!==undefined)beyond(where,after,'after','>');
   const found=await this.rows(LISTS.refusals,where,{words:true,oldest:true,limit:EXPORTED+1}),items=found.slice(0,EXPORTED);
   if(id!==undefined&&!items.length)p.fail('Record not found',404,'not_found');
-  if(items.length)await this.audit(ctx,'compliance.export',{siteId,record:'refusal',count:items.length,first:items[0].id,last:items.at(-1).id});
-  return {siteId,items,next:found.length>EXPORTED?items.at(-1).id:null};
+  if(items.length)await this.audit(ctx,'compliance.export',{siteId,record:'refusal',count:items.length,ids:items.map(item=>item.id)});
+  return {siteId,items,next:found.length>EXPORTED?place(items.at(-1)):null};
  }
 }
 module.exports={SiteCompliance,REVIEW_DAYS,storable,reason};

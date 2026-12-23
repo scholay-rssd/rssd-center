@@ -14,18 +14,22 @@
 // - In a stream that has begun new-api passes each `data:` line on as it came. The documentation does not show what a
 //   refusal looks like there, so an error object in any piece is read like the one of an HTTP answer.
 // - new-api checks words itself, where its owner has set that up: `sensitive_words_detected`, which comes with HTTP
-//   500, and in later versions plugins that turn away a request or an answer (`request_rejected`, `response_rejected`).
+//   500. In later versions plugins turn away a request or an answer (`request_rejected`, `response_rejected`), for
+//   whatever reason their owner likes. The two it comes with that look at the words say so at the end of the message:
+//   the filter with `(code: request_filtered)`, the moderation with `(code: moderation.flagged)`.
 //   `prompt_blocked` is what it makes of a provider's own block, and an answer that a filter stopped ends with the finish reason `content_filter`.
 //
 // Not refusals, though they sound like it: `InvalidParameter.DataInspection` (a picture could not be fetched to be
-// checked), and the check itself being slow, busy or down (`throttling.`, `timeout.`, `internal_error.data_inspection`).
+// checked), the check itself being slow, busy or down (`throttling.`, `timeout.`, `internal_error.data_inspection`),
+// and an error about something else that quotes the request, whatever stands in the quotation.
 
 // Codes that are about content, without case, dashes and underscores, and which side each is about. null: its message says.
 const CODES={datainspectionfailed:null,faqruleblocked:null,customroleblocked:null,ipinfringementsuspect:'input',
  sensitivewordsdetected:'input',promptblocked:'input',contentfilter:'input'};
-// Codes any service could use for something else. They count only from new-api itself.
-const PLUGIN={requestrejected:'input',responserejected:'output'};
-const MESSAGE=/may contain inappropriate content|blocked by faq rule|suspected of being involved in IP infringement|does not comply with green network verification|rejected the input image before model inference/i;
+// new-api's own codes for what a plugin turned away, and how its message ends when that was for the content.
+const PLUGIN={requestrejected:'input',responserejected:'output'},PLUGIN_SAID=/\(code: (?:request_filtered|moderation\.flagged)\)/;
+// The service's own sentence, and not one it quotes: no quotation mark comes before it.
+const MESSAGE=/^[^'"`“‘「]*(?:may contain inappropriate content|blocked by faq rule|suspected of being involved in IP infringement|does not comply with green network verification|rejected the input image before model inference)/i;
 const text=value=>typeof value==='string'?value:'';
 const plain=code=>code.toLowerCase().replace(/[-_]/g,'');
 const stageOf=message=>/input or output/i.test(message)?'unknown':/\boutput\b/i.test(message)?'output':/\binput\b|\bimage content\b/i.test(message)?'input':'unknown';
@@ -34,7 +38,7 @@ const stageOf=message=>/input or output/i.test(message)?'unknown':/\boutput\b/i.
 function refusalOf(error){
  const code=text(error?.code),type=text(error?.type),message=text(error?.message);
  for(const name of [code,type]){
-  const known=Object.hasOwn(CODES,plain(name))?CODES:plain(type)==='newapierror'&&Object.hasOwn(PLUGIN,plain(name))?PLUGIN:null;
+  const known=Object.hasOwn(CODES,plain(name))?CODES:plain(type)==='newapierror'&&PLUGIN_SAID.test(message)&&Object.hasOwn(PLUGIN,plain(name))?PLUGIN:null;
   if(known)return {stage:known[plain(name)]??stageOf(message),code:name.slice(0,100)};
  }
  return MESSAGE.test(message)?{stage:stageOf(message),code:(code||type||'unknown').slice(0,100)}:null;

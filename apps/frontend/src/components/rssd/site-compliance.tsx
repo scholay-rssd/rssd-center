@@ -22,15 +22,15 @@ const kinds: Record<Kind, { title: string; note: string }> = {
 };
 const stages: Row = { input: '提问', output: '回答', unknown: '服务没有说明' };
 const outcomes: Row = { answered: '已回答', refused: '拒答', failed: '失败', interrupted: '中断' };
-const causes: Row = { caller_left: '对方离开了', upstream_stopped: '模型服务中断', upstream_silent: '模型服务没有响应', time_limit: '超过时限' };
+const causes: Row = { caller_left: '对方离开了', upstream_stopped: '模型服务中断', upstream_silent: '模型服务没有响应', time_limit: '超过时限', too_large: '回答太大' };
 const count = (value: number | null) => (value === null ? '—' : value.toLocaleString('zh-CN'));
 const gone = (row: Row) => row.account?.status === 'gone';
 const nameOf = (row: Row) => (gone(row) ? '已注销的账号' : row.account ? row.account.email || row.account.label || row.account.id : `${callers[row.callerKind] || row.callerKind} ${row.caller}`);
 const asideOf = (row: Row) => [gone(row) && row.account.id, row.account?.status === 'disabled' && '已停用', row.account && (row.client ? '客户端 ' + row.client : '网页'), row.source === 'typing' && '意识流输入', row.ownKey && '自带密钥'].filter(Boolean).join(' · ');
 
-// The columns of an exported file. Its times are those of the owner's own clock, as on this page, and once more in UTC.
-const columns: [string, (row: Row) => unknown][] = [
-  ['编号', row => row.id], ['时间', row => when(row.at)], ['时间（UTC）', row => row.at], ['来自', row => (gone(row) ? '已注销的账号' : callers[row.callerKind] || row.callerKind)],
+// The columns of an exported file. Its times are those of the site, as on this page, and once more in UTC.
+const columns = (timezone: string): [string, (row: Row) => unknown][] => [
+  ['编号', row => row.id], [`时间（${timezone}）`, row => when(row.at, timezone)], ['时间（UTC）', row => row.at], ['来自', row => (gone(row) ? '已注销的账号' : callers[row.callerKind] || row.callerKind)],
   ['账号编号', row => row.account?.id], ['邮箱', row => row.account?.email], ['第三方登录名', row => row.account?.label], ['访客标识', row => row.caller], ['客户端', row => row.client],
   ['IP', row => row.ip], ['源端口', row => row.port], ['模型', row => row.model], ['自带密钥', row => (row.ownKey ? '是' : '否')], ['意识流输入', row => (row.source === 'typing' ? '是' : '否')],
   ['没通过的是', row => stages[row.stage]], ['错误码', row => row.code], ['提问', row => row.question], ['已经生成的回答', row => row.answer],
@@ -38,20 +38,20 @@ const columns: [string, (row: Row) => unknown][] = [
 // These are strangers' words, and a spreadsheet runs a cell that begins like a formula. An apostrophe in front keeps it text.
 const cell = (value: unknown) => { const text = String(value ?? ''); return '"' + (/^[=+\-@＝＋－＠\t\r\n]/.test(text) ? "'" : '') + text.replace(/"/g, '""') + '"'; };
 /** Refusals as a file for a spreadsheet. It opens with the mark by which Excel knows UTF-8. */
-export const refusalsFile = (rows: Row[]) => '\uFEFF' + [columns.map(([title]) => title), ...rows.map(row => columns.map(([, value]) => value(row)))].map(line => line.map(cell).join(',') + '\r\n').join('');
+export const refusalsFile = (rows: Row[], timezone: string) => '\uFEFF' + [columns(timezone).map(([title]) => title), ...rows.map(row => columns(timezone).map(([, value]) => value(row)))].map(line => line.map(cell).join(',') + '\r\n').join('');
 function saveFile(name: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' })), link = document.createElement('a');
   link.href = url; link.download = name; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 // Asks for refusals with their words until the Center has no more of them, and hands them over as one file.
-async function exportRefusals(api: RssdApi, siteId: string, wanted: Row, name: string) {
+async function exportRefusals(api: RssdApi, { siteId, timezone }: Row, wanted: Row, name: string) {
   const rows: Row[] = [];
-  for (let after: number | null | undefined; after !== null; ) {
+  for (let after: string | null | undefined; after !== null; ) {
     const page: Row = await api('/site-services/' + encodeURIComponent(siteId) + '/compliance/refusals/export', 'POST', { ...wanted, ...(after ? { after } : {}) });
     rows.push(...page.items); after = page.next;
   }
-  if (rows.length) saveFile(`${siteId}-拒答记录-${name}.csv`, refusalsFile(rows));
+  if (rows.length) saveFile(`${siteId}-拒答记录-${name}.csv`, refusalsFile(rows, timezone));
   return rows.length;
 }
 
@@ -88,14 +88,14 @@ function SwitchDrawer({ api, site, days, onClose, onSaved }: { api: RssdApi; sit
 }
 
 /** One refusal or one review copy with its words. */
-function RecordDrawer({ api, siteId, kind, id, onAccount, onClose }: { api: RssdApi; siteId: string; kind: Kind; id: number; onAccount: (id: string) => void; onClose: () => void }) {
-  const [row, setRow] = useState<Row | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), refusal = kind === 'refusals';
+function RecordDrawer({ api, site, kind, id, onAccount, onClose }: { api: RssdApi; site: Row; kind: Kind; id: number; onAccount: (id: string) => void; onClose: () => void }) {
+  const [row, setRow] = useState<Row | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), refusal = kind === 'refusals', siteId: string = site.siteId;
   useEffect(() => {
     let live = true;
     api('/site-services/' + encodeURIComponent(siteId) + '/compliance/' + kind + '/' + id).then(result => { if (live) setRow(result.item); }).catch(e => { if (live) setError(message(e)); });
     return () => { live = false; };
   }, [api, siteId, kind, id]);
-  const save = () => { setBusy(true); setError(''); exportRefusals(api, siteId, { id }, String(id)).catch(e => setError(message(e))).finally(() => setBusy(false)); };
+  const save = () => { setBusy(true); setError(''); exportRefusals(api, site, { id }, String(id)).catch(e => setError(message(e))).finally(() => setBusy(false)); };
   const said = (text: string, none: string) => (text ? <p className="ca-said">{text}</p> : <p className="cp-muted">{none}</p>);
   return <Drawer title={kinds[kind].title} onClose={onClose}>
     <div className="cp-detail-body">
@@ -104,7 +104,7 @@ function RecordDrawer({ api, siteId, kind, id, onAccount, onClose }: { api: Rssd
       {!row && !error && <p className="cp-muted">正在读取…</p>}
       {row && <>
         <dl className="cp-facts">
-          <dt>时间</dt><dd>{when(row.at)}</dd>
+          <dt>时间</dt><dd>{when(row.at, site.timezone)}</dd>
           <dt>来自</dt><dd>{nameOf(row)}{asideOf(row) && ' · ' + asideOf(row)}</dd>
           {refusal && <><dt>IP</dt><dd>{row.ip}{row.port !== null && ` · 端口 ${row.port}`}</dd></>}
           <dt>模型</dt><dd>{row.model}</dd>
@@ -124,11 +124,11 @@ function RecordDrawer({ api, siteId, kind, id, onAccount, onClose }: { api: Rssd
 /** The records of one site: one list at a time, the newest first, fifty to a page as the Center gives them. */
 function Lists({ api, site, onAccount, onClose }: { api: RssdApi; site: Row; onAccount: (id: string) => void; onClose: () => void }) {
   const siteId = site.siteId, base = '/site-services/' + encodeURIComponent(siteId) + '/compliance/';
-  // `turned`: where each page after the first begins.
-  const [kind, setKind] = useState<Kind>('refusals'), [wanted, setWanted] = useState<Row>({}), [turned, setTurned] = useState<number[]>([]);
+  // `turned`: where each page after the first begins, as the Center gave it.
+  const [kind, setKind] = useState<Kind>('refusals'), [wanted, setWanted] = useState<Row>({}), [turned, setTurned] = useState<string[]>([]);
   const [read, setRead] = useState<{ path: string; page?: Row; error?: string } | null>(null), [open, setOpen] = useState<number | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState(''), top = useRef<HTMLElement>(null);
-  const query = String(new URLSearchParams([...Object.entries(wanted), ...turned.slice(-1).map(before => ['before', String(before)])] as [string, string][])), path = base + kind + (query && '?' + query);
+  const query = String(new URLSearchParams([...Object.entries(wanted), ...turned.slice(-1).map(before => ['before', before])] as [string, string][])), path = base + kind + (query && '?' + query);
   useEffect(() => {
     let live = true;
     api(path).then(page => { if (live) setRead({ path, page }); }).catch(e => { if (live) setRead({ path, error: message(e) }); });
@@ -138,24 +138,25 @@ function Lists({ api, site, onAccount, onClose }: { api: RssdApi; site: Row; onA
   const now = read?.path === path ? read : null, rows: Row[] = now?.page?.items || [], next = now?.page?.next;
   const filled = (form: HTMLFormElement): Row => { const values = new FormData(form); return Object.fromEntries(['account', 'from', 'to'].map(key => [key, String(values.get(key) || '').trim()]).filter(([, value]) => value)); };
   const show = (change: () => void) => { setNotice(''); setError(''); setTurned([]); change(); };
-  const turn = (to: number[]) => { setTurned(to); top.current?.scrollIntoView?.({ block: 'start' }); };
+  const turn = (to: string[]) => { setTurned(to); top.current?.scrollIntoView?.({ block: 'start' }); };
   const save = (form: HTMLFormElement) => {
     const range = filled(form); setNotice(''); setError('');
     if (!range.from || !range.to) { setError('先选好起止日期，再导出。'); return; }
     setBusy(true);
-    exportRefusals(api, siteId, range, range.from + '至' + range.to).then(saved => setNotice(saved ? `已导出 ${saved.toLocaleString('zh-CN')} 条拒答记录` : '这段时间没有拒答记录，没有可以导出的。')).catch(e => setError(message(e))).finally(() => setBusy(false));
+    exportRefusals(api, site, range, range.from + '至' + range.to).then(saved => setNotice(saved ? `已导出 ${saved.toLocaleString('zh-CN')} 条拒答记录` : '这段时间没有拒答记录，没有可以导出的。')).catch(e => setError(message(e))).finally(() => setBusy(false));
   };
   const person = (row: Row) => <>{row.account && !gone(row) ? <button className="cp-task-title" onClick={() => onAccount(row.account.id)}>{nameOf(row)}</button> : nameOf(row)}{asideOf(row) && <small>{asideOf(row)}</small>}</>;
+  const time = (row: Row) => <time>{when(row.at, site.timezone)}</time>;
   const address = (row: Row) => <>{row.ip}{row.port !== null && <small>端口 {row.port}</small>}</>;
   const reader = (row: Row) => <button className="cp-text-button" aria-label={`查看第 ${row.id} 条`} onClick={() => setOpen(row.id)}>查看</button>;
   // Each list's columns: the title, whether it is as wide as its content, and the cell.
   const tables: Record<Kind, [string, boolean, (row: Row) => ReactNode][]> = {
-    refusals: [['来自', false, person], ['时间', true, row => <time>{when(row.at)}</time>], ['IP', true, address], ['模型', true, row => row.model], ['没通过的是', true, row => <>{stages[row.stage] || row.stage}<small>{row.code}</small></>], ['提问字数', true, row => count(row.questionChars)], ['操作', true, reader]],
-    reviews: [['来自', false, person], ['时间', true, row => <time>{when(row.at)}</time>], ['模型', true, row => row.model], ['提问字数', true, row => count(row.questionChars)], ['回答字数', true, row => count(row.answerChars)], ['操作', true, reader]],
-    calls: [['来自', false, person], ['时间', true, row => <time>{when(row.at)}</time>], ['IP', true, address], ['模型', true, row => row.model], ['结果', true, row => <>{outcomes[row.outcome] || row.outcome}{row.code && <small>{causes[row.code] || row.code}</small>}</>], ['输入 token', true, row => count(row.inputTokens)], ['输出 token', true, row => count(row.outputTokens)], ['耗时', true, row => (row.ms / 1000).toFixed(1) + ' 秒']],
+    refusals: [['来自', false, person], ['时间', true, time], ['IP', true, address], ['模型', true, row => row.model], ['没通过的是', true, row => <>{stages[row.stage] || row.stage}<small>{row.code}</small></>], ['提问字数', true, row => count(row.questionChars)], ['操作', true, reader]],
+    reviews: [['来自', false, person], ['时间', true, time], ['模型', true, row => row.model], ['提问字数', true, row => count(row.questionChars)], ['回答字数', true, row => count(row.answerChars)], ['操作', true, reader]],
+    calls: [['来自', false, person], ['时间', true, time], ['IP', true, address], ['模型', true, row => row.model], ['结果', true, row => <>{outcomes[row.outcome] || row.outcome}{row.code && <small>{causes[row.code] || row.code}</small>}</>], ['输入 token', true, row => count(row.inputTokens)], ['输出 token', true, row => count(row.outputTokens)], ['耗时', true, row => (row.ms / 1000).toFixed(1) + ' 秒']],
   };
   return <section aria-label={siteId + ' 的合规记录'} ref={top}>
-    <div className="cp-section-heading"><h4>{siteId} 的合规记录</h4><button onClick={onClose}>收起</button></div>
+    <div className="cp-section-heading"><div><h4>{siteId} 的合规记录</h4><p>日期和时间按本站的时区（{site.timezone}）。</p></div><button onClick={onClose}>收起</button></div>
     <div className="cp-filter-row">
       <div className="cp-state-filters" aria-label="记录的种类">{(Object.keys(kinds) as Kind[]).map(id => <button key={id} aria-pressed={kind === id} onClick={() => show(() => setKind(id))}>{kinds[id].title}</button>)}</div>
       <form className="ca-record-filter" aria-label="查找记录" onSubmit={event => { event.preventDefault(); const range = filled(event.currentTarget); show(() => setWanted(range)); }}>
@@ -179,7 +180,7 @@ function Lists({ api, site, onAccount, onClose }: { api: RssdApi; site: Row; onA
       <button disabled={!turned.length} onClick={() => turn(turned.slice(0, -1))}>上一页</button><span>第 {turned.length + 1} 页</span><button disabled={!next} onClick={() => turn([...turned, next])}>下一页</button>
     </div>}
     <p className="ca-note">{kinds[kind].note}</p>
-    {open !== null && <RecordDrawer api={api} siteId={siteId} kind={kind} id={open} onAccount={onAccount} onClose={() => setOpen(null)} />}
+    {open !== null && <RecordDrawer api={api} site={site} kind={kind} id={open} onAccount={onAccount} onClose={() => setOpen(null)} />}
   </section>;
 }
 
