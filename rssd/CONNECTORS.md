@@ -48,7 +48,10 @@ HTTP status.
 ## The shared loop
 
 The workers of the scheduled connectors (`hot-worker.cjs`, `site-metrics-worker.cjs`,
-`sources-worker.cjs`) run one loop, `runWorker` in `connector-loop.cjs`. A worker
+`sources-worker.cjs`) run one loop, `runWorker` in `connector-loop.cjs`. The labels
+worker keeps its ledger in SQLite, not in the Center's database, so it calls the
+loop itself (`runLoop`, from `runPasses` in `labels-schedule.cjs`) and notes a
+failed pass in that ledger. A worker
 gives it three things: how often to wake, how to read its settings, and what one
 cycle does. Which addresses are due in a cycle stays with the connector and its
 ledger, so the loop never decides what is asked of an outside service or how

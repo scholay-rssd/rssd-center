@@ -222,3 +222,18 @@ test('the worker process follows its configuration, contacts the provider only f
  assert.equal(db.prepare('SELECT count(*) AS n FROM label_requests').get().n,0);
  assert.equal(JSON.parse(db.prepare("SELECT value FROM label_meta WHERE key='worker'").get().value).message,'每天 09:00、15:00（北京时间）采集');
 });
+
+test('a pass that throws is noted in the ledger and tried again after a minute, then longer, without asking the provider more often',async t=>{
+ const {db,store,collector,endpoints,provider,state}=await ledger(t);
+ const config={orgId:'fixture-org',database:'fixture',collectionEnabled:true},waits=[],stop=new AbortController();
+ state.clock=at('2026-12-07T00:00:30Z');let passes=0;
+ // The ledger is away for the first two passes, then answers.
+ const flaky={...store,recoverLabelRequests:(...args)=>{if(++passes<=2)throw Object.assign(Error('unable to open database file /config/rssd/labels.sqlite'),{code:'ERR_SQLITE_ERROR'});return store.recoverLabelRequests(...args);}};
+ await runPasses({db,store:flaky,collector,endpoints,config,readConfig:async()=>config,signal:stop.signal,now:()=>state.clock,log:()=>{},
+  sleep:async ms=>{waits.push(ms);if(waits.length===2){const note=JSON.parse(db.prepare("SELECT value FROM label_meta WHERE key='worker'").get().value);assert.equal(note.message,'采集出错（ERR_SQLITE_ERROR），稍后重试');assert(!JSON.stringify(note).includes('/config'));}
+   if(waits.length>=4)stop.abort();}});
+ assert.deepEqual(waits,[60000,120000,60000,60000]);assert.equal(passes,4);
+ // Every platform was asked once, by the first pass that got through; the next pass found none due.
+ assert.equal(provider.asked.length,endpoints.length);
+ assert.match(JSON.parse(db.prepare("SELECT value FROM label_meta WHERE key='worker'").get().value).message,/^每天 /);
+});
