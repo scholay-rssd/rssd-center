@@ -73,7 +73,7 @@ class BackupTests(unittest.TestCase):
             with patch.object(backup, 'encrypt', side_effect=plain_copy), patch.object(backup, 'run', side_effect=dump):
                 backup.snapshot(config, FixtureRemote(remote_root))
             self.assertEqual([command[:3] for command in commands], [['docker', 'exec', 'fixture-postiz'], ['docker', 'exec', 'fixture-temporal']])
-            # What waits at the device relay is in such a table (rssd/schema.sql), and in no backup.
+            # What waits at the device relay and the copies for security review are in such tables (rssd/schema.sql), and in no backup.
             for command in commands: self.assertEqual(command[-1], 'exec pg_dumpall --no-unlogged-table-data -U "$POSTGRES_USER"')
 
     def test_article_versions_archive_only_new_rows_and_require_previous_batches(self):

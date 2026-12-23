@@ -70,9 +70,11 @@ Do not include the backup state directory within any source directory. Article
 export requires the RSSD schema; enable it after installing the center migration.
 All Postiz databases and roles are dumped, including existing channel identities
 and receipts. The contents of unlogged tables are left out
-(`--no-unlogged-table-data`). There is one such table, `rssd_relay_envelopes`:
-sealed messages that wait for a device, which are kept in no backup
-(`SITE-SERVICES.md`, The device relay). It is empty after a restore. Any other
+(`--no-unlogged-table-data`). There are two such tables, both kept in no backup
+and empty after a restore: `rssd_relay_envelopes`, sealed messages that wait for
+a device, and `rssd_ai_reviews`, copies of questions and answers for security
+review, which are deleted after 30 days (`SITE-SERVICES.md`, The device relay
+and Compliance records). Any other
 dump made of this database, by the host's own script or before a switch, needs
 the same option. It also needs an end, eight weeks at most: that is how long the
 sites' notices and `SITE-SERVICES.md` say deleted data can still be in a backup.

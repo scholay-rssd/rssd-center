@@ -160,7 +160,7 @@ class SiteDevices{
    return kept(db,'taken');
   });
   if(done.refused)fail(...done.refused);
-  if(done.how==='registered'||done.how==='taken')await this.accounts.audit(c.orgId,'account:'+account.id,'account.device-register',
+  if(done.how==='registered'||done.how==='taken')await this.accounts.trail(c,'account:'+account.id,'account.device-register',
    {accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId,deviceId:given.deviceId,platform:given.platform,...(done.how==='taken'?{takenOver:true}:{})});
   if(done.how!=='same')this.changed(account.id);
   return {body:{device:this.shown(done.row,account.sessionId)}};
@@ -201,7 +201,7 @@ class SiteDevices{
   if(done.refused)fail(...done.refused);
   const removed=done.removed;
   if(removed){
-   await this.accounts.audit(c.orgId,'account:'+account.id,'account.device-remove',{accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId,deviceId,platform:removed.platform,own:removed.sessionId===account.sessionId});
+   await this.accounts.trail(c,'account:'+account.id,'account.device-remove',{accountId:account.id,poolId:c.config.pool,siteId,clientId:account.clientId,deviceId,platform:removed.platform,own:removed.sessionId===account.sessionId});
    this.changed(account.id);
   }
   return {body:{removed:Boolean(removed)}};

@@ -13,9 +13,12 @@ Three rules hold for every service:
 1. Visitors and clients only talk to the site's own domain. The site's reverse
    proxy forwards a fixed set of `/api/` routes to the Center.
 2. Only that proxy holds the site's credential. It sets (overwrites, never passes
-   through a visitor's value) `X-RSSD-Site-Token` and `X-RSSD-Client-IP`. The
-   Center stores the credential's hash. No Center credential and no model key
-   enters a page, a client or a public file.
+   through a visitor's value) `X-RSSD-Site-Token` and `X-RSSD-Client-IP`, and for
+   a site that keeps compliance records `X-RSSD-Client-Port`, the port the
+   visitor's connection comes from. The Center works without the port and then
+   records none; a proxy that does not set that header removes it, since a
+   visitor can send one. The Center stores the credential's hash. No Center
+   credential and no model key enters a page, a client or a public file.
 3. A service is one module under `rssd/` with `rssd_` tables in `schema.sql`.
 
 ## Registering a site
@@ -24,8 +27,9 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 
 | Route | Contract |
 | --- | --- |
-| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone`, its AI service, and its device relay and storage with what each holds now (`relay`: `{workspaceId, enabled, settings, waiting, bytes}`; `storage`: `{workspaceId, enabled, settings, accounts, objects, bytes}`; null for one never saved). Beside the sites, `records`: how long records are kept and how many there are (see How long records are kept). No credential or token is ever returned here |
-| POST /site-services/records | `days`: how long the organization keeps its records of accounts and callers, or `null` to delete none. See How long records are kept |
+| GET /site-services | The organization's AI upstream and, per registered site, `home`, `timezone`, `compliance` (whether it keeps compliance records), its AI service, and its device relay and storage with what each holds now (`relay`: `{workspaceId, enabled, settings, waiting, bytes}`; `storage`: `{workspaceId, enabled, settings, accounts, objects, bytes}`; null for one never saved). Beside the sites, `records`: how long records are kept and how many there are (see How long records are kept). No credential or token is ever returned here |
+| POST /site-services/records | `days`: how long the organization keeps its records of accounts and callers, or `null` to set no period. See How long records are kept |
+| POST /site-services/:siteId/compliance | `enabled`: whether the site keeps compliance records. See Compliance records, under The AI relay, which also has the routes that read them |
 | POST /site-services/:siteId/access | `home` (the site's HTTPS origin), `timezone`. Creating a site returns `token`, its proxy credential, once. `rotate: true` replaces the credential and returns the new one; visitors' cookies stay valid |
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
@@ -34,7 +38,7 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/:siteId/relay | `workspaceId`, `enabled`, `settings` (see The device relay). Omitted fields keep their stored values. Switching it on needs the site's account service (`site_account_required`, 409) |
 | POST /site-services/:siteId/storage | `workspaceId`, `enabled`, `settings` (see Storage). Omitted fields keep their stored values. Switching it on needs the site's account service |
 | GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, `memberships` (who holds one on which site; at most 500 are listed, and `membershipCount` says how many there are) and each registered site's account service |
-| GET /site-accounts/search | `email`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities`, its `memberships` (one per site, those that have run out included; `live` says which have not), its `notices` (the versions of each site's notice it agreed to: `{siteId, version, firstAt, lastAt}`) and its count of live sessions |
+| GET /site-accounts/search | `email`, or `id`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities`, its `memberships` (one per site, those that have run out included; `live` says which have not), its `notices` (the versions of each site's notice it agreed to: `{siteId, version, firstAt, lastAt}`) and its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
 | POST /site-accounts/:id/revoke | Ends the account's sessions |
 | POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces every earlier one |
@@ -125,8 +129,8 @@ does not name, and an upstream with no such list are let through.
 | `maxBodyBytes` | 1048576 | |
 | `maxConcurrent` | 10 | Answers in progress for the site |
 | `ownKey` | false | Whether a visitor may bring a key |
-| `keepConversations` | true | Whether conversations are kept for callers who agreed to it; see What is stored |
-| `keepSignedIn` | false | Set it only where the site's sign-in and registration pages let nobody in without agreeing to the notice. Every signed-in caller's conversations are then kept, with no mark from the app; the row's notice version reads `sign-in` |
+| `keepConversations` | true | Whether conversations are kept to improve the site's AI, for callers who agreed to it; see What is stored |
+| `keepSignedIn` | false | Set it only where the site's sign-in and registration pages let nobody in without agreeing to the notice, and the notice says that conversations are kept to improve the AI until the user turns it off. A signed-in caller's conversations are then kept with no mark from the app, unless the account has turned it off (see Improving the site's AI, under Accounts); the row's notice version reads `sign-in` |
 | `platforms` | none | The outside platforms whose users may call from inside the platform; see Platform users |
 
 The day is the site's, by its timezone. A request that gets no answer (the
@@ -191,11 +195,20 @@ the minute and recorded as usage.
 `rssd_ai_usage` holds counts by site, day, caller (hashed), kind of caller, model:
 requests and, when the upstream reports them, input and output tokens.
 
-Questions and answers are kept only for a caller who agreed to it, and never logged. The caller's
-app says so with each request: `conversation_consent`, a field of the request body holding the
-version of the notice the user agreed to (1 to 64 printable ASCII characters, the app's own
-naming). The field is read by the Center and never passed to the upstream. A request without it
-keeps nothing, and so does every request of a site whose `keepConversations` is false.
+Questions and answers are never logged. They are kept to improve the site's AI, which this section is
+about, and on a site that keeps compliance records (the next section) for security review and with a
+refusal. Each of the three has a table of its own.
+
+To improve the AI they are kept only of a caller who agreed to it:
+
+- A signed-in caller of a site with `keepSignedIn` agreed at sign-in, and may turn it off at any
+  time (Improving the site's AI, under Accounts). Its app sends nothing for it.
+- Any other caller's app says so with each request: `conversation_consent`, a field of the request
+  body holding the version of the notice the user agreed to (1 to 64 printable ASCII characters, the
+  app's own naming). The field is read by the Center and never passed to the upstream. Without it
+  nothing is kept. An account that has turned improving off keeps nothing even with it.
+
+A site whose `keepConversations` is false keeps none at all.
 
 `rssd_ai_conversations` then holds one row for a request that was answered: the site, the time,
 the caller (the same hash as in `rssd_ai_usage`), the kind of caller, the model, the notice
@@ -208,16 +221,104 @@ in it. This applies to own-key requests too; the key itself is never stored.
   six months a notice may promise. Whoever keeps more weekly backups shortens `KEPT_DAYS` by as much.
 - Deleting the account deletes its rows on every site of its pool.
 - `conversation_consent: "withdrawn"` takes the agreement back: every row of that caller on
-  that site is deleted, the model is asked nothing, no allowance is used, and the answer is
-  `{"conversations":"deleted"}`. The app sends it once when its user unticks the agreement and
-  then stops sending the field.
-- A signed-in user of a site with `keepSignedIn` takes the agreement back by asking the owner, who deletes
-  what was kept of that account: `POST /site-services/SITE/ai/conversations/forget {"accountId":"…"}`.
+  that site is deleted, an answer still coming leaves none, the model is asked nothing, no allowance
+  is used, and the answer is `{"conversations":"deleted"}`. The app sends it once when its user unticks the agreement and
+  then stops sending the field. It does not turn an account's switch.
+- A signed-in user turns improving off in the account page or in a client, which deletes the rows too.
+  The owner can delete them for an account as well, for a user who writes:
+  `POST /site-services/SITE/ai/conversations/forget {"accountId":"…"}` returns `{siteId, deleted}`, how many
+  there were. It does not turn the account's switch, so new ones are kept again.
 - Only the owner reads the rows: `GET /site-services/SITE/ai/conversations?limit=50&before=ID`,
-  newest first. No other role of the organization and no site can.
+  newest first. No other role of the organization and no site can. `rssd_audit` records each reading
+  (`compliance.read`) and each deletion by the owner (`compliance.conversations-delete`).
 
 A site that keeps conversations says so in its notice to users, with what is kept, for how long
 and who the conversation is sent to (the rssd repository's `docs/privacy-notice-template.md`).
+
+A client may send requests by itself while its user types, with nobody asking for an answer
+(意识流输入 of the input method). It says so with `request_source: "typing"`, a field of the request body
+like `conversation_consent`: read by the Center, never passed on. The words of such a request are not
+kept, neither to improve the AI nor as a review copy. If the model service refuses it for its content
+it is recorded like any other. It counts only with a client's access token: from a page, a visitor or
+a platform it changes nothing, and neither does any other value. A client sends it only where its
+`account` carries `improve`. A Center from before the two passes a field it does not know on to the
+model service.
+
+### Compliance records
+
+A site may keep what a review of its AI needs (合规记录). The owner switches it on for one site,
+`POST /site-services/SITE/compliance {"enabled": true}`. Until then, and for every other site, nothing
+of what follows is recorded and every answer is as described above.
+
+| Table | A row for each | What it holds | Kept for |
+| --- | --- | --- | --- |
+| `rssd_ai_reviews` | Request the Center's own upstream answered, also where the answer broke off after some of it | The time, who asked, the client, the model, the text of the caller's last message and of the answer, each cut at 20,000 characters | 30 days. The number is part of the code (`REVIEW_DAYS`), not a setting. The table is unlogged, so no backup holds it |
+| `rssd_ai_refusals` | Request the model service turned down for its content, or whose answer it stopped for that | The same, with the address and port it came from, `source`, which of the two did not pass (`stage`: `input`, `output`, or `unknown` where the service does not say) and the service's own code. The answer is what had come by then | The organization's period (How long records are kept) |
+| `rssd_ai_calls` | Request sent to a model | No words. The time, who asked, the client, the address and port, the model, whether the key was the caller's own, `source`, `outcome`, `code`, tokens, and how long it took | The same period |
+
+- Who asked is the account's id, or for a caller who is not signed in the hash that `rssd_ai_usage` has.
+- They are kept of every caller, whatever it agreed to. Neither turning improving off nor
+  `conversation_consent: "withdrawn"` deletes any of them. Deleting the account deletes its review
+  copies. Its refusals and calls stay until their period is over, under an id that names nobody by then.
+- Of a request with the caller's own key no words are kept. It has its line among the calls and, when it
+  was refused, a refusal without them.
+- `source` is `typing` for a request with that `request_source`, else null.
+- `outcome` is `answered`; `refused`; `failed`; or `interrupted`. The `code` of a failure is one of those under
+  Errors: the one the caller got, or `ai_upstream_error` for an answer that had begun, where the caller got the
+  service's own error. That of an interruption is the reason: `caller_left`, `upstream_stopped`,
+  `upstream_silent`, `time_limit`, or `too_large` for an answer that is not streamed and over 8 MiB, which the
+  Center does not read. A streamed answer that never says why it ends (`finish_reason`) is `upstream_stopped`, also
+  where a last `[DONE]` follows. A request that never went to a model, because it was malformed or out of its
+  allowance, has no line. The site's own access log has it.
+- The `account.*` rows of `rssd_audit` that a user of the site caused also hold `ip` and `port`.
+
+**What a caller is told.** With the switch on, a refusal for content has one code, `ai_content_refused`, and
+one message, never the service's own words. Before an answer has begun it is a refusal like the others, with
+status 400. In a stream that has begun it takes the place of a piece,
+`data: {"error": {"code": "ai_content_refused", "message": "…"}}`, and in the messages format it is an `error` event
+with `{"type": "invalid_request_error", "code": "ai_content_refused", "message": "…"}`. The text that came before is
+all there is of that answer.
+
+So that a refusal gets its status, an answer that is not streamed is read to its end first. One that turns out not to
+be whole is then `ai_upstream_error` (502). What the service of a caller's own key says instead of an answer is passed
+on as it came, as its errors are.
+
+A refusal uses up no allowance if it comes before any of the answer: a word, the thinking before it, or a call of a
+tool. That holds for five refusals of a caller in a day. Any more use up the allowance as an answer does, since each
+leaves its words in the records, and the backups. Callers who are not signed in share the five by network address.
+
+`content-refusal.cjs` says how a refusal is told from other errors, for the services known so far. One case cannot be
+seen: a channel of the aggregator that rewrites streams (new-api's `force_format`, or thinking turned into text) drops
+a piece it cannot read, and the refusal with it. Leave those options off for a channel such a site uses.
+
+The owner alone reads the records. No other role of the organization, no site and no client can.
+
+| Route | Contract |
+| --- | --- |
+| GET /site-services/:siteId/compliance/refusals, `…/reviews`, `…/calls` | `account` (an id or an address), `from` and `to` (days of the site, `YYYY-MM-DD`, both included), `limit` (50, at most 200), `before` (the `next` of the page before). Returns `{siteId, items, next}`, by the time of the request with the newest first; `next` is a string to ask for the following page with, or null. Items carry no words: refusals and review copies say how many there are, `questionChars` and `answerChars`. `account` in an item is `{id, email, label, status}`, with `status: "gone"` once the account was deleted, or null for a caller who was not signed in, whose hash then begins with `caller` |
+| GET /site-services/:siteId/compliance/refusals/:id, `…/reviews/:id` | Returns `{siteId, item}` with `question` and `answer`. `rssd_audit` records `compliance.read` before they are given |
+| POST /site-services/:siteId/compliance/refusals/export | `id`, or `from` and `to`, with `account` if wanted. Refusals with their words, the oldest first, a hundred to a call; `next` is the `after` to ask on with, or null. Recorded as `compliance.export`, with the id of each |
+
+**Before the switch is turned on**, in this order:
+
+1. Every dump of the Center's database leaves out unlogged tables (`BACKUP.md`). Otherwise the backups hold review
+   copies long past their 30 days.
+2. The site's proxy passes `POST /api/account/improve` on, and sets `X-RSSD-Client-Port`.
+3. The site keeps its own access log as long as its notice says.
+4. The owner has set how long records are kept, to 183 days or more. The Center refuses the switch otherwise
+   (`compliance_period_required`, 409), and while a site has it on the period cannot be made shorter than that or taken
+   back (`compliance_period`, 409).
+5. The site's public notice says what is kept, of whom, for how long and why.
+
+Turned off, the switch stops the recording at once. What was recorded goes when its time is up.
+
+**Going back to an image from before this.** That image writes nothing to these tables and deletes nothing from them.
+It also does not know that an account can turn improving off, or that the period has a lower end.
+
+1. Before: turn `keepSignedIn` off on every site. Otherwise the older image keeps the conversations of accounts that said no.
+2. After: `TRUNCATE rssd_ai_reviews` once. Nothing more is written there, so this keeps the 30 days.
+3. Leave the period alone until the newer image runs again. The older one takes any number from 30 and deletes the
+   account rows and usage counts by it. The newer one follows none under 183 days while a site has the switch on.
 
 ### Errors
 
@@ -229,6 +330,7 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 | `ai_session_required` | 403 | Not from the site's pages; fetch `session` again |
 | `ai_sign_in_required` | 403 | Anonymous use is closed |
 | `ai_invalid_request`, `ai_request_rejected` | 400 | Malformed, or refused by the model. On a paid request the model's own words are not passed on: they may name it |
+| `ai_content_refused` | 400 | The model service refused the request, or stopped the answer, for its content. Only from a site that keeps compliance records (see there); any other site answers `ai_request_rejected`. Asking again with the same words will not help |
 | `ai_request_too_large` | 413 | |
 | `ai_rate_limited`, `ai_site_budget` | 429 | |
 | `ai_daily_limit`, `ai_five_hour_limit`, `ai_weekly_limit`, `ai_monthly_limit` | 429 | Out of the allowance for that period (see Allowances); `session` says when it starts again |
@@ -352,7 +454,7 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`
 
 | Site route | Center route | |
 | --- | --- | --- |
-| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities, membership}` or null; `email` is null for an account that has none yet, and `membership` is null for one that is not a member of this site: see Membership), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`), `notice` (true: a page may send the version of the site's notice; see The notice a visitor agrees to) |
+| GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities, membership, improve}` or null; `email` is null for an account that has none yet, `membership` is null for one that is not a member of this site: see Membership, and for `improve` see Improving the site's AI), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`), `notice` (true: a page may send the version of the site's notice; see The notice a visitor agrees to) |
 | POST /api/account/email-code | email-code | `email`, `purpose` (`register` or `reset`). Mails a code; see Codes by mail |
 | POST /api/account/register | register | `email`, `password`, and `code` when `emailCodes` is on. Optionally `notice`; see The notice a visitor agrees to. Creates the account and signs it in |
 | POST /api/account/sign-in | sign-in | `email`, `password`, and optionally `notice` |
@@ -361,6 +463,7 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`
 | GET /api/account/oauth/PLATFORM/start | oauth/PLATFORM/start | Opened by the browser itself. `return`: a path of this site to come back to. Optionally `notice`. Answers 302 to the platform; see Sign-in with a platform |
 | GET /api/account/oauth/PLATFORM/callback | oauth/PLATFORM/callback | Where the platform sends the browser back. Answers 302 to the site |
 | POST /api/account/credentials | credentials | `email`, `password`, and `code` when `emailCodes` is on. An account that has no address adds one, with a password |
+| POST /api/account/improve | improve | `agree`: whether the account's conversations may improve the site's AI. A client calls it too; see Improving the site's AI |
 | POST /api/account/password/reset | password/reset | `code`, `password` with the owner's reset code; or `email`, `code`, `password` with a mailed code. Ends every session; the visitor signs in afterwards |
 
 The visitor cookie and its `csrf` value are the ones the AI relay uses. Every
@@ -391,6 +494,7 @@ Limits, counted in `rssd_service_guard`:
 | Reset attempts from one network address | 10 an hour |
 | Mailed codes from one network address | 10 an hour and 30 a day |
 | Mailed codes to one address | 1 a minute and 6 an hour, per purpose for the minute |
+| Improving turned off or on, for one account | 30 an hour |
 
 Beyond a limit even the right password waits. The limits on an email or an
 account are counted for the pool, so a second site of the pool is not a second
@@ -410,9 +514,11 @@ platform linked to an account and an address added to one (each with the
 platform's id, never the user's name or number there), password change and reset, deletion of an account, a
 visitor's agreeing to a client's sign-in, a client's sign-in and a replayed
 client token, a device registered, taken over and removed (with its id and
-platform; never its record or its name), and the owner's disabling, enabling, ending of sessions,
+platform; never its record or its name), improving turned off or on (with how many conversations
+were deleted), and the owner's disabling, enabling, ending of sessions,
 creation of a reset code, and granting, changing and ending of a membership
-(with the site, the plan and when it runs out; never the owner's note).
+(with the site, the plan and when it runs out; never the owner's note). On a site that keeps
+compliance records, the rows a user caused also say from which address and port.
 
 | Code | Status | |
 | --- | --- | --- |
@@ -443,8 +549,8 @@ creation of a reset code, and granting, changing and ending of a membership
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
 `rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`,
-`rssd_account_memberships`, `rssd_account_notices`, `rssd_account_devices`,
-`rssd_account_removed_devices`.
+`rssd_account_memberships`, `rssd_account_notices`, `rssd_account_improve_off`,
+`rssd_account_devices`, `rssd_account_removed_devices`.
 
 ### The notice a visitor agrees to
 
@@ -472,6 +578,67 @@ and they go when the account is deleted.
   record.
 - A sign-in that is refused, linking a platform to an account that is signed
   in, and a client's own calls record nothing.
+
+Nobody who is signed in is asked again: a sign-in renews itself, and the box is
+ticked only at the next one. Where everybody has to agree to a new version, end
+the site's sign-ins once its page shows that version. There is no button for it.
+Whoever runs the Center does it in the database, with
+`psql -v ON_ERROR_STOP=1 -v site=SITE -v version=VERSION`:
+
+```sql
+BEGIN;
+-- Held from here on, so that no client of theirs signs in around what follows.
+CREATE TEMPORARY TABLE asked ON COMMIT DROP AS
+ SELECT a.id,a."orgId",a."poolId" FROM rssd_accounts a
+ WHERE EXISTS (SELECT 1 FROM rssd_account_sessions s WHERE s."accountId"=a.id AND s."siteId"=:'site' AND s."revokedAt" IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM rssd_account_notices n WHERE n."accountId"=a.id AND n."siteId"=:'site' AND n.version=:'version')
+ ORDER BY a.id FOR UPDATE OF a;
+DELETE FROM rssd_account_codes k USING asked WHERE k."accountId"=asked.id AND k.kind='client' AND k.details->>'siteId'=:'site';
+WITH ended AS (
+ UPDATE rssd_account_sessions s SET "revokedAt"=CURRENT_TIMESTAMP,"deviceName"=NULL FROM asked
+ WHERE s."accountId"=asked.id AND s."siteId"=:'site' AND s."revokedAt" IS NULL RETURNING s."accountId")
+INSERT INTO rssd_audit ("orgId",id,actor,action,payload)
+ SELECT asked."orgId",gen_random_uuid()::text,'owner','account.revoke',
+  jsonb_build_object('accountId',asked.id,'poolId',asked."poolId",'siteId',:'site','sessions',count(*))
+ FROM ended JOIN asked ON asked.id=ended."accountId" GROUP BY asked.id,asked."orgId",asked."poolId";
+COMMIT;
+```
+
+It ends every sign-in on this site, the page's and the clients', of the accounts
+that have not agreed to that version there, and leaves an `account.revoke` in
+`rssd_audit` for each of them. Run again, it ends only what has begun without
+that version since: from a page that was still open, say. A client is told
+`account_token_invalid`, and `account_grant_invalid` when it refreshes, and has
+its user sign in again; its device registers as before. Within a minute the
+timer deletes the devices of those sign-ins and what waited for them at the
+relay, and an open stream of notifications ends. The pool's other sites are not
+touched, nor is anything else the Center holds of the accounts.
+
+### Improving the site's AI
+
+A site with the AI setting `keepSignedIn` keeps the conversations of its signed-in
+callers to improve its AI, as the notice they agreed to says. That is on for every
+account until the account turns it off:
+
+`POST /api/account/improve` with `{"agree": false}`, or `true` to turn it on again.
+`notice`, the version of the notice beside the switch, may be sent along. The
+answer is `{"improve": false}` or `true`. The site's page calls it with its
+cookie, `Origin` and `X-RSSD-CSRF`, a client with `Authorization: Bearer ACCESS`.
+
+- `account.improve` says which it is, `true` or `false`, in the answers of
+  `session`, `token` and `me`. Where it is missing there the Center is from
+  before it, and a page or a client shows no switch. The other calls that name
+  the account never have it: `register`, `sign-in`, `password`, `credentials`
+  and `authorize/check`. It says what the account allows and not what the site
+  does, so a site that keeps no conversations shows no switch either.
+- Turned off, what was kept of the account on this site is deleted at once. From
+  then on nothing is kept of a request sent while it is off, and nothing of an
+  answer that ends while it is off.
+- It is the site's own, as a membership is. Another site of the pool has its own.
+- It says nothing about compliance records. A site that keeps those says beside
+  the switch that a copy stays 30 days for security review.
+- The Center has only the "off" on record (`rssd_account_improve_off`), and
+  `rssd_audit` has each change, `account.improve`.
 
 ### Sign-in with a platform
 
@@ -552,16 +719,17 @@ clears the session cookie; a client drops its tokens.
   agrees.
 - What goes: the account's row (address and password hash), every web session
   and client sign-in with their used-up tokens, its links to platforms, its memberships, the versions of a notice it agreed to, its reset and sign-in codes,
-  any code mailed to its address, the conversations the AI relay kept of it
-  on every site of the pool, and, on every site of the pool, its devices and
+  any code mailed to its address, and on every site of the pool the
+  conversations and review copies the AI relay kept of it, its devices and
   the ids of those it removed, the envelopes waiting for them or sent by them,
   and everything storage holds for it. The address can then register again, as
   a new account.
 - What stays: `rssd_audit` records `account.delete` with the account's id, as it
   records everything else, and `rssd_ai_usage` keeps its counts under each
-  site's hash of that id. Neither holds the address; the id names nobody once
-  the row is gone. They go when the owner's period is over (How long records
-  are kept).
+  site's hash of that id. Of a site that keeps compliance records its refused
+  requests, with their words, and its calls stay too, under the id. None of
+  them holds the address of the account; the id names nobody once the row is
+  gone. They go when the owner's period is over (How long records are kept).
 - A wrong password is `account_wrong_password`. Attempts count with password
   changes, 10 in 15 minutes for one account.
 
@@ -667,21 +835,27 @@ is not one. PKCE is what ties a code to the client that asked for it.
 | Step | Who | Call |
 | --- | --- | --- |
 | 1 | Client | Makes a `codeVerifier` (43 to 128 characters of `A-Z a-z 0-9 - . _ ~`) and a `state`, and opens the system browser at the site's sign-in page with `client_id`, `redirect_uri`, `code_challenge` (base64url of the verifier's SHA-256), `code_challenge_method=S256` and `state` |
-| 2 | Site page | POST /api/account/authorize/check with `clientId`, `redirectUri`, `codeChallenge`, `codeChallengeMethod`, `state`. Returns `client` (`{id,name}`), `signedIn`, `account`. The page has the visitor sign in if needed and shows who is asking |
-| 3 | Site page | When the visitor agrees: POST /api/account/authorize with the same five fields. Returns `callback`, the redirect URI with `code` and `state` added; the page sends the browser there |
+| 2 | Site page | POST /api/account/authorize/check with `clientId`, `redirectUri`, `codeChallenge`, `codeChallengeMethod`, `state`. Returns `client` (`{id,name}`), `signedIn`, `account`. The page shows who is asking, and has a visitor who is signed out sign in |
+| 3 | Site page | Once the visitor lets the client in: POST /api/account/authorize with the same five fields. Returns `callback`, the redirect URI with `code` and `state` added; the page sends the browser there |
 | 4 | Client | Checks `state`, then POST /api/account/token with `grantType: "authorization_code"`, `code`, `codeVerifier`, `clientId`, `redirectUri` and optionally `deviceName`. Returns `tokenType` (`Bearer`), `accessToken`, `expiresIn` (seconds), `refreshToken`, `account` |
 | 5 | Client | Calls `/api/ai/session`, `/api/ai/chat` and `GET /api/account/me` with `Authorization: Bearer ACCESS`. `me` returns `{account, client: {id}}`: the account as it is now, and the client the token was issued to |
 | 6 | Client | Before the access token ends, or on `account_token_invalid`: POST /api/account/token with `grantType: "refresh_token"`, `refreshToken`, `clientId`. Returns the same shape with new tokens |
 | 7 | Client | To sign out: POST /api/account/token/revoke with the `refreshToken` it holds. Any refresh token the sign-in has had will do, so one that never saw the answer to its last refresh signs out all the same |
 
+A visitor lets a client in with a button on a page that names it. Where the
+site has a notice, signing in or registering with the form of that very page
+does so too: the form names the client, and the visitor has just ticked its box.
+Whoever was signed in already, or comes back from a platform's sign-in, is asked.
+
 `account` in steps 4, 5 and 6 is what `GET /api/account/session` gives the
-site's page, `{email, identities, membership}`:
+site's page, `{email, identities, membership, improve}`:
 
 | Field | |
 | --- | --- |
 | `email` | The account's address, or `null` for an account that has none yet |
 | `identities` | The platforms the account is linked to, each `{platform, label}`, such as `[{"platform": "linuxdo", "label": "neo"}]`. `label` is the person's name on the platform as of their last sign-in with it, or their number there where the platform gives no name. Empty for an account with none. An account with no address is named by these |
 | `membership` | What the account holds on this site, or `null`; see Membership |
+| `improve` | `true` or `false`: whether its conversations may improve the site's AI; see there |
 
 Steps 2 and 3 are page calls: visitor cookie, `Origin` and `X-RSSD-CSRF` as for
 the other account routes, and step 3 needs a signed-in visitor. Steps 4 to 7
@@ -1207,19 +1381,25 @@ encrypted backups for up to eight weeks (`rssd/backup.py`).
 
 ## How long records are kept
 
-The site services put two things on record that outlive the account they are
-about, and hold neither an address nor any content:
+The site services put on record what outlives the account it is about:
 
-- in `rssd_audit`, the `account.*` and `storage.*` rows: what was done with an
-  account, when, and by whom;
-- in `rssd_ai_usage`, how much a caller asked of the AI relay on a day.
+- in `rssd_audit`, the `account.*`, `storage.*` and `compliance.*` rows: what was
+  done with an account or read of its records, when, and by whom;
+- in `rssd_ai_usage`, how much a caller asked of the AI relay on a day;
+- for a site that keeps compliance records, `rssd_ai_refusals` and `rssd_ai_calls`.
 
-One period holds for both and for all of an organization's sites. The owner
-sets it, `POST /site-services/records` with `days`, 30 to 3650. Until then, and
-after `days: null`, nothing is deleted. The owner's page fills in 190, a little
+None of them holds an account's e-mail address. Only the refusals hold what
+somebody wrote, and only with compliance records is there a network address.
+
+One period holds for all of them and for all of an organization's sites. The owner
+sets it, `POST /site-services/records` with `days`, 30 to 3650, and at least 183
+while a site keeps compliance records. Until then, and
+after `days: null`, nothing is deleted, except that refusals and calls left from
+a site that kept them go after 190 days. The owner's page fills in 190, a little
 over six months, and the owner saves that or another number. The answer, and `records` in
-`GET /site-services`, is `{days, suggested, audit, usage}`: the period or null,
-the number filled in, and for each of the two its `count` and its `oldest`.
+`GET /site-services`, is `{days, suggested, least, audit, usage, refusals, calls, counted}`: the
+period or null, the number filled in, the fewest days that may be set now, for each
+of the four its `count` and its `oldest`, and the number at which counting the last two stops.
 
 What is older than the period is deleted by the backend's timer: within a
 minute of a change to the period, and then once an hour. A usage count goes by
@@ -1228,7 +1408,8 @@ backups for up to eight weeks (`rssd/backup.py`). Every other row of
 `rssd_audit` is about editorial work and stays.
 
 What the other kinds of data are kept for is said where they are described:
-conversations 127 days (What is stored, under The AI relay), a waiting envelope
+conversations 127 days (What is stored, under The AI relay), review copies 30 days
+(Compliance records), a waiting envelope
 at most seven days, a former member's objects for `keepLapsedDays`.
 
 A site that states these times in its notice states the period set here.
@@ -1238,10 +1419,12 @@ A site that states these times in its notice states the period set here.
 `rssd/local-site/serve.cjs` is a site for developing a client application
 without a Center. It serves the routes above that a client or a page calls,
 under the same paths (`/api/account/*`, `/api/relay/*`, `/api/storage/*`,
-`/api/ai/*`), and what answers them is the Center's own code: the modules of
+`/api/ai/*`, and for the AI also the two paths ready-made clients expect,
+`/api/ai/v1/chat/completions` and `/api/ai/v1/messages`), and what answers them is the Center's own code: the modules of
 this folder, over a Postgres that lives in the process. Nothing leaves the
 machine and nothing is kept: each start is an empty Center with one site, its
-services on, and a model that only says back what it was asked.
+services on, and a model that only says back what it was asked. The site has
+`keepSignedIn` on and keeps compliance records.
 
 ```bash
 npm ci --prefix rssd/local-site
@@ -1252,6 +1435,10 @@ It needs Node 20 or later and this repository's files, not the Center's
 install. It listens on `http://127.0.0.1:8792` (`--port`). `--client` names an
 application and its redirect URIs, and may be repeated.
 
+The model refuses a question for its content when it is told to, the way a real
+service does: a question with `#refuse-input` in it is turned down before any
+answer, and one with `#refuse-output` is stopped after the first words.
+
 Where it differs from a site on the internet:
 
 - It speaks plain HTTP, on loopback only. A browser keeps no `Secure` cookie
@@ -1259,7 +1446,8 @@ Where it differs from a site on the internet:
   without the `__Host-` in their names. A client sends no cookie and sees no
   difference.
 - `/account/authorize/` is a plain page that stands in for the site's own:
-  enough to register, to sign in and to agree to a client's sign-in.
+  enough to register, to sign in and to let a client in. Like the site's, it
+  sends whoever has just signed in there straight back to the client.
 - Every caller has the machine's own address, so what is counted by network
   address is reached sooner: registrations, for one.
 - A sign-in with an outside platform is not set up, and no mail is sent.
@@ -1275,7 +1463,8 @@ stand-in has. Each is the call the Center's own page makes:
 | POST /local/membership | `email`, `until` | Makes the account a member until that time. `until: null` ends the membership |
 | POST /local/status | `email`, `status` | `disabled` shuts the account and signs it out everywhere; `active` opens it again |
 | POST /local/sign-out | `email` | Signs the account out everywhere |
-| POST /local/settings | `relay`, `storage`, `ai` | Each one given is saved as the owner saves that service, such as `{"relay": {"settings": {"inboxEnvelopes": 2}}}`. Returns the settings of the three |
+| POST /local/settings | `relay`, `storage`, `ai`, `compliance` | Each one given is saved as the owner saves that service, such as `{"relay": {"settings": {"inboxEnvelopes": 2}}}`, and `compliance` is `true` or `false`. Returns the settings of the three and the switch |
+| GET /local/records | | What the AI relay has on record, words included, the newest 50 of each kind with the newest first: `conversations` (kept to improve the AI), `reviews`, `refusals` and `calls` |
 | POST /local/clock | `advance` | Seconds. The Center's clock runs that much further ahead, and its timers run at once: tokens, memberships, envelopes and tombstones age by it |
 | POST /local/counts/clear | | Forgets every count: the rate limits and the AI allowances |
 

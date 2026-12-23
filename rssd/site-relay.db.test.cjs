@@ -47,10 +47,11 @@ test('an envelope waits for its device, is handed out until acknowledged, and is
  assert.deepEqual(await rows(`SELECT action FROM rssd_audit WHERE "orgId"=$1 AND action LIKE 'relay%'`,f.owner.orgId),[]);
 });
 
-test('what waits is in the one unlogged table there is, so that no dump holds it, and its numbers are not lost with it',async()=>{
+test('what waits is in an unlogged table, so that no dump holds it, and its numbers are not lost with it',async()=>{
  const kind=async name=>(await rows('SELECT relpersistence AS kind FROM pg_class WHERE oid=to_regclass($1)',name))[0]?.kind;
- // Anything else in an unlogged table would be missing from the backups (rssd/backup.py) without anyone having said so.
- assert.deepEqual(await rows(`SELECT relname AS name FROM pg_class WHERE relkind='r' AND relpersistence='u' AND relname LIKE 'rssd%' AND relnamespace='public'::regnamespace`),[{name:'rssd_relay_envelopes'}]);
+ // The other one holds the copies for security review (site-compliance.cjs). Anything else in an unlogged table would be
+ // missing from the backups (rssd/backup.py) without anyone having said so.
+ assert.deepEqual(await rows(`SELECT relname AS name FROM pg_class WHERE relkind='r' AND relpersistence='u' AND relname LIKE 'rssd%' AND relnamespace='public'::regnamespace ORDER BY relname`),[{name:'rssd_ai_reviews'},{name:'rssd_relay_envelopes'}]);
  assert.equal(await kind('rssd_relay_receipts'),'p');
 });
 
