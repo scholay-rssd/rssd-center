@@ -145,6 +145,17 @@ test('a request that gets no answer does not use up the allowance',async()=>{
  assert.equal(f.ai.active,0);assert.equal(f.ai.bySite.size,0);
 });
 
+test('the connector log hears how the Center\'s upstream answered, and nothing about a request it turned down for its content',async()=>{
+ const notes=[],log={success:async(org,id)=>{notes.push([id,'ok']);},failure:async(org,id,reason)=>{notes.push([id,reason]);}};
+ let reply=()=>{throw Error('connect refused 192.0.2.7:443');};
+ const f=await setup({settings:{dailyAnonymous:20,perMinute:100},model:upstream(call=>reply(call)),options:{log}}),b=await f.browser();
+ await refused(b.ask(),'ai_upstream_unreachable',502);
+ reply=()=>new Response('{"error":{"message":"server on fire"}}',{status:500});await refused(b.ask(),'ai_upstream_error',502);
+ reply=()=>new Response('{"error":{"message":"bad key sk-upstream"}}',{status:401});await refused(b.ask(),'ai_upstream_rejected',502);
+ reply=()=>new Response('{"error":{"message":"messages too long","code":"context_length_exceeded"}}',{status:400});await assert.rejects(b.ask(),{code:'ai_request_rejected'});
+ reply=()=>new Response(sse('好',{prompt_tokens:1,completion_tokens:1}),{headers:{'content-type':'text/event-stream'}});await read(await b.ask());
+ assert.deepEqual(notes,[['site-ai','模型上游连不上'],['site-ai','模型上游返回 HTTP 500'],['site-ai','模型上游返回 HTTP 401'],['site-ai','ok'],['site-ai','ok']]);
+});
 test('anonymous use can be closed, is capped by address and slowed by the minute',async()=>{
  const closed=await setup({settings:{dailyAnonymous:0}}),visitor=await closed.browser();
  assert.equal(visitor.session.body.limit,0);await refused(visitor.ask(),'ai_sign_in_required',403);assert.equal(closed.model.calls.length,0);

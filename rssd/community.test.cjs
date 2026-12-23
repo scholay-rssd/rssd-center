@@ -28,6 +28,8 @@ test('unavailable sources keep webhook retry eligibility and topic-only recovery
  assert.equal((await f.service.status({orgId:'fixture-org',admin:true})).events,0);
  const topic=event({topic:{id:415123,archetype:'regular',created_by:{username:'fixture-author'}}},'topic-event','topic_created');
  assert.equal((await f.service.accept(topic.raw,topic.headers)).statusCode,503);assert.equal((await f.service.status({orgId:'fixture-org',admin:true})).events,0);
+ assert.equal((await f.service.status({orgId:'fixture-org',admin:true})).lastEventAt,null);
  f.published.push(other);assert.equal((await f.service.accept(topic.raw,topic.headers)).body.status,'linked');
+ assert(Math.abs(Date.parse((await f.service.status({orgId:'fixture-org',admin:true})).lastEventAt)-Date.now())<60000);
  assert.equal((await f.service.publicLinks('metho')).links['/news/new/'],'https://enterscholar.com/t/-/415123');
 });

@@ -31,6 +31,7 @@ const { RssdExternalPosts } = require('../../../../rssd/external-posts.cjs');
 const { RssdMounts } = require('../../../../rssd/mounts.cjs');
 const { RssdSources } = require('../../../../rssd/sources.cjs');
 const { RssdOpsMessages } = require('../../../../rssd/ops-messages.cjs');
+const { ConnectorLog } = require('../../../../rssd/connectors.cjs');
 
 @Injectable()
 export class RssdService implements OnModuleInit, OnModuleDestroy {
@@ -47,7 +48,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly siteAi: any;
   readonly siteAccounts: any;
   readonly labels = new RssdLabels();
-  readonly minicod = new RssdMinicod();
+  readonly minicod: any;
   readonly community: any;
   readonly editorial: any;
   readonly migration: any;
@@ -61,6 +62,9 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
   constructor(prisma: PrismaService, posts: PostsService, temporal: TemporalService) {
     this.store = new RssdStore(prisma,{writingDefaults:new WritingDefaults()});
+    // Connectors that keep no ledger of their own note each outcome here, for the connector list on the health page.
+    const connectorLog = new ConnectorLog((sql: string, params: any[]) => prisma.$executeRawUnsafe(sql, ...params));
+    this.minicod = new RssdMinicod({log: connectorLog});
     // The store asks the mount library which persona writes a work when a demand is claimed.
     this.mounts = this.store.mounts = new RssdMounts(this.store);
     this.sources = new RssdSources(this.store);
@@ -73,8 +77,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.community = new RssdCommunity(this.store);
     this.guestbook = new RssdGuestbook(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
     this.siteServices = new SiteServices(this.store, {secret: process.env.RSSD_ENCRYPTION_KEY || process.env.JWT_SECRET});
-    this.siteAccounts = new SiteAccounts(this.store, this.siteServices, {mailer: createMailer(process.env)});
-    this.siteAi = new SiteAi(this.store, this.siteServices, {identify: (context: any, headers: any, cookies: any) => this.siteAccounts.identify(context, headers, cookies)});
+    this.siteAccounts = new SiteAccounts(this.store, this.siteServices, {mailer: createMailer(process.env, {log: connectorLog})});
+    this.siteAi = new SiteAi(this.store, this.siteServices, {log: connectorLog, identify: (context: any, headers: any, cookies: any) => this.siteAccounts.identify(context, headers, cookies)});
     this.media = new RssdMedia(this.store, {directory: process.env.RSSD_MEDIA_DIRECTORY, origin: process.env.FRONTEND_URL});
     this.migration = new RssdMigration(this.store, this.media);
     this.editorial = new RssdEditorial(this.store, this.media);

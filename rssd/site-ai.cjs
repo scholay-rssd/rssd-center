@@ -294,8 +294,8 @@ class SiteAi{
  // identify(context,headers,cookies) names a signed-in caller as {id, client}; the account service provides it.
  // platforms maps a platform id to its verifier. bound(context,platform,subject) names the site account an
  // outside identity belongs to, as {id}; nothing binds one yet, so every platform user counts as themselves.
- constructor(store,services,{fetchImpl=fetch,identify=async()=>null,platforms={linuxdo:new LinuxdoPlatform()},bound=async()=>null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
-  this.store=store;this.db=store.db;this.services=services;this.fetch=fetchImpl;this.identify=identify;this.platforms=platforms;this.bound=bound;
+ constructor(store,services,{fetchImpl=fetch,identify=async()=>null,platforms={linuxdo:new LinuxdoPlatform()},bound=async()=>null,log=null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
+  this.store=store;this.db=store.db;this.services=services;this.fetch=fetchImpl;this.identify=identify;this.platforms=platforms;this.bound=bound;this.log=log;
   this.maxStreams=maxStreams;this.firstByteMs=firstByteMs;this.idleMs=idleMs;this.totalMs=totalMs;this.active=0;this.bySite=new Map();
  }
 
@@ -431,8 +431,15 @@ class SiteAi{
    response=await send();
    // A thinking switch turned from another format is a hint: an upstream that does not know it is asked again without it.
    if(format!=='chat'&&(payload.thinking||payload.reasoning_effort)&&[400,422].includes(response.status)){await response.body?.cancel().catch(()=>{});delete payload.thinking;delete payload.reasoning_effort;response=await send();}
-  }catch{clearTimeout(first);leave();await release();fail('模型服务暂时连不上，请稍后再试',502,'ai_upstream_unreachable');}
+  }catch{clearTimeout(first);leave();await release();if(!own)void this.log?.failure(c.orgId,'site-ai','模型上游连不上');fail('模型服务暂时连不上，请稍后再试',502,'ai_upstream_unreachable');}
   clearTimeout(first);
+  // For the connector list (connectors.cjs): the Center's own upstream failed when it refused the Center or
+  // broke. A request it turned down for its content or the site's budget shows it working. A caller's own key
+  // goes to the caller's own endpoint and says nothing about the Center's.
+  if(!own){
+   if(response.ok||[400,402,404,413,422,429].includes(response.status))void this.log?.success(c.orgId,'site-ai');
+   else void this.log?.failure(c.orgId,'site-ai','模型上游返回 HTTP '+response.status);
+  }
   if(!response.ok){
    const detail=await refusal(response);leave();await release();
    const quota=/quota|insufficient|balance|额度|余额/i.test(detail.code+' '+detail.message);

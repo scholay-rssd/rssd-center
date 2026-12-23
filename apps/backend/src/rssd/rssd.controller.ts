@@ -59,7 +59,7 @@ export class RssdController {
     res.status(200).json(result);
   }
   @Get('/identity') identity(@Req() req: any) { return {protocolVersion: 1, ...req.rssd}; }
-  @Get('/health') health(@Req() req: any) { return health(this.rssd.store, req.rssd); }
+  @Get('/health') health(@Req() req: any) { return health(this.rssd.store, req.rssd, {labels: this.rssd.labels, community: this.rssd.community}); }
   @Get('/metrics/freshness') @Header('Cache-Control', 'private, no-store') metricsFreshness(@Req() req: any) { return siteMetrics.freshness(this.rssd.store, req.rssd); }
   @Get('/metrics/overview') @Header('Cache-Control', 'private, no-store') metricsOverview(@Req() req: any, @Query() query: any) { return siteMetrics.overview(this.rssd.store, req.rssd, query); }
   @Get('/metrics/sites/:siteId') @Header('Cache-Control', 'private, no-store') metricsSite(@Req() req: any, @Param('siteId') siteId: string, @Query() query: any) { return siteMetrics.site(this.rssd.store, req.rssd, siteId, query); }

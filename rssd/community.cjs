@@ -46,7 +46,8 @@ class RssdCommunity{
  async status(ctx){
   admin(ctx);if(!this.configFile)return {configured:false};const {config,links}=await this.ready();
   if(config.orgId!==ctx.orgId)p.fail('Community access denied',403);
-  return {configured:true,links:links.db.prepare('SELECT count(*) AS n FROM links').get().n,events:links.db.prepare('SELECT count(*) AS n FROM events').get().n};
+  return {configured:true,links:links.db.prepare('SELECT count(*) AS n FROM links').get().n,events:links.db.prepare('SELECT count(*) AS n FROM events').get().n,
+   lastEventAt:(at=>at?new Date(at).toISOString():null)(links.db.prepare('SELECT max(created) AS at FROM events').get().at)};
  }
  async close(){if(this.loaded)await this.loaded.links.close();}
 }
