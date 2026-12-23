@@ -10,7 +10,7 @@ const {LinuxdoPlatform}=require('./platform-linuxdo.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 // The last four count a signed-in caller over a period of its own instead of over the site's day; null leaves one out of use.
-const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false,keepConversations:true,
+const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false,keepConversations:true,keepSignedIn:false,
  monthlySignedIn:null,memberFiveHours:null,memberWeekly:null,memberMonthly:null};
 const LIMITS={dailySignedIn:100000,dailyMember:100000,dailyAnonymous:100000,dailyAnonymousPerAddress:100000,perMinute:600,maxOutputTokens:1000000,maxBodyBytes:4194304,maxConcurrent:1000};
 const PERIOD_LIMITS={monthlySignedIn:3000000,memberFiveHours:100000,memberWeekly:1000000,memberMonthly:3000000};
@@ -82,6 +82,7 @@ function settings(input,previous={}){
  if(nested.some((limit,index)=>index&&limit<nested[index-1]))fail('A member\'s limit for a shorter period cannot be above its limit for a longer one',400,'invalid_request');
  if(typeof value.ownKey!=='boolean')fail('ownKey must be true or false',400,'invalid_request');
  if(typeof value.keepConversations!=='boolean')fail('keepConversations must be true or false',400,'invalid_request');
+ if(typeof value.keepSignedIn!=='boolean')fail('keepSignedIn must be true or false',400,'invalid_request');
  return Object.fromEntries(known.map(key=>[key,value[key]]));
 }
 
@@ -405,6 +406,13 @@ class SiteAi{
   const rows=await q(this.db,`SELECT id,at,subject,"callerKind",model,"noticeVersion",question,answer FROM rssd_ai_conversations WHERE "siteId"=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`,siteId,from,size);
   return {siteId,keptDays:KEPT_DAYS,conversations:rows.map(row=>({...row,id:Number(row.id),subject:row.subject.slice(0,12)}))};
  }
+ // The owner deletes what was kept of one account on one site: a user who takes the agreement back asks the owner.
+ async forgetAccount(ctx,siteId,input){
+  admin(ctx);p.object(input,'request');const accountId=p.text(input.accountId,'accountId',200);
+  if(!await this.services.row(ctx,siteId,'ai'))fail('AI service not found',404,'not_found');
+  const hash=await this.services.hasher(ctx,siteId);
+  return {siteId,deleted:Number(await x(this.db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',siteId,hash('usage:account:'+accountId)))};
+ }
  // Deletes what has been kept longer than KEPT_DAYS; at most once an hour.
  async forgetOld(){
   const now=this.services.now();if(this.forgotAt&&now-this.forgotAt<3600000)return;this.forgotAt=now;
@@ -500,7 +508,8 @@ class SiteAi{
    return {status:200,contentType:'application/json',stream:(async function*(){yield Buffer.from(JSON.stringify({conversations:'deleted'}));})()};
   }
   const {payload,own}=prepare(shape.request(body),c.config,upstream.ownKeyEndpoints);
-  const keep=Boolean(consent)&&c.config.keepConversations!==false,question=keep?said([...payload.messages].reverse().find(message=>message?.role==='user')):'';
+  // Where a site's sign-in page lets nobody in without agreeing (keepSignedIn), a signed-in caller has agreed and needs no mark.
+  const agreed=consent||(who.account&&c.config.keepSignedIn===true?'sign-in':''),keep=Boolean(agreed)&&c.config.keepConversations!==false,question=keep?said([...payload.messages].reverse().find(message=>message?.role==='user')):'';
   // A paid answer names the model the caller asked for; an own-key answer keeps the caller's own.
   const mask=shape.answer(payload.stream===true,own?payload.model:reportedModel(body?.model),Boolean(own));
   await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
@@ -567,7 +576,7 @@ class SiteAi{
      siteId,c.day,c.hash('usage:'+who.subject),Boolean(who.account),payload.model,Boolean(own),usage?.input||0,usage?.output||0,who.kind);
    }catch(error){console.error('RSSD site AI usage was not recorded:',error?.message);}
    if(keep&&question&&reader.answer)try{
-    await x(self.db,'INSERT INTO rssd_ai_conversations ("siteId",subject,"callerKind",model,"noticeVersion",question,answer) VALUES ($1,$2,$3,$4,$5,$6,$7)',siteId,kept,who.kind,payload.model,consent,question,reader.answer);
+    await x(self.db,'INSERT INTO rssd_ai_conversations ("siteId",subject,"callerKind",model,"noticeVersion",question,answer) VALUES ($1,$2,$3,$4,$5,$6,$7)',siteId,kept,who.kind,payload.model,agreed,question,reader.answer);
     await self.forgetOld();
    }catch(error){console.error('RSSD site AI conversation was not kept:',error?.message);}
   };

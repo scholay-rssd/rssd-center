@@ -61,6 +61,13 @@ class SiteServices{
   return {sites,services};
  }
 
+ // The site's own hash of a value, for the owner: the same one a public request's context carries.
+ async hasher(ctx,id){
+  admin(ctx);const row=await one(this.db,'SELECT "sealedSecret" FROM rssd_site_access WHERE "siteId"=$1 AND "orgId"=$2',siteId(id),ctx.orgId);
+  if(!row)p.fail('Site not found',404,'not_found');
+  const secret=this.cipher.open(row.sealedSecret,'site-access:'+ctx.orgId+':'+id);
+  return value=>createHmac('sha256',secret).update(id+':'+value).digest('hex');
+ }
  // A public request: only the site's reverse proxy holds the credential and
  // may state the visitor's address.
  async authorized(id,name,headers){
