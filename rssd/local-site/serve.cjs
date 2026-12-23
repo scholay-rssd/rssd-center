@@ -110,7 +110,7 @@ const PAGE=`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="
 <h1>本机联调站点</h1><p><small>开发用的替身页面。账号只存在于这一次运行里，停掉服务就没有了。</small></p>
 <form id="sign" hidden><label>邮箱<input name="email" type="email" required autocomplete="username"></label><label>密码（至少 8 位）<input name="password" type="password" required minlength="8" autocomplete="current-password"></label>
 <button name="go" value="sign-in">登录</button><button name="go" value="register">注册并登录</button></form>
-<div id="agree" hidden><p>应用 <b id="client"></b> 想登录账号 <b id="who"></b></p><button id="yes">同意</button><button id="other">换一个账号</button></div>
+<div id="agree" hidden><p>应用 <b id="client"></b> 想用账号 <b id="who"></b> 登录</p><button id="yes">用这个账号继续</button><button id="other">换一个账号</button></div>
 <p id="said" role="alert"></p>
 <script>
 const query=new URLSearchParams(location.search),asked={clientId:query.get('client_id'),redirectUri:query.get('redirect_uri'),codeChallenge:query.get('code_challenge'),codeChallengeMethod:query.get('code_challenge_method'),state:query.get('state')};
