@@ -134,11 +134,11 @@ function prepare(body,config,ownKeyEndpoints){
  return {payload,own};
 }
 
-// Reads the usage block out of an answer as it passes, without holding the answer.
 // What is kept of one question or one answer, in characters.
 const KEPT_CHARS=20000;
-// Kept conversations are deleted after this long.
-const KEPT_DAYS=183;
+// Kept conversations are deleted after this long. Users are told six months at most, and a deleted row is still in
+// the encrypted backups for up to eight weeks (backup.py, `weekly`), so it goes eight weeks before the six months are up.
+const KEPT_DAYS=183-8*7;
 // The words of one message: its text, without pictures or other parts.
 const said=message=>(typeof message?.content==='string'?message.content:Array.isArray(message?.content)?message.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text).join('\n'):'').slice(0,KEPT_CHARS);
 // Reads what an answer cost as it passes and, with keep, what it said.
@@ -413,7 +413,8 @@ class SiteAi{
   const hash=await this.services.hasher(ctx,siteId);
   return {siteId,deleted:Number(await x(this.db,'DELETE FROM rssd_ai_conversations WHERE "siteId"=$1 AND subject=$2',siteId,hash('usage:account:'+accountId)))};
  }
- // Deletes what has been kept longer than KEPT_DAYS; at most once an hour.
+ // Deletes what has been kept longer than KEPT_DAYS; at most once an hour. The backend's own timer calls it too
+ // (rssd.service.ts): a row goes when its time is up, whether or not anyone still asks anything.
  async forgetOld(){
   const now=this.services.now();if(this.forgotAt&&now-this.forgotAt<3600000)return;this.forgotAt=now;
   await x(this.db,'DELETE FROM rssd_ai_conversations WHERE at<$1',new Date(now-KEPT_DAYS*DAY));

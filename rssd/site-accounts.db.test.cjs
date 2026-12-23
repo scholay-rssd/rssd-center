@@ -492,6 +492,15 @@ test('a visitor deletes their account from the page, with the password, for ever
  const tokens=await signIn();
  // The same account signed in on a second site of the pool.
  const sister=await f.site('readers'),there=await sister.browser();await there.signIn({email:mail,password:PASSWORD});
+ // Conversations the AI relay kept: this account's here, kept by the relay itself, its own on the second site, and somebody else's.
+ const ai=new SiteAi(store,f.services,{fetchImpl:async()=>new Response('data: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}}),identify:(c,headers,cookies)=>f.accounts.identify(c,headers,cookies)});
+ await ai.saveUpstream(f.owner,{baseUrl:'http://aggregator.internal:3000/v1'});
+ await ai.save(f.owner,site.siteId,{workspaceId:'research',enabled:true,upstreamToken:'sk-site-upstream-token',settings:{models:['fast'],defaultModel:'fast',keepSignedIn:true}});
+ const reply=await ai.chat(site.siteId,{...site.proxy('198.51.100.77'),authorization:'Bearer '+tokens.accessToken},{},{messages:[{role:'user',content:'在本站问的'}],stream:true});for await(const chunk of reply.stream)void chunk;
+ const sisterHash=await f.services.hasher(f.owner,sister.siteId);
+ for(const [who,question] of [[id,'在另一个站问的'],[randomUUID(),'别人问的']])await db.$executeRawUnsafe('INSERT INTO rssd_ai_conversations ("siteId",subject,"callerKind",model,"noticeVersion",question,answer) VALUES ($1,$2,$3,$4,$5,$6,$7)',sister.siteId,sisterHash('usage:account:'+who),'account','fast','sign-in',question,'答');
+ const kept=async()=>(await db.$queryRawUnsafe('SELECT question FROM rssd_ai_conversations WHERE "siteId" IN ($1,$2) ORDER BY id',site.siteId,sister.siteId)).map(row=>row.question);
+ assert.deepEqual(await kept(),['在本站问的','在另一个站问的','别人问的']);
  // Only from the site's page, signed in, and with the right password.
  const stranger=await site.browser('203.0.113.50');
  await refused(stranger.deleteAccount({password:PASSWORD}),'account_sign_in_required',401);
@@ -504,6 +513,7 @@ test('a visitor deletes their account from the page, with the password, for ever
  for(const table of ['rssd_accounts','rssd_account_sessions','rssd_account_codes'])
   assert.equal((await db.$queryRawUnsafe(`SELECT count(*)::integer AS n FROM ${table} WHERE ${table==='rssd_accounts'?'id':'"accountId"'}=$1`,id))[0].n,0,table);
  assert.equal((await db.$queryRawUnsafe('SELECT count(*)::integer AS n FROM rssd_account_email_codes WHERE email=$1',mail))[0].n,0);
+ assert.deepEqual(await kept(),['别人问的']);
  assert.equal((await there.session()).body.signedIn,false);
  await refused(me(tokens.accessToken),'account_token_invalid',401);
  await refused(there.signIn({email:mail,password:PASSWORD}),'account_sign_in_failed',401);

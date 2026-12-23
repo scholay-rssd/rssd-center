@@ -61,12 +61,22 @@ class SiteServices{
   return {sites,services};
  }
 
- // The site's own hash of a value, for the owner: the same one a public request's context carries.
+ // A site's own hash of a value: what is stored about a visitor or an account is stored under it.
+ hashOf(orgId,id,sealedSecret){
+  const secret=this.cipher.open(sealedSecret,'site-access:'+orgId+':'+id);
+  return value=>createHmac('sha256',secret).update(id+':'+value).digest('hex');
+ }
+ // The same hash for the owner.
  async hasher(ctx,id){
   admin(ctx);const row=await one(this.db,'SELECT "sealedSecret" FROM rssd_site_access WHERE "siteId"=$1 AND "orgId"=$2',siteId(id),ctx.orgId);
   if(!row)p.fail('Site not found',404,'not_found');
-  const secret=this.cipher.open(row.sealedSecret,'site-access:'+ctx.orgId+':'+id);
-  return value=>createHmac('sha256',secret).update(id+':'+value).digest('hex');
+  return this.hashOf(ctx.orgId,id,row.sealedSecret);
+ }
+ // And for every site whose accounts live in one pool: an account that goes, goes from all of them.
+ async poolHashers(orgId,pool){
+  const rows=await q(this.db,`SELECT a."siteId",a."sealedSecret" FROM rssd_site_access a JOIN rssd_site_services s ON s."siteId"=a."siteId" AND s.service='account'
+   WHERE a."orgId"=$1 AND s.config->>'pool'=$2 ORDER BY a."siteId"`,orgId,pool);
+  return rows.map(row=>({siteId:row.siteId,hash:this.hashOf(orgId,row.siteId,row.sealedSecret)}));
  }
  // A public request: only the site's reverse proxy holds the credential and
  // may state the visitor's address.
@@ -75,7 +85,7 @@ class SiteServices{
    FROM rssd_site_access a LEFT JOIN rssd_site_services s ON s."siteId"=a."siteId" AND s.service=$2 WHERE a."siteId"=$1`,siteId(id),service(name));
   if(!row||!row.enabled||!equal(row.proxyTokenHash,p.hash(String(headers['x-rssd-site-token']||''))))p.fail('Service unavailable',403,'service_unavailable');
   const clientIp=headers['x-rssd-client-ip'];if(typeof clientIp!=='string'||!isIP(clientIp))p.fail('Trusted site proxy required',403,'service_unavailable');
-  const secret=this.cipher.open(row.sealedSecret,'site-access:'+row.orgId+':'+id),hash=value=>createHmac('sha256',secret).update(id+':'+value).digest('hex');
+  const hash=this.hashOf(row.orgId,id,row.sealedSecret);
   return {siteId:id,orgId:row.orgId,workspaceId:row.workspaceId,home:row.home,timezone:row.timezone,config:row.config,hash,cookieName:'__Host-rssd-visitor-'+id,day:dayIn(row.timezone)(this.now()),clientIp};
  }
  // When the site's day of a request ends: the first instant of its next day. It is looked for, not

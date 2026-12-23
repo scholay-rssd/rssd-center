@@ -116,6 +116,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     // Operations-message pushes, retries, expiry and the stale flag run with the publication dispatcher.
     if (process.env.RSSD_DISPATCH_ENABLED === '1') this.opsTimer = setInterval(() => {
       this.ops.tick().catch(() => console.error('RSSD operations messages could not access their queue'));
+      // Conversations the site AI kept go when their time is up; it looks at most once an hour.
+      this.siteAi.forgetOld().catch(() => console.error('RSSD site AI could not delete expired conversations'));
     }, 60000);
     if (process.env.RSSD_DISPATCH_ENABLED === '1') this.timer = setInterval(() => {
       this.publisher.tick().catch(() => console.error('RSSD publisher could not access its queue'));
