@@ -34,11 +34,11 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-services/upstream | `baseUrl` of the one OpenAI-compatible upstream, and `ownKeyEndpoints`, the HTTPS endpoints a visitor's own key may be sent to |
 | POST /site-services/:siteId/ai | `workspaceId`, `enabled`, `settings`, `upstreamToken`. Omitted fields keep their stored values. The token is stored encrypted and never read back |
 | GET /site-services/:siteId/ai/usage | `days` (30). Requests and tokens by day, model, `callerKind` (`visitor`, `account` or `platform:ID`; `signedIn` is still given), own key or not |
-| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`, `emailCodes`, `mailName`, `identities`), `identitySecrets`. Omitted fields keep their stored values. A site keeps the pool it started with. A platform's client secret is stored encrypted and never read back: the answer says only `hasIdentitySecret` |
+| POST /site-services/:siteId/account | `workspaceId`, `enabled`, `settings` (`pool`, `registration`, `clients`, `emailCodes`, `mailName`, `identities`, `membership`), `identitySecrets`, `paymentSecrets`. Omitted fields keep their stored values. A site keeps the pool it started with. A platform's client secret is stored encrypted and never read back: the answer says only `hasIdentitySecret`. `settings.membership` and `paymentSecrets` are what a membership of the site is and the payment platform's keys; see Membership and Buying a membership, under Accounts. The keys too are stored encrypted and never read back: the answer says only `hasPaymentSecret`, `{"waffo": {"test": {"apiKey", "webhookKey"}, "live": {…}}}`, each true or false |
 | POST /site-services/:siteId/relay | `workspaceId`, `enabled`, `settings` (see The device relay). Omitted fields keep their stored values. Switching it on needs the site's account service (`site_account_required`, 409) |
 | POST /site-services/:siteId/storage | `workspaceId`, `enabled`, `settings` (see Storage). Omitted fields keep their stored values. Switching it on needs the site's account service |
-| GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, `memberships` (who holds one on which site; at most 500 are listed, and `membershipCount` says how many there are) and each registered site's account service |
-| GET /site-accounts/search | `email`, or `id`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities`, its `memberships` (one per site, those that have run out included; `live` says which have not), its `notices` (the versions of each site's notice it agreed to: `{siteId, version, firstAt, lastAt}`) and its count of live sessions |
+| GET /site-accounts | `mail` (whether the Center can send mail), pools with their account counts and sites, the 20 latest registrations, `memberships` (who holds the owner's grant on which site; at most 500 are listed, and `membershipCount` says how many there are), `memberSources` (how many accounts each source makes a member right now, `{siteId, source, count}`) and each registered site's account service |
+| GET /site-accounts/search | `email`, or `id`, or `platform` and `name` (the user's name or number on that platform) for an account that has no address. The organization's accounts that match, each with its `identities`, its `memberships` (the owner's grants, one per site, those that have run out included; `live` says which have not), its `periods` (what it holds from the other sources of a membership, `{siteId, source, until, startedAt, updatedAt, live}`), its `payments` (the latest 20 a payment platform reported for it: `{siteId, provider, mode, paymentId, plan, period, status, currency, amount, paidAt, updatedAt}`, with `status` one of `paid`, `refunded`, `disputed`), its `notices` (the versions of each site's notice it agreed to: `{siteId, version, firstAt, lastAt}`) and its count of live sessions |
 | POST /site-accounts/:id/status | `status`: `active` or `disabled`. Disabling ends the account's sessions |
 | POST /site-accounts/:id/revoke | Ends the account's sessions |
 | POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces every earlier one |
@@ -131,6 +131,7 @@ does not name, and an upstream with no such list are let through.
 | `ownKey` | false | Whether a visitor may bring a key |
 | `keepConversations` | true | Whether conversations are kept to improve the site's AI, for callers who agreed to it; see What is stored |
 | `keepSignedIn` | false | Set it only where the site's sign-in and registration pages let nobody in without agreeing to the notice, and the notice says that conversations are kept to improve the AI until the user turns it off. A signed-in caller's conversations are then kept with no mark from the app, unless the account has turned it off (see Improving the site's AI, under Accounts); the row's notice version reads `sign-in` |
+| `promptScan` | false | Whether every paid request is first shown to the payment platform's prompt scan; see The prompt scan |
 | `platforms` | none | The outside platforms whose users may call from inside the platform; see Platform users |
 
 The day is the site's, by its timezone. A request that gets no answer (the
@@ -189,6 +190,66 @@ equal one of the organization's `ownKeyEndpoints`. The key is used for that one
 request and is never stored or logged. Such a request keeps its own model and
 limits, does not count against any allowance, and is still limited by
 the minute and recorded as usage.
+
+### The prompt scan
+
+A site that sells its membership through Waffo Pancake (see Buying a
+membership, under Accounts) is asked by that platform to scan every prompt
+before an AI answers it. `promptScan` turns that on for the site. It is off
+until the owner turns it on, and a site that has it off asks the platform
+nothing.
+
+With it on, every request that goes to the Center's own upstream is scanned
+first, whoever the caller is: a visitor, a signed-in account, a member, a
+platform user, and a request a client sent by itself while its user typed. A
+request with the caller's own key (A visitor's own key) is **not** scanned:
+it does not go to the site's model, and the site's merchant account does not
+answer for it.
+
+- **What is sent**: the words of the caller's latest message, the last one
+  with the role `user`, and nothing else. Not the site's `identity`, not
+  earlier messages, not answers, not pictures, not who is asking, not their
+  address. A text part's words are sent, joined by a line break. A message
+  with no words (a picture alone) has nothing to scan and goes on. The
+  platform says it keeps no prompt. The call is
+  `POST https://api.waffo.ai/v1/actions/verification/scan-prompt`, signed with
+  the site's API key for the environment its membership settings name.
+- **Length**: one scan takes 10,000 characters. A longer message is scanned in
+  pieces of that length, one after the other, up to four (40,000 characters),
+  and the first piece that is not allowed decides. A message longer than that
+  is not sent to a model: `ai_prompt_too_long` (413).
+- **Time**: all scans of one request share 3 seconds. A scan the platform
+  failed on itself (a 5xx, or no connection) is tried once more inside that
+  time. One it refused (a 4xx, a 429 among them) is not.
+- **`allow`**: the request goes on as it would have.
+- **`block`**, and **`review`** with any reason but `service_degraded`: no
+  model is asked. The caller gets `ai_content_refused` (400), the same answer
+  as when the model service refuses a request for its content, on every site
+  that scans, whether or not it keeps compliance records. As there, the first
+  five such refusals of a caller's day do not count against its allowance.
+- **No verdict** (`review` with `service_degraded`, a 429, a timeout, an
+  answer that cannot be read, or keys that are missing): no model is asked,
+  nothing is generated, and the request does not count against any allowance.
+  The caller gets `ai_scan_unavailable` (503) and may ask again.
+
+**What is kept.** Nothing of the scan is kept by a site that keeps no
+compliance records. On one that does, the call's line in `rssd_ai_calls`
+carries `scanAction`, `scanReason` and `scanRequestId`: the verdict (`allow`,
+`block`, `review`, `unavailable`, `too_long`), its reason code and the number
+the platform gave the scan, which ties the generation to it. No word of the
+prompt. A prompt that was turned down is also a row of `rssd_ai_refusals`,
+with `stage` `input`, `code` `prompt_scan_` and the reason, and the question
+as for any refusal. The owner reads all of it where the other compliance
+records are read.
+
+Before the switch is turned on: the site's membership settings hold the
+platform's merchant number and API key, and the site's public notice says that
+a prompt is sent to the payment platform's scan before it is answered.
+
+The platform allows 100 scans a minute for a merchant. A site whose callers
+ask more often than that gets `ai_scan_unavailable` for the rest, so the
+switch is not for a site with more traffic than that until the platform has
+raised the limit.
 
 ### What is stored
 
@@ -330,8 +391,10 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 | `ai_session_required` | 403 | Not from the site's pages; fetch `session` again |
 | `ai_sign_in_required` | 403 | Anonymous use is closed |
 | `ai_invalid_request`, `ai_request_rejected` | 400 | Malformed, or refused by the model. On a paid request the model's own words are not passed on: they may name it |
-| `ai_content_refused` | 400 | The model service refused the request, or stopped the answer, for its content. Only from a site that keeps compliance records (see there); any other site answers `ai_request_rejected`. Asking again with the same words will not help |
+| `ai_content_refused` | 400 | The model service refused the request, or stopped the answer, for its content. Only from a site that keeps compliance records (see there); any other site answers `ai_request_rejected`. Also, on any site that scans prompts, the scan turned the prompt down (see The prompt scan). Asking again with the same words will not help |
 | `ai_request_too_large` | 413 | |
+| `ai_prompt_too_long` | 413 | On a site that scans prompts: the latest message is longer than the scan takes (40,000 characters). Sending it in parts helps |
+| `ai_scan_unavailable` | 503 | On a site that scans prompts: no verdict could be had, so nothing was generated and nothing counted. Asking again later may help |
 | `ai_rate_limited`, `ai_site_budget` | 429 | |
 | `ai_daily_limit`, `ai_five_hour_limit`, `ai_weekly_limit`, `ai_monthly_limit` | 429 | Out of the allowance for that period (see Allowances); `session` says when it starts again |
 | `ai_busy` | 503 | |
@@ -455,6 +518,8 @@ The site proxies these routes to `CENTER/api/rssd/public/v1/sites/SITE/account/`
 | Site route | Center route | |
 | --- | --- | --- |
 | GET /api/account/session | session | Issues the visitor cookie when there is none. Returns `csrf`, `signedIn`, `account` (`{email, identities, membership, improve}` or null; `email` is null for an account that has none yet, `membership` is null for one that is not a member of this site: see Membership, and for `improve` see Improving the site's AI), `registration`, `emailCodes`, `providers` (the platforms a visitor may sign in with here, such as `["linuxdo"]`), `notice` (true: a page may send the version of the site's notice; see The notice a visitor agrees to) |
+| GET /api/account/membership/plans | membership/plans | What a membership of the site is and what is for sale; see Buying a membership. Needs no sign-in |
+| POST /api/account/membership/checkout | membership/checkout | `plan`. Opens a checkout at the payment platform for the account that is signed in; see Buying a membership |
 | POST /api/account/email-code | email-code | `email`, `purpose` (`register` or `reset`). Mails a code; see Codes by mail |
 | POST /api/account/register | register | `email`, `password`, and `code` when `emailCodes` is on. Optionally `notice`; see The notice a visitor agrees to. Creates the account and signs it in |
 | POST /api/account/sign-in | sign-in | `email`, `password`, and optionally `notice` |
@@ -517,7 +582,9 @@ client token, a device registered, taken over and removed (with its id and
 platform; never its record or its name), improving turned off or on (with how many conversations
 were deleted), and the owner's disabling, enabling, ending of sessions,
 creation of a reset code, and granting, changing and ending of a membership
-(with the site, the plan and when it runs out; never the owner's note). On a site that keeps
+(with the site, the plan and when it runs out; never the owner's note), a trial started, a checkout opened, and
+what a payment platform reported: a payment, a refund, a chargeback and its end (each with the payment's number at
+the platform and when the purchases now run out; never a buyer's address or name). On a site that keeps
 compliance records, the rows a user caused also say from which address and port.
 
 | Code | Status | |
@@ -546,11 +613,17 @@ compliance records, the rows a user caused also say from which address and port.
 | `account_email_codes_off` | 403 | The site does not mail codes |
 | `account_mail_failed` | 502 | The mail did not go out; nothing was used up, try again |
 | `account_rate_limited` | 429 | Too many calls. A client's refresh is told so too in one other case; see Clients |
+| `membership_purchase_unavailable` | 403 | The site sells no membership, or its settings for selling are not complete |
+| `membership_plan_unknown` | 400 | `plan` is not one of the site's |
+| `membership_lifetime` | 409 | The account's membership does not run out: there is nothing to add to it |
+| `membership_checkout_failed` | 502 | The payment platform opened no checkout; try again |
 
 Tables: `rssd_account_pools`, `rssd_accounts`, `rssd_account_sessions`,
 `rssd_account_codes`, `rssd_account_email_codes`, `rssd_account_identities`,
-`rssd_account_memberships`, `rssd_account_notices`, `rssd_account_improve_off`,
-`rssd_account_devices`, `rssd_account_removed_devices`.
+`rssd_account_memberships`, `rssd_account_membership_periods`,
+`rssd_membership_payments`, `rssd_payment_events`, `rssd_account_notices`,
+`rssd_account_improve_off`, `rssd_account_devices`,
+`rssd_account_removed_devices`.
 
 ### The notice a visitor agrees to
 
@@ -764,26 +837,74 @@ Center's. Without it the mail names the site's host.
 
 ### Membership
 
-The owner may hand an account a membership on one site: a plan, the time it
-runs out, and what it entitles to there. The site's pages and clients read it,
-and the Center's own services act on it.
+An account may hold a membership on one site: what it entitles to there and
+the time it runs out. The site's pages and clients read it, and the Center's
+own services act on it. The applications themselves are free: a membership
+is for the site's own cloud services, and only for those.
 
-- Only the owner grants one, by hand, in the Center's settings or with the two
-  owner routes named below. The Center takes no payment, and no route lets a
-  visitor, a page or a client get, extend or upgrade a membership. So a site
-  may tell a visitor whether they are a member and what that gives. It must
-  not offer one for sale, a trial or an upgrade: nothing here would honor it.
+**Sources.** A membership has sources, which stand side by side for one
+account on one site:
+
+| Source | Where it comes from | Runs out |
+| --- | --- | --- |
+| `grant` | The owner, by hand, in the Center's settings or with the two owner routes named below | When the owner said, or never |
+| `trial` | The Center, once for an account, when the account first uses a member's service; see The trial | After the site's `trialDays` |
+| `waffo` | What the account bought through Waffo Pancake; see Buying a membership | A calendar month or year after each payment, one after the other |
+| `apple` | An App Store subscription; see Apple subscriptions. Nothing writes it yet | |
+
+The account is a member while **any** source has not run out. Its membership
+runs until the **latest** end among them, and a source with no end makes it
+one that does not run out. The sources know nothing of each other: a grant
+that the owner ends takes nothing from a purchase, a refund takes nothing
+from a grant, and a purchase beside a grant for good is kept and counts on the
+day that grant is ended.
+
 - A membership is one site's. Sites of one pool share the account and not the
   membership: the same person signed in at another site of the pool is not a
-  member there unless the owner grants that too.
+  member there, whatever the source.
 - An account with no address can hold one. The owner finds it by its name or
   number on its platform.
 - One that has run out gives nothing from that moment: `membership` is null
-  and the allowance is the ordinary one. Its record stays for the owner to
-  see until it is ended or granted anew.
-- Deleting the account deletes its memberships. An account made afterwards,
-  even with the same address, is not a member. Disabling an account leaves
-  its membership as it is.
+  and the allowance is the ordinary one. The record of a grant stays for the
+  owner to see until it is ended or granted anew. The record of a trial stays
+  for as long as the account does, so that it has no second one.
+- Deleting the account deletes what every source gave it. An account made
+  afterwards, even with the same address, is not a member, and may have a
+  trial again. Disabling an account leaves its membership as it is.
+- A site may tell a visitor whether they are a member, what that gives, that
+  a trial is to be had and what is for sale, as `GET
+  /api/account/membership/plans` says. It must not promise anything else:
+  nothing here would honor it.
+
+**What a member gets.** The entitlements are the same whatever the source:
+
+| Entitlement | |
+| --- | --- |
+| `ai` | The member allowances at the AI relay (`dailyMember`, or the member periods where the site has set them; see Allowances). An account without a membership keeps the allowance of a signed-in caller |
+| `relay` | Sending through the device relay |
+| `sync` | Writing to storage |
+
+**Settings.** `settings.membership` of the site's account service:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `gate` | true | Whether sending through the device relay and writing to storage need a membership. False: every signed-in account may use both, and is no member for that: its `membership` stays null and its AI allowance the ordinary one. True is what the Center did before this setting existed |
+| `trialDays` | 0 | How long a trial lasts, 0 to 90 days. 0: the site gives none |
+| `waffo` | not selling | Selling the membership; see Buying a membership |
+
+A site saved before these settings existed has the defaults, so nothing
+changes for its accounts until the owner changes one.
+
+**The trial.** On a site with `gate` on and `trialDays` above 0, an account
+that is no member and never had a trial on this site starts one the moment it
+first sends through the device relay or writes to storage: that call is taken,
+and from then until `trialDays` later the account is a member by the source
+`trial`, with every entitlement. Nothing else starts one: not signing in, not
+registering a device, not fetching, not reading, not asking the AI, and not a
+call of an account that is a member already. It starts once. A site that
+changes `trialDays` afterwards changes nothing for a trial that was started,
+and an account whose trial is over gets no other. `rssd_audit` has a row for
+each start (`account.membership-trial`).
 
 `account` in `GET /api/account/session`, in both answers of
 `POST /api/account/token` and in `GET /api/account/me` (whose answer is
@@ -791,30 +912,214 @@ and the Center's own services act on it.
 came through. It is `null`, or:
 
 ```json
-{"plan": "member", "until": "2027-06-30T15:59:59.000Z", "entitlements": ["ai"]}
+{"plan": "member", "until": "2027-06-30T15:59:59.000Z", "entitlements": ["ai", "relay", "sync"],
+ "sources": [{"source": "grant", "until": "2027-01-31T15:59:59.000Z"}, {"source": "waffo", "until": "2027-06-30T15:59:59.000Z"}],
+ "trial": false}
 ```
 
 | Field | |
 | --- | --- |
 | `plan` | `member`, the only plan |
-| `until` | When it runs out: ISO 8601 in UTC, always written as above (`YYYY-MM-DDTHH:MM:SS.sssZ`), or `null` for one that does not |
-| `entitlements` | What the plan gives on this site. `ai`: the member allowances at the AI relay (`dailyMember`, or the member periods where the site has set them; see Allowances). `relay`: sending through the device relay. `sync`: writing to storage. The last two are listed only where the site has that service switched on. A plan's list may grow without anyone being granted again |
+| `until` | When it runs out, which is the latest end among its sources: ISO 8601 in UTC, always written as above (`YYYY-MM-DDTHH:MM:SS.sssZ`), or `null` for one that does not |
+| `entitlements` | What the membership gives on this site, from the table above. `relay` and `sync` are listed only where the site has that service switched on. The list may grow without anyone being granted again |
+| `sources` | The sources that have not run out, each `{source, until}` with its own end, in the order `grant`, `trial`, `waffo`, `apple`. Never empty. One that has run out is not listed |
+| `trial` | True when the trial is the only source: the account has neither been granted a membership nor bought one |
 
-A page or a client acts on the entitlements it knows, ignores the others and
-reads nothing into `plan`. It learns of a change at its next `session`, `me`
+`plan`, `until` and `entitlements` are as they were before a membership had
+sources, so a client that knows only those three reads them as it always did.
+`sources` and `trial` are new beside them. A page or a client acts on the
+entitlements it knows, ignores the others and reads nothing into `plan`. It
+ignores a source it does not know. It learns of a change at its next `session`, `me`
 or token refresh; the AI relay applies one to the next request. The other
 answers that name an account (`register`, `sign-in`, `password`,
 `credentials`, `authorize/check`) are unchanged and say nothing of a
 membership.
 
-The owner grants, changes and ends one in the Center's settings, or with
+The owner grants, changes and ends the source `grant` in the Center's
+settings, or with
 `POST /site-accounts/:id/membership` and
 `POST /site-accounts/:id/membership/end` (Registering a site says what they
 take). `siteId` is always given: it must be a site of the organization whose
 account service draws on the account's pool, or the answer is
 `account_membership_site` (409). A time that has passed is refused; to stop a
 membership the owner ends it. A grant to an account whose earlier membership
-there has run out starts a new one, with a new `grantedAt`.
+there has run out starts a new one, with a new `grantedAt`. These two routes,
+their answers and the rows they write (`rssd_account_memberships`) are as they
+were. They touch no other source: the owner has no route that ends a trial or
+takes back a purchase, which is done by a refund at the platform.
+
+**A service that needs a membership** refuses an account that has none with
+403 and a code of its own, which a client reads as "this needs a membership":
+`relay_membership_required` from `POST /api/relay/send`, and
+`storage_membership_required` from `POST /api/storage/write`. Both are as
+before. On a site with `gate` on they are also what an account gets once its
+trial is over. Reading never needs one: an envelope that was stored while the
+sender was a member is still handed out and acknowledged, and what an account
+stored can still be read and emptied; see The device relay and Storage.
+
+**Storage.** One row of `rssd_account_membership_periods` for each account,
+site and source other than the grant: `source`, `until`, `startedAt`,
+`updatedAt`. The grant stays in `rssd_account_memberships`, untouched: every
+row there is the source `grant`, and nothing was moved or copied.
+
+**Going back to an image from before this.** That image reads the owner's
+grants alone, which are where it left them. An account that is a member by a
+trial or a purchase only is no member for it, and is one again when the newer
+image runs. The older image writes nothing to the new tables and deletes
+nothing from them, but for the rows of an account that is deleted, which go
+with it. A site whose `gate` was turned off asks for a membership again under
+the older image. A webhook the platform sends meanwhile finds no route, and
+the platform sends it again for half an hour; one that was lost for good is
+sent again from the platform's dashboard.
+
+### Buying a membership
+
+A site may sell its membership through Waffo Pancake, a payment platform that
+is the seller of record. Two kinds of pass are sold, each paid once and bought
+again when it runs out: one for a calendar month and one for a year. Nothing
+renews by itself, and the Center holds no card and no address of a buyer.
+
+`settings.membership.waffo`:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `enabled` | false | Whether the site sells. Turning it on needs `merchantId`, `storeId`, a plan (`membership_purchase_incomplete`, 409) and both keys of the environment in `mode` (`membership_purchase_key_required`, 409) |
+| `mode` | `test` | `test` or `live`: the platform's environment. Each has keys of its own. What was paid in one is no membership while the site is in the other: on a change of `mode` every account's `waffo` source is worked out anew from the payments of the new one |
+| `merchantId`, `storeId` | none | The merchant and the store at the platform. Only events of this store are acted on |
+| `currency` | `USD` | `USD`, `EUR`, `GBP`, `HKD`, `JPY` or `CNY`: what a checkout is opened in |
+| `successUrl` | none | An https address the platform's page links back to after a payment, or null. The platform does not redirect by itself |
+| `plans` | none | At most 8, each `{id, productId, period}`: a name of the site's own (lowercase letters, digits and hyphens), the product at the platform, and `month` or `year`. The price is the product's, set at the platform |
+
+`paymentSecrets`, given beside `settings` and never read back:
+`{"waffo": {"test": {"apiKey", "webhookKey"}, "live": {…}}}`. `apiKey` is the
+RSA private key (PEM) the platform gave with its API key: the Center signs
+its calls with it. `webhookKey` is the platform's public key (PEM) for that
+environment, from the platform's dashboard: the Center verifies webhooks with
+it. A key that is left out stays as it was.
+
+**What is for sale.** `GET /api/account/membership/plans`, through the site's
+proxy, answers:
+
+```json
+{"gated": true, "trialDays": 14, "trialAvailable": true, "purchase": true, "currency": "USD",
+ "plans": [{"id": "month", "period": "month"}, {"id": "year", "period": "year"}]}
+```
+
+`gated` and `trialDays` are the site's settings. `trialAvailable` is true for
+a caller who is signed in (a page's session or a client's token), is no
+member, and whose first sending or writing would start a trial. `purchase`
+says whether a checkout can be opened; where it cannot, `plans` is empty and
+`currency` null. No price is given: the site's page says what its products
+cost.
+
+**The checkout.** `POST /api/account/membership/checkout`, from the site's
+page (signed in, `Origin` and `X-RSSD-CSRF` as for every page call) or from a
+client (its access token), with `{"plan": "month"}` and optionally
+`language` (such as `zh-Hans`, for the platform's page). The Center asks the
+platform for a checkout of that plan's product and answers
+`{plan, period, checkoutUrl, expiresAt}`. The site sends the buyer to
+`checkoutUrl` as it is. The order carries, as metadata the platform gives back
+with every event of it, the site, the account's id, the plan and its period.
+The Center gives the platform no address and no name of the account, and
+neither the request nor `checkoutUrl` has one in it: the buyer types an
+address at the platform. Ten checkouts an hour for an account. An account
+whose membership does not run out is refused (`membership_lifetime`).
+
+**The webhook.** The platform calls
+`CENTER/api/rssd/public/v1/sites/SITE/account/membership/waffo/webhook`
+itself, with no credential of the site: what is checked is its signature. A
+site that would rather take it on its own domain passes the request on with
+its body byte for byte and its `X-Waffo-Signature` header. The owner registers
+the address at the platform, for the events `order.completed`,
+`refund.succeeded`, `chargeback.filed` and `chargeback.updated`.
+
+1. The header `X-Waffo-Signature: t=<milliseconds>,v1=<signature>` is verified
+   over `t`, a full stop and the exact bytes of the body, with the public key
+   of the site's environment. Without a good signature: 401, and nothing is
+   read from the body.
+2. `t` may be at most 45 minutes from the Center's clock, either way: the
+   platform sends an event again up to half an hour later with the header of
+   its first try. Older than that: 401.
+3. The event's `storeId` and `mode` must be the site's. Otherwise it is
+   answered 200 and left alone (`not_ours`).
+4. Each event is acted on once. Its key is the site, the environment, the
+   store, the event type and `eventId`, which the platform keeps the same when
+   it sends one again; it is written to `rssd_payment_events` in the
+   transaction that acts on the event. A second arrival is answered 200
+   (`duplicate`).
+5. The answer is 200 with `{"received": true, "outcome": …}` whenever the
+   event was read, acted on or not. If the Center fails while acting, nothing
+   of the event is kept and the answer is 500, so that the platform sends it
+   again.
+
+| Event | What it does |
+| --- | --- |
+| `order.completed` | A payment. The order's metadata names the site, the account and the plan. The payment is written to `rssd_membership_payments` and the account's `waffo` source is worked out anew. An order without that metadata, or with another site's, is left alone |
+| `refund.succeeded` | The payment it names is marked `refunded` and its time is taken back. A refund of a part takes the whole period back, as the platform does not say how much of a payment has been refunded in all. A refund stays a refund |
+| `chargeback.filed` | The payment is marked `disputed` and its time is taken back |
+| `chargeback.updated` | With the status `Won`, `Withdrawn` or `Settled`: the payment is `paid` again and its time is back. With any other: it stays disputed |
+| Any other | Nothing. `dispute.*` are complaints, which move no money; `refund.failed` changed nothing |
+
+**The time a payment buys.** The `waffo` source of an account is always what
+its payments add up to, taken in the order they were made: each payment that
+is `paid` adds its period (one calendar month, or one year) to the end the
+ones before it reached, or to its own time where nothing was left by then.
+The time of a payment is the platform's `paymentTimestamp`, and never later
+than when the Center heard of it. A month after the 31st of a month that has
+no such day is that month's last day, by the UTC calendar. Because the end is
+worked out from the payments each time, a refund or a chargeback takes back
+exactly the period its payment added, whenever it is heard, and the payments
+after it close up. A refund or chargeback that is heard before its payment is
+remembered, and the payment then adds nothing. A payment for an account that
+has been deleted meanwhile is kept on record, makes nobody a member, and is
+the owner's to refund at the platform.
+
+`rssd_membership_payments` keeps one row for a payment: the site, the
+environment, the payment's and the order's number at the platform, the
+account's id, the plan, the period, the status, the currency and the amount as
+the platform wrote it, and the times. No address and no name. The rows stay
+when the account is deleted: its id then names nobody. `rssd_audit` has a row
+for each change (`account.membership-payment`, `-refund`, `-chargeback`,
+`-chargeback-over`, each by the actor `waffo`), for each checkout an account
+opened (`account.membership-checkout`) and for each change of `mode`
+(`account.membership-mode`).
+
+All that the Center knows of the platform's wire is in `platform-waffo.cjs`,
+whose first lines list what is still to be confirmed against a test store.
+
+### Apple subscriptions (not implemented yet)
+
+Kept for a later change. Nothing below exists: no route answers, nothing
+writes the source `apple`, and a client must not offer a purchase in the App
+Store on the strength of it. What is settled is where it will fit.
+
+- **Source**: `apple`, one row of `rssd_account_membership_periods` for an
+  account and a site, beside the others and under the same rule. `until` is
+  the end of the subscription's paid period (`expiresDate`), moved on at each
+  renewal.
+- **Linking a purchase to an account**: the application sets
+  `appAccountToken` on the purchase to a UUID the Center gave the signed-in
+  account for that purpose. *Placeholder: the route that gives it, and its
+  table.*
+- **After a purchase**: the application sends the signed transaction
+  (`JWSTransaction`) to *`POST /api/account/membership/apple/transaction`
+  (placeholder)*. The Center verifies the JWS against Apple's certificate
+  chain, checks the bundle id, the environment (`Sandbox` or `Production`)
+  and the product id against the site's settings, and writes the period.
+- **Afterwards**: App Store Server Notifications V2 arrive at
+  *`CENTER/api/rssd/public/v1/sites/SITE/account/membership/apple/notifications`
+  (placeholder)*: a `signedPayload` that is verified the same way. `DID_RENEW`
+  and `SUBSCRIBED` move `until` on, `EXPIRED` and `GRACE_PERIOD_EXPIRED` leave
+  it to run out, `REFUND` and `REVOKE` end it at once, and each
+  `notificationUUID` is acted on once (`rssd_payment_events`, provider
+  `apple`).
+- **Settings to come**, under `settings.membership.apple`: `bundleId`,
+  `productIds` with the period of each, the environment, and for calls to the
+  App Store Server API the issuer id, the key id and the private key, the
+  last given apart and sealed as the other keys are.
+- **Open**: what an account that holds both a `waffo` pass and an `apple`
+  subscription is shown and sold, and whether the application may point to
+  the web purchase where the store's rules allow it.
 
 ### Clients
 
@@ -1192,7 +1497,9 @@ An envelope in `inbox`:
   above. Nothing is kept of a delivered envelope to tell them apart.
 
 Sending needs a membership on this site that entitles to `relay`
-(`relay_membership_required`, 403). Fetching and acknowledging do not: a
+(`relay_membership_required`, 403), from any source. On a site whose `gate`
+is off every signed-in account may send, and on one that gives a trial an
+account's first sending starts it; see Membership, under Accounts. Fetching and acknowledging do not: a
 device whose account is no longer a member still receives what was stored for
 it, until that expires.
 
@@ -1341,7 +1648,11 @@ for the new key. `epoch` must be the Center's, so two devices do not reset one
 after the other by mistake.
 
 Writing needs a membership on this site that entitles to `sync`
-(`storage_membership_required`, 403). `status`, `changes` and `reset` do not.
+(`storage_membership_required`, 403), from any source. On a site whose `gate`
+is off every signed-in account may write, and what it stores is never counted
+as a former member's. On one that gives a trial an account's first write
+starts it, and `status` says `writable: true` to an account whose write would
+start one; see Membership, under Accounts. `status`, `changes` and `reset` do not.
 An account that is no longer such a member keeps what it stored for
 `keepLapsedDays` from when the Center first sees it so, at a call of its own
 or within the hour: it reads as before and writes nothing, and `deleteAt`
@@ -1463,7 +1774,7 @@ stand-in has. Each is the call the Center's own page makes:
 | POST /local/membership | `email`, `until` | Makes the account a member until that time. `until: null` ends the membership |
 | POST /local/status | `email`, `status` | `disabled` shuts the account and signs it out everywhere; `active` opens it again |
 | POST /local/sign-out | `email` | Signs the account out everywhere |
-| POST /local/settings | `relay`, `storage`, `ai`, `compliance` | Each one given is saved as the owner saves that service, such as `{"relay": {"settings": {"inboxEnvelopes": 2}}}`, and `compliance` is `true` or `false`. Returns the settings of the three and the switch |
+| POST /local/settings | `relay`, `storage`, `ai`, `membership`, `compliance` | Each one given is saved as the owner saves that service, such as `{"relay": {"settings": {"inboxEnvelopes": 2}}}`. `membership` is what a membership is here, such as `{"trialDays": 14}` or `{"gate": false}` (Membership, under Accounts), and `compliance` is `true` or `false`. Returns the settings of the three, `membership` and the switch |
 | GET /local/records | | What the AI relay has on record, words included, the newest 50 of each kind with the newest first: `conversations` (kept to improve the AI), `reviews`, `refusals` and `calls` |
 | POST /local/clock | `advance` | Seconds. The Center's clock runs that much further ahead, and its timers run at once: tokens, memberships, envelopes and tombstones age by it |
 | POST /local/counts/clear | | Forgets every count: the rate limits and the AI allowances |
