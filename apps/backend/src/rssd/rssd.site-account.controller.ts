@@ -49,6 +49,14 @@ export class RssdSiteAccountController {
  @Post('/authorize') async authorize(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.authorize(siteId,req.headers,req.cookies,body));}
  @Post('/token') async token(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.token(siteId,req.headers,body));}
  @Post('/token/revoke') async tokenRevoke(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.tokenRevoke(siteId,req.headers,body));}
+ // Membership (rssd/site-payments.cjs): what the site sells, and a checkout at the payment platform for the account that is signed in.
+ @Get('/membership/plans') async membershipPlans(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){this.answer(res,await this.rssd.sitePayments.offer(siteId,req.headers,req.cookies));}
+ @Post('/membership/checkout') async membershipCheckout(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.sitePayments.checkout(siteId,req.headers,req.cookies,body));}
+ // The platform's webhook. The platform calls it, not the site's proxy: its signature over the exact bytes is the credential.
+ @Post('/membership/waffo/webhook') async waffoWebhook(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){
+  const result=await this.rssd.sitePayments.webhook(siteId,req.headers['x-waffo-signature'],Buffer.isBuffer(req.body)?req.body:req.rawBody);
+  res.status(result.status).set('Cache-Control','no-store').json(result.body);
+ }
  @Get('/me') async me(@Param('siteId') siteId:string,@Req() req:any,@Res() res:any){this.answer(res,await this.rssd.siteAccounts.me(siteId,req.headers));}
  // The device a client's sign-in runs on, and the account's other devices on the site (rssd/site-devices.cjs).
  @Post('/device') async device(@Param('siteId') siteId:string,@Req() req:any,@Body() body:any,@Res() res:any){this.answer(res,await this.rssd.siteDevices.register(siteId,req.headers,body));}

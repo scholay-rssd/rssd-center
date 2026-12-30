@@ -547,3 +547,45 @@ CREATE INDEX IF NOT EXISTS rssd_ai_calls_account ON rssd_ai_calls ("accountId",a
 CREATE TABLE IF NOT EXISTS rssd_site_record_periods (
  "orgId" TEXT PRIMARY KEY,days INTEGER NOT NULL,"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- Membership from other sources than the owner's grant (rssd/site-accounts.cjs, rssd/site-payments.cjs). The grant
+-- stays where it is, in rssd_account_memberships, and is the source `grant`. An account on a site has at most one
+-- row here for each other source. `trial` is started once, when the account first used a member's service, and is
+-- kept after it ran out so that no second one starts. `waffo` is what its purchases through that platform add up
+-- to. `apple` is kept for App Store subscriptions, which nothing writes yet. `until` absent: it does not run out. An
+-- account is a member while any source has not run out. The rows of an account go with it. An older Center, put
+-- back for a while, reads none of this: it knows the grant alone.
+CREATE TABLE IF NOT EXISTS rssd_account_membership_periods (
+ "siteId" TEXT NOT NULL,"accountId" TEXT NOT NULL REFERENCES rssd_accounts(id) ON DELETE CASCADE,source TEXT NOT NULL CHECK (source IN ('trial','waffo','apple')),
+ until TIMESTAMPTZ(3),"startedAt" TIMESTAMPTZ(3) NOT NULL,"updatedAt" TIMESTAMPTZ(3) NOT NULL,
+ PRIMARY KEY ("siteId","accountId",source)
+);
+CREATE INDEX IF NOT EXISTS rssd_account_membership_periods_account ON rssd_account_membership_periods ("accountId");
+-- One row for each payment a platform reported for a site's membership. `mode`: test or live, the platform's
+-- environment. `period` is what the payment bought, a calendar month or a year, as the plan said when it was paid.
+-- The `waffo` period above is worked out from the rows that are `paid`, in the order of `paidAt`, so a payment that
+-- was refunded or disputed takes its time back whenever that is heard. A row whose refund or chargeback was heard
+-- before its payment has no account yet. No address and no name is kept: who paid is the account's id, which names
+-- nobody once the account is deleted. The rows stay. `eventAt` is when the platform made the last event of a
+-- chargeback that was acted on for the payment: an older one that comes late changes nothing.
+CREATE TABLE IF NOT EXISTS rssd_membership_payments (
+ "siteId" TEXT NOT NULL,provider TEXT NOT NULL,mode TEXT NOT NULL CHECK (mode IN ('test','live')),"paymentId" TEXT NOT NULL,"orderId" TEXT,"accountId" TEXT,plan TEXT,
+ period TEXT CHECK (period IN ('month','year')),status TEXT NOT NULL CHECK (status IN ('paid','refunded','disputed')),currency TEXT,amount TEXT,
+ "paidAt" TIMESTAMPTZ(3),"eventAt" TIMESTAMPTZ(3),"createdAt" TIMESTAMPTZ(3) NOT NULL,"updatedAt" TIMESTAMPTZ(3) NOT NULL,
+ PRIMARY KEY ("siteId",provider,mode,"paymentId")
+);
+ALTER TABLE rssd_membership_payments ADD COLUMN IF NOT EXISTS "eventAt" TIMESTAMPTZ(3);
+CREATE INDEX IF NOT EXISTS rssd_membership_payments_account ON rssd_membership_payments ("siteId","accountId");
+CREATE INDEX IF NOT EXISTS rssd_membership_payments_order ON rssd_membership_payments ("siteId",provider,mode,"orderId");
+-- Every webhook event of a payment platform that a site acted on, by the key the platform says stays the same when
+-- it sends one again. The row is written in the transaction that acts on the event: one that comes twice is acted on once.
+CREATE TABLE IF NOT EXISTS rssd_payment_events (
+ "siteId" TEXT NOT NULL,provider TEXT NOT NULL,mode TEXT NOT NULL,"storeId" TEXT NOT NULL,"eventType" TEXT NOT NULL,"eventId" TEXT NOT NULL,
+ outcome TEXT NOT NULL,"receivedAt" TIMESTAMPTZ(3) NOT NULL,
+ PRIMARY KEY ("siteId",provider,mode,"storeId","eventType","eventId")
+);
+CREATE INDEX IF NOT EXISTS rssd_payment_events_site ON rssd_payment_events ("siteId","receivedAt");
+-- What the prompt scan said of a call's question, for a site that has its AI ask one first (rssd/site-ai.cjs): the
+-- verdict, its reason and the number the platform gave the scan. No word of the question.
+ALTER TABLE rssd_ai_calls ADD COLUMN IF NOT EXISTS "scanAction" TEXT;
+ALTER TABLE rssd_ai_calls ADD COLUMN IF NOT EXISTS "scanReason" TEXT;
+ALTER TABLE rssd_ai_calls ADD COLUMN IF NOT EXISTS "scanRequestId" TEXT;

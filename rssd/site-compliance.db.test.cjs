@@ -485,7 +485,7 @@ test('only the owner of the organization reads the records, turns the switch or 
  assert(!/问|前半|好/.test(JSON.stringify(lists)));assert.deepEqual(lists.map(list=>list.items.length),[1,1,2]);assert.equal(lists[1].keptDays,30);
  const at=new Date(NOW).toISOString(),account={id:user.accountId,email:user.email,label:null,status:'active'};
  assert.deepEqual(lists[0].items[0],{id:Number(refusal.id),at,callerKind:'account',client:'ime',account,caller:null,ip:'198.51.100.77',port:40001,model:'fast',ownKey:false,source:null,stage:'output',code:'data_inspection_failed',questionChars:3,answerChars:2});
- assert.deepEqual(lists[2].items[1],{id:lists[2].items[1].id,at,callerKind:'account',client:'ime',account,caller:null,ip:'198.51.100.77',port:40001,model:'fast',ownKey:false,source:null,outcome:'answered',code:null,inputTokens:10,outputTokens:20,ms:0});
+ assert.deepEqual(lists[2].items[1],{id:lists[2].items[1].id,at,callerKind:'account',client:'ime',account,caller:null,ip:'198.51.100.77',port:40001,model:'fast',ownKey:false,source:null,outcome:'answered',code:null,inputTokens:10,outputTokens:20,ms:0,scanAction:null,scanReason:null,scanRequestId:null});
  assert.deepEqual(await f.trail('compliance.read'),[]);
  const opened=await compliance.open(owner,siteId,'reviews',review.id);assert.deepEqual([opened.item.question,opened.item.answer],['第一问','好']);
  assert.deepEqual((await compliance.open(owner,siteId,'refusals',String(refusal.id))).item.answer,'前半');

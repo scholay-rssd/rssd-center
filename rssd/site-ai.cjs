@@ -14,7 +14,7 @@ const {refusalOf,refusalIn,errorIn}=require('./content-refusal.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 // The last four count a signed-in caller over a period of its own instead of over the site's day; null leaves one out of use.
-const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false,keepConversations:true,keepSignedIn:false,
+const DEFAULTS={dailySignedIn:30,dailyMember:200,dailyAnonymous:3,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxBodyBytes:1048576,maxConcurrent:10,ownKey:false,keepConversations:true,keepSignedIn:false,promptScan:false,
  monthlySignedIn:null,memberFiveHours:null,memberWeekly:null,memberMonthly:null};
 const LIMITS={dailySignedIn:100000,dailyMember:100000,dailyAnonymous:100000,dailyAnonymousPerAddress:100000,perMinute:600,maxOutputTokens:1000000,maxBodyBytes:4194304,maxConcurrent:1000};
 const PERIOD_LIMITS={monthlySignedIn:3000000,memberFiveHours:100000,memberWeekly:1000000,memberMonthly:3000000};
@@ -103,6 +103,7 @@ function settings(input,previous={}){
  if(typeof value.ownKey!=='boolean')fail('ownKey must be true or false',400,'invalid_request');
  if(typeof value.keepConversations!=='boolean')fail('keepConversations must be true or false',400,'invalid_request');
  if(typeof value.keepSignedIn!=='boolean')fail('keepSignedIn must be true or false',400,'invalid_request');
+ if(typeof value.promptScan!=='boolean')fail('promptScan must be true or false',400,'invalid_request');
  return Object.fromEntries(known.map(key=>[key,value[key]]));
 }
 
@@ -162,7 +163,15 @@ const HELD=8388608;
 // the encrypted backups for up to eight weeks (backup.py, `weekly`), so it goes eight weeks before the six months are up.
 const KEPT_DAYS=183-8*7;
 // The words of one message: its text, without pictures or other parts.
-const said=message=>(typeof message?.content==='string'?message.content:Array.isArray(message?.content)?message.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text).join('\n'):'').slice(0,KEPT_CHARS);
+const worded=message=>typeof message?.content==='string'?message.content:Array.isArray(message?.content)?message.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text).join('\n'):'';
+const said=message=>worded(message).slice(0,KEPT_CHARS);
+// Every word the caller sent, for the prompt scan: the text of each of its messages, whatever the role, in order and
+// a line apart. The site's own identity, which leads a request to the site's model, is not the caller's and is left out.
+function callerWords(messages,identity){
+ const [first,...rest]=messages;
+ const own=identity&&first?.role==='system'&&typeof first.content==='string'&&first.content.startsWith(identity)?[{...first,content:first.content.slice(identity.length)},...rest]:messages;
+ return own.map(worded).map(text=>text.trim()).filter(Boolean).join('\n');
+}
 // Reads what an answer cost as it passes and, with keep, what it said. `push` gives back what is passed on.
 class UsageReader{
  constructor(stream,keep=false){this.stream=stream;this.keep=keep;this.answer='';this.text='';this.usage=null;this.decoder=new TextDecoder();}
@@ -398,8 +407,11 @@ class SiteAi{
  // entitlements: what the account's membership on this site gives it, `ai` being the larger allowance here.
  // platforms maps a platform id to its verifier. bound(context,platform,subject) names the site account an
  // outside identity belongs to, as {id, entitlements}; nothing binds one yet, so every platform user counts as themselves.
- constructor(store,services,{fetchImpl=fetch,identify=async()=>null,platforms={linuxdo:new LinuxdoPlatform()},bound=async()=>null,log=null,compliance=new SiteCompliance(store,services),maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
+ constructor(store,services,{fetchImpl=fetch,identify=async()=>null,platforms={linuxdo:new LinuxdoPlatform()},bound=async()=>null,log=null,compliance=new SiteCompliance(store,services),scan=null,maxStreams=Number(process.env.RSSD_AI_MAX_STREAMS)||40,firstByteMs=60000,idleMs=60000,totalMs=600000}={}){
   this.store=store;this.db=store.db;this.services=services;this.fetch=fetchImpl;this.identify=identify;this.platforms=platforms;this.bound=bound;this.log=log;this.compliance=compliance;
+  // scan(context,text,{signal}) asks the payment platform's prompt scan about a question, for a site that has it
+  // switched on (`promptScan`), and answers {action, reasonCode, requestId} without ever throwing (site-payments.cjs).
+  this.scan=scan;
   this.maxStreams=maxStreams;this.firstByteMs=firstByteMs;this.idleMs=idleMs;this.totalMs=totalMs;this.active=0;this.bySite=new Map();
   // Requests whose answer is not written down yet: a caller who takes the agreement back means these as well.
   this.flights=new Set();
@@ -607,8 +619,10 @@ class SiteAi{
   const improve=Boolean(agreed)&&!typing&&c.config.keepConversations!==false&&!(who.account&&await this.improveOff(this.db,c,who.account));
   // Compliance records keep words only of what went to the Center's own upstream.
   const compliance=c.compliance?this.compliance:null,watched=Boolean(compliance)&&!own;
-  const question=improve||watched?storable(said([...payload.messages].reverse().find(message=>message?.role==='user'))):'';
-  const note=fields=>compliance?.note(c,who,{at,model:payload.model,ownKey:Boolean(own),source:typing?'typing':null,question,...fields});
+  const asked=[...payload.messages].reverse().find(message=>message?.role==='user'),question=improve||watched?storable(said(asked)):'';
+  // What the prompt scan said of this request, once it has been asked.
+  let scanned=null;
+  const note=fields=>compliance?.note(c,who,{at,model:payload.model,ownKey:Boolean(own),source:typing?'typing':null,question,scan:scanned,...fields});
   // A paid answer names the model the caller asked for; an own-key answer keeps the caller's own.
   const mask=shape.answer(payload.stream===true,own?payload.model:reportedModel(body?.model),Boolean(own));
   await this.services.take(c,'ai:minute:'+who.subject,c.config.perMinute,MINUTE,{message:'说得太快了，请稍后再问',code:'ai_rate_limited'});
@@ -633,6 +647,28 @@ class SiteAi{
     // A request must fit in every period. The longest is tried first, so a caller who is out of more than one hears of the longest wait.
     for(const {period,limit} of who.allowances)await take(counter(c,who,period),limit,period);
    }catch(error){await release();throw error;}
+  }
+  // A site that scans prompts shows the platform every word the caller sent, earlier messages and its own system
+  // text among them, before any model sees the request, and only what the platform allows goes on. A request with
+  // the caller's own key is not the site's to scan. A request without words (a picture alone) has nothing to scan.
+  if(!own&&c.config.promptScan===true){
+   const words=storable(callerWords(payload.messages,c.config.identity));
+   if(words.trim()){
+    try{scanned=this.scan?await this.scan(c,words,{signal}):{action:'unavailable',reasonCode:'not_configured',requestId:null};}
+    catch{scanned={action:'unavailable',reasonCode:'failed',requestId:null};}
+    if(scanned.action!=='allow'){
+     // Turned down for what it says, or held for a person to look at: no model is asked, as when a model service refuses.
+     if(scanned.action==='block'||scanned.action==='review'&&scanned.reasonCode!=='service_degraded'){
+      await forgive();await note({outcome:'refused',code:REFUSED.code,refusal:{stage:'input',code:'prompt_scan_'+scanned.reasonCode}});
+      fail(REFUSED.message,400,REFUSED.code);
+     }
+     // No verdict could be had. Nothing is generated without one, and the request does not count.
+     await release();
+     const [message,status,code]=scanned.action==='too_long'?['这段内容太长了，请分成几段再发',413,'ai_prompt_too_long']:['内容审核暂时不可用，请稍后再试',503,'ai_scan_unavailable'];
+     await note({outcome:'failed',code});
+     fail(message,status,code);
+    }
+   }
   }
   const site=this.bySite.get(siteId)||0;
   if(this.active>=this.maxStreams||site>=c.config.maxConcurrent){await release();fail('现在使用的人较多，请稍后再试',503,'ai_busy');}

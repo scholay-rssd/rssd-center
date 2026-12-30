@@ -46,13 +46,14 @@ class SiteServices{
   return {siteId:id,...site,...(token?{token}:{})};
  }
 
- async save(ctx,id,name,{workspaceId,enabled,config}){
+ // `db` is a transaction of the caller's, where the save is one part of a change that holds or falls as a whole.
+ async save(ctx,id,name,{workspaceId,enabled,config},db=this.db){
   admin(ctx);siteId(id);service(name);p.id(workspaceId,'workspace');
   if(typeof enabled!=='boolean')p.fail('enabled must be true or false',400,'invalid_request');
-  await this.store.workspace(this.db,ctx,workspaceId);
-  const access=await one(this.db,'SELECT "orgId" FROM rssd_site_access WHERE "siteId"=$1',id);
+  await this.store.workspace(db,ctx,workspaceId);
+  const access=await one(db,'SELECT "orgId" FROM rssd_site_access WHERE "siteId"=$1',id);
   if(!access||access.orgId!==ctx.orgId)p.fail('Register the site before its services',409,'site_access_required');
-  await x(this.db,`INSERT INTO rssd_site_services ("siteId",service,"orgId","workspaceId",config,enabled) VALUES ($1,$2,$3,$4,$5::jsonb,$6)
+  await x(db,`INSERT INTO rssd_site_services ("siteId",service,"orgId","workspaceId",config,enabled) VALUES ($1,$2,$3,$4,$5::jsonb,$6)
    ON CONFLICT ("siteId",service) DO UPDATE SET "workspaceId"=EXCLUDED."workspaceId",config=EXCLUDED.config,enabled=EXCLUDED.enabled,"updatedAt"=CURRENT_TIMESTAMP`,
    id,name,ctx.orgId,workspaceId,JSON.stringify(config),enabled);
   return {siteId:id,service:name,workspaceId,enabled};

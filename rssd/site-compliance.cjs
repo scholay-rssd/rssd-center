@@ -23,7 +23,7 @@ const CALL=['ip','port','model','ownKey','source'];
 const LISTS={
  refusals:{table:'rssd_ai_refusals',record:'refusal',fields:[...CALL,'stage','code'],words:true},
  reviews:{table:'rssd_ai_reviews',record:'review',fields:['model'],words:true},
- calls:{table:'rssd_ai_calls',record:'call',fields:[...CALL,'outcome','code','inputTokens','outputTokens','ms'],words:false},
+ calls:{table:'rssd_ai_calls',record:'call',fields:[...CALL,'outcome','code','inputTokens','outputTokens','ms','scanAction','scanReason','scanRequestId'],words:false},
 };
 const number=value=>value===null||value===undefined?null:Number(value);
 function row(list,item){
@@ -81,12 +81,14 @@ class SiteCompliance{
  // One call of a model, once it is over: its line, and where the service refused it for its content the refusal with
  // the words. `c` and `who` are the relay's own (site-ai.cjs). It never throws: an answer that was given is not taken
  // back because it could not be written down.
- async note(c,who,{at,model,ownKey,source,outcome,code=null,usage=null,refusal=null,question='',answer=''}){
+ async note(c,who,{at,model,ownKey,source,outcome,code=null,usage=null,refusal=null,question='',answer='',scan=null}){
   const accountId=who.account?.id??null,call={siteId:c.siteId,at:new Date(at).toISOString(),accountId,subject:accountId?null:c.hash('usage:'+who.subject),callerKind:who.kind,client:who.account?.clientId??null,
    ip:c.clientIp,port:c.clientPort,model:storable(model),ownKey,source},words=text=>ownKey?'':storable(text);
   const add=async(what,table,more)=>{try{await write(this.db,table,{...call,...more});}catch(error){console.error(`RSSD site AI ${what} was not recorded:`,reason(error));}};
   if(refusal)await add('refusal','rssd_ai_refusals',{stage:refusal.stage,code:storable(refusal.code),question:words(question),answer:words(answer)});
-  await add('call','rssd_ai_calls',{outcome,code,inputTokens:usage?.input??null,outputTokens:usage?.output??null,ms:Math.max(0,Math.round(this.services.now()-at))});
+  await add('call','rssd_ai_calls',{outcome,code,inputTokens:usage?.input??null,outputTokens:usage?.output??null,ms:Math.max(0,Math.round(this.services.now()-at)),
+   // What the prompt scan said, where the site has one: the verdict, its reason and the scan's number at the platform.
+   ...(scan?{scanAction:storable(String(scan.action)).slice(0,40),scanReason:storable(String(scan.reasonCode??'')).slice(0,80)||null,scanRequestId:scan.requestId?storable(String(scan.requestId)).slice(0,80):null}:{})});
  }
  // The copy for security review. For a caller who is signed in, `db` is a transaction that holds the account's row.
  async review(db,c,who,{at,model,question,answer}){

@@ -23,11 +23,17 @@ function center(start:{pools:any[];recent:any[];sites:any[]},accounts:any[]=[],u
   if(path.startsWith('/site-accounts/search?email='))return {accounts:JSON.parse(JSON.stringify(people.filter((a:any)=>a.email===decodeURIComponent(path.split('=')[1]))))};
   const service=path.match(/^\/site-services\/([^/]+)\/account$/);
   if(service){
-   const site=state.sites.find((s:any)=>s.siteId===service[1]);
-   if(site.account&&site.account.settings.pool!==body.settings.pool)throw Error('A site keeps the account pool it started with');
+   const site=state.sites.find((s:any)=>s.siteId===service[1]),before=site.account;
+   // As the Center does: what a save leaves out stays as it was.
+   const settings={...(before?.settings||{}),...body.settings};
+   if(before&&before.settings.pool!==settings.pool)throw Error('A site keeps the account pool it started with');
    // As the Center does: a secret is kept and never given back, only whether there is one.
-   const {identitySecrets,...kept}=body;
-   site.account={...kept,hasIdentitySecret:{...(site.account?.hasIdentitySecret||{}),...Object.fromEntries(Object.keys(identitySecrets||{}).map(id=>[id,true]))}};if(!state.pools.some((p:any)=>p.id===body.settings.pool))state.pools.push({id:body.settings.pool,accounts:0,disabled:0,sites:[site.siteId]});
+   const {identitySecrets,paymentSecrets,...kept}=body;
+   const hasPaymentSecret=JSON.parse(JSON.stringify(before?.hasPaymentSecret||{waffo:{test:{apiKey:false,webhookKey:false},live:{apiKey:false,webhookKey:false}}}));
+   for(const [mode,keys] of Object.entries(paymentSecrets?.waffo||{}))for(const key of Object.keys(keys as any))hasPaymentSecret.waffo[mode][key]=true;
+   if(settings.membership?.waffo?.enabled&&!(hasPaymentSecret.waffo[settings.membership.waffo.mode].apiKey&&hasPaymentSecret.waffo[settings.membership.waffo.mode].webhookKey))throw Error('Give the platform\'s API key and webhook key for this environment before selling');
+   site.account={workspaceId:before?.workspaceId,enabled:before?.enabled,...kept,settings,hasIdentitySecret:{...(before?.hasIdentitySecret||{}),...Object.fromEntries(Object.keys(identitySecrets||{}).map(id=>[id,true]))},hasPaymentSecret};
+   if(!state.pools.some((p:any)=>p.id===settings.pool))state.pools.push({id:settings.pool,accounts:0,disabled:0,sites:[site.siteId]});
    return {siteId:site.siteId,...body};
   }
   const [,id,action]=path.match(/^\/site-accounts\/([^/]+)\/(.+)$/)!,account=people.find((a:any)=>a.id===id);
@@ -201,8 +207,9 @@ test('the owner grants a membership on one site of the pool, changes when it run
  await screen.findByText('reader@mail.example 在 ime 的会员已结束');
  expect(posted()).toEqual(['/site-accounts/a1/membership/end',{siteId:'ime'}]);
  expect(within(ime()).getByText('不是会员')).toBeTruthy();expect(within(ime()).queryByRole('button',{name:'结束会员'})).toBeNull();expect(screen.getByText(/^还没有会员/)).toBeTruthy();
- // Nothing here asks for money or offers a trial: a membership is handed out, and that is all.
- expect(document.body.textContent).not.toMatch(/购买|付费|支付|价格|试用|升级|订阅/);
+ // The owner's grant asks for no money and offers no trial: it is handed out, and that is all. What a site sells and
+ // tries is set apart, in the site's own membership settings.
+ expect(ime().textContent).not.toMatch(/购买|付费|支付|价格|试用|升级|订阅/);
 });
 
 test('the list of members leads to the account, and a membership that has run out is granted anew or cleared',async()=>{
@@ -271,4 +278,65 @@ test('a long list of members is read a page at a time, and one the Center cut sh
  expect(within(members()).getAllByRole('row')).toHaveLength(51);expect(screen.queryByRole('button',{name:'member-50@mail.example'})).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
  expect(within(members()).getAllByRole('row')).toHaveLength(11);expect(screen.getByRole('button',{name:'member-59@mail.example'})).toBeTruthy();
+});
+
+test('the owner sets what a membership of a site is: the gate, the trial, and selling it with keys that are never shown',async()=>{
+ const {api,calls,state}=center(twoSites(),[reader]);
+ render(<SiteAccounts api={api} registry={registry}/>);
+ const row=()=>screen.getAllByText('ime').map(cell=>cell.closest('tr')!).find(Boolean)!;await screen.findByText('oracle');
+ // A site nobody has set anything for is as the Center always was.
+ expect(within(row()).getByText('传递和同步需会员')).toBeTruthy();expect(within(row()).getByText('无试用 · 不出售')).toBeTruthy();
+ fireEvent.click(within(row()).getByRole('button',{name:'会员设置'}));
+ const field=(name:RegExp|string)=>screen.getByLabelText(name) as HTMLInputElement,sent=()=>calls.filter(([path,method])=>path==='/site-services/ime/account'&&method==='POST').at(-1)[2];
+ expect([field('设备间传递和设置同步只给会员用').checked,field(/^试用天数/).value,field('在本站出售会员').checked,field(/^环境/).value]).toEqual([true,'0',false,'test']);
+ // The address the platform is to call names this site.
+ expect(screen.getByText('Center 对外地址/rssd/public/v1/sites/ime/account/membership/waffo/webhook')).toBeTruthy();
+ expect([field(/^测试环境的 API 私钥/).placeholder,field(/^测试环境的 Webhook 公钥/).placeholder]).toEqual(['还没有保存','还没有保存']);
+ // Selling without the keys is refused by the Center, and the page says so and stays open.
+ fireEvent.change(field(/^试用天数/),{target:{value:'14'}});fireEvent.click(field('在本站出售会员'));
+ fireEvent.change(field(/^商户号/),{target:{value:' MER_fixture0001 '}});fireEvent.change(field(/^店铺编号/),{target:{value:'STO_fixture0001'}});fireEvent.change(field(/^币种/),{target:{value:'CNY'}});
+ fireEvent.change(field(/^套餐/),{target:{value:'month | PROD_month01 | month\n\n year|PROD_year001|year '}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ expect((await screen.findByRole('alert')).textContent).toBe('Give the platform\'s API key and webhook key for this environment before selling');
+ expect(sent()).toEqual({settings:{membership:{gate:true,trialDays:14,waffo:{enabled:true,mode:'test',merchantId:'MER_fixture0001',storeId:'STO_fixture0001',currency:'CNY',successUrl:null,
+  plans:[{id:'month',productId:'PROD_month01',period:'month'},{id:'year',productId:'PROD_year001',period:'year'}]}}}});
+ // With the keys, pasted for the environment that is chosen.
+ fireEvent.change(field(/^测试环境的 API 私钥/),{target:{value:'-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----'}});fireEvent.change(field(/^测试环境的 Webhook 公钥/),{target:{value:'-----BEGIN PUBLIC KEY-----\nfixture\n-----END PUBLIC KEY-----'}});
+ fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await screen.findByText('ime 的会员设置已保存');
+ expect(sent().paymentSecrets).toEqual({waffo:{test:{apiKey:'-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----',webhookKey:'-----BEGIN PUBLIC KEY-----\nfixture\n-----END PUBLIC KEY-----'}}});
+ expect(within(row()).getByText('试用 14 天 · 出售中（测试环境）')).toBeTruthy();
+ // The rest of the site's account settings is as it was, and the other site of the pool is untouched.
+ expect(state.sites[0].account.settings.pool).toBe('readers');expect(state.sites[1].account.settings.membership).toBeUndefined();
+ // Opened again: what was saved, and of the keys only that they are there. Nothing typed, nothing sent.
+ fireEvent.click(within(row()).getByRole('button',{name:'会员设置'}));
+ expect([field(/^试用天数/).value,field('在本站出售会员').checked,field(/^商户号/).value,field(/^套餐/).value]).toEqual(['14',true,'MER_fixture0001','month | PROD_month01 | month\nyear | PROD_year001 | year']);
+ expect([field(/^测试环境的 API 私钥/).value,field(/^测试环境的 API 私钥/).placeholder,field(/^测试环境的 Webhook 公钥/).placeholder]).toEqual(['','已保存。留空表示不更改','已保存。留空表示不更改']);
+ // The other environment has keys of its own, and none yet.
+ fireEvent.change(field(/^环境/),{target:{value:'live'}});
+ expect(field(/^正式环境的 API 私钥/).placeholder).toBe('还没有保存');
+ fireEvent.change(field(/^环境/),{target:{value:'test'}});
+ fireEvent.click(field('设备间传递和设置同步只给会员用'));fireEvent.click(screen.getByRole('button',{name:'保存'}));
+ await waitFor(()=>expect(within(row()).getByText('传递和同步对所有账号开放')).toBeTruthy());
+ expect(sent().paymentSecrets).toBeUndefined();expect(sent().settings.membership.gate).toBe(false);
+});
+
+test('an account shows every source of its membership and what it paid, and only the grant is the owner\'s to change',async()=>{
+ const soon='2027-01-14T04:00:00.000Z',past='2026-12-01T04:00:00.000Z';
+ const buyer={...reader,periods:[{siteId:'ime',source:'trial',until:past,startedAt:'2026-11-17T04:00:00.000Z',updatedAt:'2026-11-17T04:00:00.000Z',live:false},{siteId:'ime',source:'waffo',until:soon,startedAt:'2026-12-14T04:00:00.000Z',updatedAt:'2026-12-14T04:00:00.000Z',live:true}],
+  payments:[{siteId:'ime',provider:'waffo',mode:'test',paymentId:'PAY_fixture2',plan:'month',period:'month',status:'refunded',currency:'USD',amount:'4.99',paidAt:'2026-12-10T04:00:00.000Z',updatedAt:'2026-12-11T04:00:00.000Z'},
+   {siteId:'ime',provider:'waffo',mode:'live',paymentId:'PAY_fixture1',plan:'month',period:'month',status:'paid',currency:'USD',amount:'4.99',paidAt:'2026-12-14T04:00:00.000Z',updatedAt:'2026-12-14T04:00:00.000Z'}]};
+ const start=twoSites(),{api}=center({...start,memberSources:[{siteId:'ime',source:'grant',count:198},{siteId:'ime',source:'waffo',count:1},{siteId:'oracle',source:'trial',count:2}]} as any,[buyer]);
+ render(<SiteAccounts api={api} registry={registry}/>);
+ expect(await screen.findByText('现在有效的会员，按来源：ime 手动发放 198、网页购买 1；oracle 试用 2。下表只列手动发放的；试用和购买的在下面按账号查找时能看到。')).toBeTruthy();
+ const form=screen.getByRole('form',{name:'查找账号'});
+ fireEvent.change(within(form).getByLabelText('按邮箱查找账号'),{target:{value:'reader@mail.example'}});fireEvent.click(within(form).getByRole('button',{name:'查找'}));
+ await screen.findByRole('group',{name:'reader@mail.example（readers）'});
+ // No grant on this site, and a purchase that runs: the page says both.
+ expect(within(membershipOf('reader@mail.example','ime')).getByText('不是会员')).toBeTruthy();
+ expect(within(membershipOf('reader@mail.example','ime')).getByText(`其他来源：试用，已于 ${when(past)} 到期；网页购买，到 ${when(soon)} 为止。下面的发放、更改和结束只管手动发放的这一份。`)).toBeTruthy();
+ expect(within(membershipOf('reader@mail.example','oracle')).queryByText(/其他来源/)).toBeNull();
+ const paid=screen.getByRole('table',{name:'reader@mail.example 的付款'});
+ expect(within(paid).getAllByRole('row').slice(1).map(line=>within(line).getAllByRole('cell').map(cell=>cell.textContent))).toEqual([
+  ['PAY_fixture2测试环境','ime','一个月','4.99 USD','已退款',when('2026-12-10T04:00:00.000Z')],['PAY_fixture1','ime','一个月','4.99 USD','已支付',when('2026-12-14T04:00:00.000Z')]]);
 });

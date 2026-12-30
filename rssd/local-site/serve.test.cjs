@@ -259,6 +259,38 @@ test('the AI under the addresses of ready-made clients, a refused question, and 
  assert.equal((await owner('/records')).body.refusals.length,4);assert.equal((await owner('/settings',{compliance:true})).body.compliance,true);
 });
 
+test('what a membership is here: the owner gives a trial or opens the services to all, and nothing is sold',async()=>{
+ const {page}=await reader(),mac=await signIn(page),phone=await signIn(page),a=device({platform:'macos'}),b=device({platform:'ios'});
+ assert.equal((await mac.post('/api/account/device',{signedRecord:a.record(1)})).status,201);assert.equal((await phone.post('/api/account/device',{signedRecord:b.record(1)})).status,201);
+ const send=()=>mac.post('/api/relay/send',{to:b.id,id:messageId(),ciphertext:bytes(32)}),offer=async()=>(await mac.get('/api/account/membership/plans')).body;
+ // As a site starts: sending is a member's, there is no trial, and nothing to buy.
+ assert.deepEqual(await offer(),{gated:true,trialDays:0,trialAvailable:false,purchase:false,currency:null,plans:[]});
+ assert.equal((await send()).body.error.code,'relay_membership_required');
+ const checkout=await mac.post('/api/account/membership/checkout',{plan:'month'});assert.equal(checkout.status,403);assert.equal(checkout.body.error.code,'membership_purchase_unavailable');
+ // No payment platform knows this site: its webhook finds nobody, whatever is sent.
+ const hook=await fetch(base+'/api/account/membership/waffo/webhook',{method:'POST',headers:{'Content-Type':'application/json','X-Waffo-Signature':'t=1765684800000,v1=AAAAAAAAAAAAAAAAAAAAAA=='},body:'{"eventType":"order.completed"}'});
+ assert.equal(hook.status,404);assert.equal((await hook.json()).error.code,'not_found');
+ // The owner gives a trial: the first sending starts it, and the account is told it is a member by its trial.
+ const set=await owner('/settings',{membership:{trialDays:14}});assert.equal(set.status,200,JSON.stringify(set.body));assert.deepEqual([set.body.membership.gate,set.body.membership.trialDays],[true,14]);
+ assert.equal((await offer()).trialAvailable,true);assert.equal((await mac.get('/api/account/me')).body.account.membership,null);
+ assert.equal((await send()).status,201);
+ const held=(await mac.get('/api/account/me')).body.account.membership;
+ assert.deepEqual([held.trial,held.sources.map(item=>item.source),held.entitlements],[true,['trial'],['ai','relay','sync']]);
+ // This site's clock runs on: fourteen days from the sending, give or take the moment in between.
+ assert(Math.abs(Date.parse(held.until)-(site.now()+14*86400000))<5000);assert.equal(held.sources[0].until,held.until);
+ assert.equal((await offer()).trialAvailable,false);
+ // Another account, on a site that asks no membership: it sends, and is no member.
+ assert.equal((await owner('/settings',{membership:{gate:false,trialDays:0}})).body.membership.gate,false);
+ const other=await reader(),tablet=await signIn(other.page),watch=await signIn(other.page),c=device({platform:'android'}),d=device({platform:'windows'});
+ await tablet.post('/api/account/device',{signedRecord:c.record(1)});await watch.post('/api/account/device',{signedRecord:d.record(1)});
+ assert.equal((await tablet.post('/api/relay/send',{to:d.id,id:messageId(),ciphertext:bytes(32)})).status,201);
+ assert.equal((await tablet.post('/api/storage/write',{epoch:1,writes:[{collection:'settings',id:'main',base:0,ciphertext:bytes(8)}]})).status,201);
+ assert.equal((await tablet.get('/api/account/me')).body.account.membership,null);
+ // As it was, for the tests that follow.
+ const back=await owner('/settings',{membership:{gate:true}});assert.deepEqual([back.body.membership.gate,back.body.membership.trialDays],[true,0]);
+ assert.equal((await tablet.post('/api/relay/send',{to:d.id,id:messageId(),ciphertext:bytes(32)})).body.error.code,'relay_membership_required');
+});
+
 test('what a site refuses before the Center is asked, and the options of the command',async()=>{
  const missing=await fetch(base+'/api/account/nothing');assert.equal(missing.status,404);assert.equal((await missing.json()).error.code,'not_found');
  // A client that joins a base address ending in "/" with a route asks for "//…", and one may send no path at all. Neither ends the process.

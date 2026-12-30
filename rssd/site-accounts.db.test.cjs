@@ -4,7 +4,7 @@ const {test,before,after}=require('node:test'),assert=require('node:assert/stric
 const {Pool}=require('pg');
 const {RssdStore}=require('./store.cjs'),{SiteServices}=require('./site-services.cjs'),{SiteAi}=require('./site-ai.cjs');
 const {SiteAccounts,hashPassword,verifyPassword,email,cookieName,redirectUri,challengeOf,oauthCookieName,returnPath,expiry,settings:accountSettings}=require('./site-accounts.cjs');
-const protocol=require('./protocol.cjs');
+const protocol=require('./protocol.cjs'),{MEMBERSHIP,hasPaymentSecrets}=require('./site-payments.cjs');
 const SECRET='test encryption key '.repeat(3),NOW=Date.parse('2026-12-14T04:00:00Z'),HOME='https://site.example',PASSWORD='correct horse battery';
 const HOUR=3600000,DAY=24*HOUR;
 // How long a request to refresh may be late: two minutes (site-accounts.cjs).
@@ -240,11 +240,11 @@ test('sites in one pool share accounts but not sessions, and pools are apart',as
  assert.deepEqual(overview.pools.map(pool=>[pool.id,pool.accounts,pool.sites.sort()]),[['others',1,[apart.siteId]],['readers',1,[one.siteId,two.siteId].sort()]]);
  assert.deepEqual(overview.recent.map(row=>row.email),[mail,mail]);
  assert(!JSON.stringify(overview).includes('scrypt'));
- assert.deepEqual(overview.sites.find(site=>site.siteId===one.siteId).account,{workspaceId:'research',enabled:true,settings:{clients:[],pool:'readers',registration:true,emailCodes:false,mailName:null,identities:{}},hasIdentitySecret:{}});
+ assert.deepEqual(overview.sites.find(site=>site.siteId===one.siteId).account,{workspaceId:'research',enabled:true,settings:{clients:[],pool:'readers',registration:true,emailCodes:false,mailName:null,identities:{},membership:MEMBERSHIP},hasIdentitySecret:{},hasPaymentSecret:hasPaymentSecrets()});
  await refused(f.accounts.save(f.owner,one.siteId,{settings:{pool:'others'}}),'account_pool_fixed',409);
  await refused(f.accounts.save(f.owner,one.siteId,{settings:{anything:1}}),'invalid_request',400);
  // Changing one setting keeps the other.
- assert.deepEqual((await f.accounts.save(f.owner,one.siteId,{settings:{registration:false}})).settings,{pool:'readers',registration:false,clients:[],emailCodes:false,mailName:null,identities:{}});
+ assert.deepEqual((await f.accounts.save(f.owner,one.siteId,{settings:{registration:false}})).settings,{pool:'readers',registration:false,clients:[],emailCodes:false,mailName:null,identities:{},membership:MEMBERSHIP});
  await refused(f.accounts.find(f.owner,{email:'not an address'}),'invalid_request',400);
  // Another organization sees and reaches none of it.
  const stranger={orgId:randomUUID(),userId:'other',admin:true,workspaceIds:null},id=await accountId(f,mail);
@@ -328,7 +328,7 @@ test('a client is sent back only to its own scheme or to the device itself',()=>
 test('the owner lists a site\'s clients, and the list is checked',async()=>{
  const f=await setup(),site=await f.site();
  const saved=await f.accounts.save(f.owner,site.siteId,{settings:{clients:[CLIENT]}});
- assert.deepEqual(saved.settings,{pool:'readers',registration:true,clients:[CLIENT],emailCodes:false,mailName:null,identities:{}});
+ assert.deepEqual(saved.settings,{pool:'readers',registration:true,clients:[CLIENT],emailCodes:false,mailName:null,identities:{},membership:MEMBERSHIP});
  // Other settings keep the list.
  assert.deepEqual((await f.accounts.save(f.owner,site.siteId,{settings:{registration:false}})).settings.clients,[CLIENT]);
  for(const bad of [[{...CLIENT,redirectUris:['https://evil.example/cb']}],[{...CLIENT,redirectUris:[]}],[{...CLIENT,id:'Bad Id'}],[CLIENT,CLIENT],[{...CLIENT,secret:'x'}],[{...CLIENT,name:'a | b'}],'ime'])
@@ -1035,7 +1035,7 @@ test('a session started with a password is not a fresh platform sign-in, and a p
 
 // --- membership ------------------------------------------------------------
 
-const at=ms=>new Date(ms).toISOString(),memberOf=until=>({plan:'member',until,entitlements:['ai']});
+const at=ms=>new Date(ms).toISOString(),memberOf=until=>({plan:'member',until,entitlements:['ai'],sources:[{source:'grant',until}],trial:false});
 const memberships=id=>db.$queryRawUnsafe('SELECT "siteId" FROM rssd_account_memberships WHERE "accountId"=$1',id);
 const membershipAudit=f=>db.$queryRawUnsafe('SELECT action,actor,payload FROM rssd_audit WHERE "orgId"=$1 AND action LIKE $2',f.owner.orgId,'account.membership-%');
 

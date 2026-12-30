@@ -10,7 +10,7 @@
 // Writing needs a membership that entitles to `sync`. A former member reads what it stored for a while
 // longer and then the storage is emptied. Contract: SITE-SERVICES.md, Storage.
 const {randomUUID}=require('node:crypto');
-const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{sizeOf,live}=require('./site-devices.cjs');
+const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{sizeOf,live}=require('./site-devices.cjs'),{servedAsMember}=require('./site-accounts.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000,TOMBSTONE_DAYS=90,ANSWER_BYTES=2097152;
 const DEFAULTS={maxObjectBytes:262144,maxObjects:5000,maxBytes:33554432,keepLapsedDays:90,writesPerMinute:60};
@@ -29,8 +29,9 @@ const whole=(value,min,max=Number.MAX_SAFE_INTEGER)=>Number.isInteger(value)&&va
 const CURSOR=/^(0|[1-9][0-9]{0,15})(?:-([1-9][0-9]{0,15}))?$/;
 const cursor=(rev,cleared=0)=>cleared>rev?rev+'-'+cleared:String(rev);
 const place=value=>{const parts=typeof value==='string'?CURSOR.exec(value):null;return parts?{after:Number(parts[1]),cleared:Number(parts[2]??0)}:null;};
-// Whether a membership `g` entitles to `sync`: $1 is the time, $2 the plans that do.
-const MEMBER='(g.until IS NULL OR g.until>$1::timestamptz) AND g.plan IN (SELECT jsonb_array_elements_text($2::jsonb))';
+// Whether the account of a row may write: it is a member by any source, or its site asks no membership
+// (site-accounts.cjs). $1 is the time, $2 the plans of a grant that entitle to `sync`.
+const member=(site,account)=>servedAsMember(site,account,'$1','$2');
 
 function settings(input,previous={}){
  p.object(input,'storage settings');
@@ -85,7 +86,10 @@ class SiteStorage{
   const c=await this.services.authorized(siteId,'storage',headers),who=await this.accounts.identify(c,headers,{});
   if(!who?.client)fail(...OVER);
   await this.accounts.seen(who);
-  return {c,config:{...DEFAULTS,...c.config},who,writable:who.entitlements.includes('sync')};
+  // `writable`: a write would be taken, which for an account that never had its trial starts one. `served`: it may
+  // write as things are, with nothing started.
+  const standing=await this.accounts.standing(c,who,'sync');
+  return {c,config:{...DEFAULTS,...c.config},who,writable:Boolean(standing),served:standing==='member'||standing==='open'};
  }
  reads(c,who){return this.services.take(c,'storage:read:'+who.sessionId,120,MINUTE,RATE);}
  async state(db,siteId,accountId){return standing(await one(db,STATE,siteId,accountId))||{...START};}
@@ -116,12 +120,12 @@ class SiteStorage{
  }
 
  async status(siteId,headers){
-  const {c,config,who,writable}=await this.caller(siteId,headers);
+  const {c,config,who,writable,served}=await this.caller(siteId,headers);
   await this.reads(c,who);
-  const state=await this.state(this.db,siteId,who.id),noted=await this.lapse(siteId,who.id,writable);
+  const state=await this.state(this.db,siteId,who.id),noted=await this.lapse(siteId,who.id,served);
   const lapsedAt=noted.changed?noted.lapsedAt:state.lapsedAt,stores=state.objects>0||state.tombstones>0;
   return {body:{epoch:state.epoch,cursor:cursor(state.rev),objects:state.objects,bytes:state.bytes,writable,
-   deleteAt:!writable&&lapsedAt&&stores?iso(new Date(lapsedAt).getTime()+config.keepLapsedDays*DAY):null,
+   deleteAt:!served&&lapsedAt&&stores?iso(new Date(lapsedAt).getTime()+config.keepLapsedDays*DAY):null,
    limits:{objects:config.maxObjects,bytes:config.maxBytes,objectBytes:config.maxObjectBytes}}};
  }
 
@@ -150,12 +154,12 @@ class SiteStorage{
 
  // Writes and deletions, taken in order, each on its own: one that is refused does not hold back the others.
  async write(siteId,headers,body){
-  const {c,config,who,writable}=await this.caller(siteId,headers);
+  const {c,config,who}=await this.caller(siteId,headers);
   // Every call counts, whatever becomes of it.
   await this.services.take(c,'storage:write:'+who.id,config.writesPerMinute,MINUTE,RATE);
   const input=fields(body,['epoch','writes']);
   if(!whole(input.epoch,1)||!Array.isArray(input.writes)||!input.writes.length||input.writes.length>100)fail(...INVALID);
-  if(!writable)fail('设置同步是会员功能',403,'storage_membership_required');
+  if(!await this.accounts.entitled(c,who,'sync'))fail('设置同步是会员功能',403,'storage_membership_required');
   const at=iso(this.services.now()),own=['"siteId"=$1 AND "accountId"=$2 AND collection=$3 AND "objectId"=$4',siteId,who.id];
   const done=await this.alone(siteId,who.id,async db=>{
    const state=await this.holdFor(db,siteId,who);
@@ -259,7 +263,7 @@ class SiteStorage{
   }));
   // Since when an account that stores something has no membership that entitles to `sync`, or that it has one again.
   await x(this.db,`UPDATE rssd_storage_accounts s SET "lapsedAt"=CASE WHEN m.member THEN NULL ELSE $1::timestamptz END
-   FROM (SELECT a."siteId",a."accountId",EXISTS (SELECT 1 FROM rssd_account_memberships g WHERE g."siteId"=a."siteId" AND g."accountId"=a."accountId" AND ${MEMBER}) AS member FROM rssd_storage_accounts a) m
+   FROM (SELECT a."siteId",a."accountId",${member('a."siteId"','a."accountId"')} AS member FROM rssd_storage_accounts a) m
    WHERE m."siteId"=s."siteId" AND m."accountId"=s."accountId" AND (s."lapsedAt" IS NOT NULL)=m.member`,at,plans);
   const due=await q(this.db,`SELECT s."siteId",s."accountId",a."orgId" FROM rssd_storage_accounts s JOIN rssd_site_access a ON a."siteId"=s."siteId" LEFT JOIN rssd_site_services v ON v."siteId"=s."siteId" AND v.service='storage'
    WHERE s."lapsedAt" IS NOT NULL AND (s.objects>0 OR s.tombstones>0) AND s."lapsedAt"<=$1::timestamptz-make_interval(days=>COALESCE((v.config->>'keepLapsedDays')::integer,$2::integer))`,at,DEFAULTS.keepLapsedDays);
@@ -267,7 +271,7 @@ class SiteStorage{
    const was=await this.alone(row.siteId,row.accountId,async db=>{
     const state=await this.hold(db,row.siteId,row.accountId);
     // A membership granted, or a write, since the list was made leaves it alone. So does an account that is gone.
-    if(!state?.lapsedAt||await one(db,`SELECT g.plan FROM rssd_account_memberships g WHERE ${MEMBER} AND g."siteId"=$3 AND g."accountId"=$4`,at,plans,row.siteId,row.accountId))return null;
+    if(!state?.lapsedAt||(await one(db,`SELECT ${member('$3','$4')} AS member`,at,plans,row.siteId,row.accountId)).member)return null;
     await this.empty(db,row.siteId,row.accountId,at);return state;
    });
    if(!was)return;

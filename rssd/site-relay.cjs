@@ -77,7 +77,8 @@ class SiteRelay{
   // Every call counts here, whatever becomes of it. The two counts further down are of envelopes that were stored.
   await this.services.take(c,'relay:send:'+who.sessionId,CALLS_PER_MINUTE,MINUTE,RATE);
   const input=fields(body,['to','id','expiresAt','ciphertext']);
-  if(!who.entitlements.includes('relay'))fail('设备间传递是会员功能',403,'relay_membership_required');
+  // A member may send, and so may whoever the site lets in without a membership or on a trial (site-accounts.cjs, `entitled`).
+  if(!await this.accounts.entitled(c,who,'relay'))fail('设备间传递是会员功能',403,'relay_membership_required');
   if(typeof input.to!=='string'||!DEVICE_ID.test(input.to)||typeof input.id!=='string'||!/^[-_A-Za-z0-9]{16,64}$/.test(input.id))fail(...INVALID);
   const size=sizeOf(input.ciphertext),now=this.services.now(),longest=now+config.keepDays*DAY;
   if(size<1)fail(...INVALID);
