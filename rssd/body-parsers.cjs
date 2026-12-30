@@ -20,7 +20,10 @@ function registerBodyParsers(app) {
     json({limit:'4mb'})(req,res,next);
   });
   // A chat request carries its whole conversation; each site sets its own lower limit.
+  // A payment platform's webhook is verified against the bytes it sent, so those are kept as they came.
+  const paymentWebhook=raw({type:()=>true,limit:'512kb'});
   app.use('/rssd/public/v1/sites',(req,res,next)=>{
+    if(req.method==='POST'&&/^\/[^/]+\/account\/membership\/[a-z]+\/webhook\/?$/.test(req.path))return paymentWebhook(req,res,next);
     json({limit:'4mb'})(req,res,next);
   });
   app.use('/rssd/public/v1/community/discourse',raw({type:'application/json',limit:'512kb'}));

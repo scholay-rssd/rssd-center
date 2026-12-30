@@ -27,7 +27,7 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),{randomUUID,randomBytes}=require('node:crypto');
 const CENTER=path.join(__dirname,'..'),from=name=>require(path.join(CENTER,name));
 const {ProtocolError}=from('protocol.cjs'),{RssdStore}=from('store.cjs'),{SiteServices}=from('site-services.cjs'),{SiteAccounts,plansWith}=from('site-accounts.cjs');
-const {SiteDevices}=from('site-devices.cjs'),{SiteRelay}=from('site-relay.cjs'),{SiteStorage}=from('site-storage.cjs'),{SiteEvents}=from('site-events.cjs'),{SiteAi,errorBody}=from('site-ai.cjs');
+const {SiteDevices}=from('site-devices.cjs'),{SiteRelay}=from('site-relay.cjs'),{SiteStorage}=from('site-storage.cjs'),{SiteEvents}=from('site-events.cjs'),{SiteAi,errorBody}=from('site-ai.cjs'),{SitePayments}=from('site-payments.cjs');
 const {SiteRecords}=from('site-records.cjs'),{SiteCompliance}=from('site-compliance.cjs');
 
 const SITE='local-site',HOME='https://local-site.invalid',POOL='local',WORKSPACE='local',MAX_BODY=4*1024*1024;
@@ -54,6 +54,10 @@ const ROUTES={
  'POST /api/account/token':['accounts','token','body'],
  'POST /api/account/token/revoke':['accounts','tokenRevoke','body'],
  'GET /api/account/me':['accounts','me'],
+ // Nothing is sold on this site: it has no keys of a payment platform, so a checkout is refused and a webhook finds nobody.
+ 'GET /api/account/membership/plans':['payments','offer','cookies'],
+ 'POST /api/account/membership/checkout':['payments','checkout','cookies','body'],
+ 'POST /api/account/membership/waffo/webhook':['payments','webhook'],
  'POST /api/account/device':['devices','register','body'],
  'GET /api/account/devices':['devices','list'],
  'POST /api/account/devices/remove':['devices','remove','body'],
@@ -146,7 +150,7 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
  events=new SiteEvents(store,services,accounts,heartbeatMs?{heartbeatMs}:{});
  const records=new SiteRecords(store,services),compliance=new SiteCompliance(store,services);
  const ai=new SiteAi(store,services,{fetchImpl:model({delay}),compliance,identify:(context,headers,cookies)=>accounts.identify(context,headers,cookies)});
- const modules={accounts,devices,relay,storage};
+ const payments=new SitePayments(store,services,accounts),modules={accounts,devices,relay,storage,payments};
 
  await store.saveWorkspace(owner,{id:WORKSPACE,name:'Local',sections:[{id:'notes',name:'Notes',policy:{version:1,targets:[]}}]});
  let timezone='UTC';try{timezone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';}catch{}
@@ -173,8 +177,10 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
   'POST /local/sign-out':async body=>accounts.revoke(owner,await accountOf(body.email)),
   'POST /local/settings':async body=>{
    for(const [name,module] of [['relay',relay],['storage',storage],['ai',ai]])if(body[name]!==undefined)set[name]=await module.save(owner,SITE,body[name]);
+   // What a membership is here: `membership: {gate, trialDays}` (SITE-SERVICES.md, Membership).
+   if(body.membership!==undefined)set.account=await accounts.save(owner,SITE,{settings:{membership:body.membership}});
    if(body.compliance!==undefined)set.compliance=(await compliance.save(owner,SITE,{enabled:body.compliance})).compliance;
-   return {relay:set.relay.settings,storage:set.storage.settings,ai:set.ai.settings,compliance:set.compliance};
+   return {relay:set.relay.settings,storage:set.storage.settings,ai:set.ai.settings,membership:set.account.settings.membership,compliance:set.compliance};
   },
   'GET /local/records':async()=>{
    const read=async(name,words)=>{const {items}=await compliance.list(owner,SITE,name),out=[];for(const item of items)out.push(words?(await compliance.open(owner,SITE,name,item.id)).item:item);return out;};
@@ -243,6 +249,11 @@ async function createLocalSite({clients=[],heartbeatMs,delay,log=error=>console.
    if(request.method==='GET'&&/^\/account\/authorize\/?$/.test(url.pathname)){response.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});response.end(PAGE);return;}
    if(LOCAL[route]){const body=request.method==='POST'?await bodyOf(request):{};json(response,200,await LOCAL[route](body&&typeof body==='object'?body:{}));return;}
    if(!ROUTES[route]&&!STREAMED.includes(route)){json(response,404,{error:{code:'not_found',message:'This site has no such route: '+route}});return;}
+   // A payment platform's webhook is checked against its bytes as they came, and answers with a status of its own.
+   if(route==='POST /api/account/membership/waffo/webhook'){
+    const chunks=[];let size=0;for await(const chunk of request){size+=chunk.length;if(size>MAX_BODY)throw Object.assign(Error('request entity too large'),{plain:413});chunks.push(chunk);}
+    const result=await payments.webhook(SITE,request.headers['x-waffo-signature'],Buffer.concat(chunks));json(response,result.status,result.body);return;
+   }
    const call={headers:headersOf(request),cookies:cookiesOf(request),query:queryOf(url),body:request.method==='POST'?await bodyOf(request):{}};
    const gone=new AbortController();response.on('close',()=>gone.abort());
    if(route==='GET /api/account/events')return await streamed(response,await events.open(SITE,call.headers,{signal:gone.signal}),true);

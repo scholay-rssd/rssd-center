@@ -23,6 +23,7 @@ const { SiteStorage } = require('../../../../rssd/site-storage.cjs');
 const { SiteEvents } = require('../../../../rssd/site-events.cjs');
 const { SiteRecords } = require('../../../../rssd/site-records.cjs');
 const { SiteCompliance } = require('../../../../rssd/site-compliance.cjs');
+const { SitePayments } = require('../../../../rssd/site-payments.cjs');
 const { createMailer } = require('../../../../rssd/mail.cjs');
 const { RssdLabels } = require('../../../../rssd/labels.cjs');
 const { RssdMinicod } = require('../../../../rssd/minicod.cjs');
@@ -56,6 +57,7 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
   readonly siteDevices: any;
   readonly siteRelay: any;
   readonly siteStorage: any;
+  readonly sitePayments: any;
   readonly siteEvents: any;
   readonly siteRecords: any;
   readonly siteCompliance: any;
@@ -98,7 +100,9 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
     this.siteEvents = new SiteEvents(this.store, this.siteServices, this.siteAccounts);
     this.siteRecords = new SiteRecords(this.store, this.siteServices);
     this.siteCompliance = new SiteCompliance(this.store, this.siteServices);
-    this.siteAi = new SiteAi(this.store, this.siteServices, {log: connectorLog, compliance: this.siteCompliance, identify: (context: any, headers: any, cookies: any) => this.siteAccounts.identify(context, headers, cookies)});
+    // A site's membership for sale, and the payment platform's prompt scan, which the AI relay asks where a site has it on.
+    this.sitePayments = new SitePayments(this.store, this.siteServices, this.siteAccounts);
+    this.siteAi = new SiteAi(this.store, this.siteServices, {log: connectorLog, compliance: this.siteCompliance, scan: (context: any, text: string, options: any) => this.sitePayments.scan(context, text, options), identify: (context: any, headers: any, cookies: any) => this.siteAccounts.identify(context, headers, cookies)});
     this.media = new RssdMedia(this.store, {directory: process.env.RSSD_MEDIA_DIRECTORY, origin: process.env.FRONTEND_URL});
     this.migration = new RssdMigration(this.store, this.media);
     this.editorial = new RssdEditorial(this.store, this.media);

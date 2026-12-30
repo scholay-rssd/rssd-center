@@ -23,12 +23,17 @@
 // pool. A first sign-in makes an account with no email and no password; its
 // owner may add both later. Design: docs/app-platform-callers.md in the rssd repository.
 //
-// The owner may hand an account a membership on one site: a plan, the time it
-// runs out, and what it entitles to there, which that site's pages and clients
-// read. Only the owner grants one, by hand: nothing is bought, and a visitor
-// cannot give one to themselves. Sites that share a pool do not share it.
+// An account may hold a membership on one site: what it entitles to there, and
+// the time it runs out, which that site's pages and clients read. It has
+// sources that stand side by side: the owner's grant, by hand
+// (rssd_account_memberships); a trial, started once when the account first uses
+// a member's service; and what the account bought (site-payments.cjs). The
+// last two are rows of rssd_account_membership_periods. The account is a member
+// while any source has not run out, until the latest of them does. Sites that
+// share a pool do not share it.
 const {randomBytes,randomInt,randomUUID,scrypt,timingSafeEqual,createHash}=require('node:crypto');
 const p=require('./protocol.cjs'),{admin}=require('./store.cjs'),{LinuxdoConnect}=require('./platform-linuxdo.cjs'),{forget:forgetDevices,ENDED}=require('./site-devices.cjs');
+const {MEMBERSHIP,membershipSettings,sealPaymentSecrets,hasPaymentSecrets,resettle}=require('./site-payments.cjs');
 
 const MINUTE=60000,HOUR=3600000,DAY=86400000;
 const SESSION_MS=60*DAY,RESET_CODE_MS=DAY,MAX_SESSIONS=20,NOTICES_KEPT=20;
@@ -44,6 +49,8 @@ const OAUTH_MS=10*MINUTE,REAUTH_MS=10*MINUTE;
 const PLANS={member:['ai','relay','sync']};
 // What a plan gives beyond `ai` is a service of the site's own, and is given only where the site has it switched on.
 const OFFERED={relay:'relay',sync:'storage'};
+// Where a membership comes from, in the order they are told. A source other than the grant gives what the plan `member` gives.
+const SOURCES=['grant','trial','waffo','apple'];
 const SCRYPT={N:16384,r:8,p:1,length:32};
 const q=(db,sql,...args)=>db.$queryRawUnsafe(sql,...args),x=(db,sql,...args)=>db.$executeRawUnsafe(sql,...args);
 const one=async(db,sql,...args)=>(await q(db,sql,...args))[0]||null;
@@ -123,10 +130,10 @@ function identities(input,previous={}){
 }
 function settings(input,previous={}){
  p.object(input,'account settings');
- if(Object.keys(input).some(key=>!['pool','registration','clients','emailCodes','mailName','identities'].includes(key)))fail('Unknown account setting',400,'invalid_request');
+ if(Object.keys(input).some(key=>!['pool','registration','clients','emailCodes','mailName','identities','membership'].includes(key)))fail('Unknown account setting',400,'invalid_request');
  const value={pool:poolId(input.pool??previous.pool),registration:input.registration??previous.registration??true,clients:clients(input.clients??previous.clients??[]),
   emailCodes:input.emailCodes??previous.emailCodes??false,mailName:input.mailName===undefined?previous.mailName??null:input.mailName,
-  identities:identities(input.identities??previous.identities??{},previous.identities)};
+  identities:identities(input.identities??previous.identities??{},previous.identities),membership:membershipSettings(input.membership,previous.membership)};
  if(typeof value.registration!=='boolean')fail('registration must be true or false',400,'invalid_request');
  if(typeof value.emailCodes!=='boolean')fail('emailCodes must be true or false',400,'invalid_request');
  // The sender name of the site's mail, such as the site's own name; the address is the Center's.
@@ -184,6 +191,19 @@ const MEMBERSHIPS=`COALESCE((SELECT json_agg(json_build_object('siteId',m."siteI
 // The versions of each site's notice the account agreed to, the latest first within a site.
 const NOTICES=`COALESCE((SELECT json_agg(json_build_object('siteId',n."siteId",'version',n.version,'firstAt',n."firstAt",'lastAt',n."lastAt") ORDER BY n."siteId",n."lastAt" DESC,n."firstAt" DESC) FROM rssd_account_notices n WHERE n."accountId"=a.id),'[]'::json) AS notices`;
 const noticeRow=row=>({...row,firstAt:iso(row.firstAt),lastAt:iso(row.lastAt)});
+// What a payment platform reported of an account's purchases, on each site, the latest 20.
+const PAYMENTS=`COALESCE((SELECT json_agg(json_build_object('siteId',y."siteId",'provider',y.provider,'mode',y.mode,'paymentId',y."paymentId",'plan',y.plan,'period',y.period,'status',y.status,'currency',y.currency,'amount',y.amount,'paidAt',y."paidAt",'updatedAt',y."updatedAt") ORDER BY y."paidAt" DESC NULLS LAST,y."paymentId")
+ FROM (SELECT * FROM rssd_membership_payments WHERE "accountId"=a.id ORDER BY "paidAt" DESC NULLS LAST,"paymentId" LIMIT 20) y),'[]'::json) AS payments`;
+const paymentRow=row=>({...row,paidAt:iso(row.paidAt),updatedAt:iso(row.updatedAt)});
+// What an account holds from the other sources, on each site, those that have run out included.
+const PERIODS=`COALESCE((SELECT json_agg(json_build_object('siteId',t."siteId",'source',t.source,'until',t.until,'startedAt',t."startedAt",'updatedAt',t."updatedAt") ORDER BY t."siteId",t.source) FROM rssd_account_membership_periods t WHERE t."accountId"=a.id),'[]'::json) AS periods`;
+const periodRow=(row,now)=>({...row,until:iso(row.until),startedAt:iso(row.startedAt),updatedAt:iso(row.updatedAt),live:!row.until||new Date(row.until).getTime()>now});
+// Whether account ${account} is to be served as a member of site ${site} at the time ${at}: it holds a grant of one
+// of the plans in ${plans} (a JSON list), or another source that has not run out, or the site asks no membership
+// of anyone. For a service that has to tell in a query (site-storage.cjs).
+const servedAsMember=(site,account,at,plans)=>`(EXISTS (SELECT 1 FROM rssd_account_memberships g WHERE g."siteId"=${site} AND g."accountId"=${account} AND (g.until IS NULL OR g.until>${at}::timestamptz) AND g.plan IN (SELECT jsonb_array_elements_text(${plans}::jsonb)))
+ OR EXISTS (SELECT 1 FROM rssd_account_membership_periods t WHERE t."siteId"=${site} AND t."accountId"=${account} AND (t.until IS NULL OR t.until>${at}::timestamptz))
+ OR EXISTS (SELECT 1 FROM rssd_site_services v WHERE v."siteId"=${site} AND v.service='account' AND v.config->'membership'->>'gate'='false'))`;
 // A membership as the owner reads it. `live`: it has not run out, by the Center's clock.
 const membershipRow=(row,now)=>({...row,until:iso(row.until),grantedAt:iso(row.grantedAt),updatedAt:iso(row.updatedAt),live:!row.until||new Date(row.until).getTime()>now});
 const sealContext=(orgId,siteId,platform)=>'site-account-identity:'+orgId+':'+siteId+':'+platform;
@@ -217,7 +237,7 @@ class SiteAccounts{
  // Owner settings: which pool a site's accounts live in, and whether visitors may register.
  async save(ctx,siteId,input){
   admin(ctx);p.object(input,'account service');
-  const previous=await this.services.row(ctx,siteId,'account'),{sealedIdentitySecrets:stored={},...old}=previous?.config||{},config=settings(input.settings??{},old);
+  const previous=await this.services.row(ctx,siteId,'account'),{sealedIdentitySecrets:stored={},sealedPaymentSecrets:kept,...old}=previous?.config||{},config=settings(input.settings??{},old);
   // Moving a site to another pool would strand its accounts' sessions and usage.
   if(previous?.config?.pool&&previous.config.pool!==config.pool)fail('A site keeps the account pool it started with',409,'account_pool_fixed');
   // A platform's client secret is written here and never read back: only whether there is one.
@@ -230,10 +250,18 @@ class SiteAccounts{
    }
   }
   for(const [platform,item] of Object.entries(config.identities))if(item.enabled&&!sealed[platform])fail('Give the platform\'s client secret before switching it on',409,'account_identity_secret_required');
+  // The payment platform's keys, in the same way.
+  const payment=sealPaymentSecrets(this.services.cipher,ctx.orgId,siteId,input.paymentSecrets,kept),hasPaymentSecret=hasPaymentSecrets(payment),selling=config.membership.waffo;
+  if(selling.enabled&&!(hasPaymentSecret.waffo[selling.mode].apiKey&&hasPaymentSecret.waffo[selling.mode].webhookKey))fail('Give the platform\'s API key and webhook key for this environment before selling',409,'membership_purchase_key_required');
   const saved=await this.services.save(ctx,siteId,'account',{workspaceId:input.workspaceId??previous?.workspaceId,enabled:input.enabled??previous?.enabled??false,
-   config:{...config,...(Object.keys(sealed).length?{sealedIdentitySecrets:sealed}:{})}});
+   config:{...config,...(Object.keys(sealed).length?{sealedIdentitySecrets:sealed}:{}),...(hasPaymentSecret.waffo.test.apiKey||hasPaymentSecret.waffo.test.webhookKey||hasPaymentSecret.waffo.live.apiKey||hasPaymentSecret.waffo.live.webhookKey?{sealedPaymentSecrets:payment}:{})}});
   await x(this.db,'INSERT INTO rssd_account_pools ("orgId",id) VALUES ($1,$2) ON CONFLICT DO NOTHING',ctx.orgId,config.pool);
-  return {...saved,settings:config,hasIdentitySecret:Object.fromEntries(Object.keys(sealed).map(platform=>[platform,true]))};
+  // What was paid in the platform's test environment is no membership once the site sells for real, and the other way round.
+  if((old.membership?.waffo?.mode??MEMBERSHIP.waffo.mode)!==selling.mode){
+   await this.store.transaction(db=>resettle(db,siteId,selling.mode,new Date(this.services.now()).toISOString()));
+   await this.audit(ctx.orgId,ctx.userId||'owner','account.membership-mode',{siteId,mode:selling.mode});
+  }
+  return {...saved,settings:config,hasIdentitySecret:Object.fromEntries(Object.keys(sealed).map(platform=>[platform,true])),hasPaymentSecret};
  }
  async overview(ctx){
   admin(ctx);
@@ -247,18 +275,21 @@ class SiteAccounts{
    FROM rssd_account_memberships m JOIN rssd_accounts a ON a.id=m."accountId" WHERE a."orgId"=$1 ORDER BY m."siteId",m.until NULLS LAST,a.id LIMIT 500`,ctx.orgId);
   const [{n:membershipCount}]=await q(this.db,'SELECT count(*)::integer AS n FROM rssd_account_memberships m JOIN rssd_accounts a ON a.id=m."accountId" WHERE a."orgId"=$1',ctx.orgId);
   const now=this.services.now();
-  return {mail:Boolean(this.mailer),memberships:members.map(row=>membershipRow(row,now)),membershipCount,pools:pools.map(pool=>({...pool,sites:services.filter(row=>row.service==='account'&&row.config.pool===pool.id).map(row=>row.siteId)})),recent,
+  // How many accounts each source makes a member right now, by site.
+  const memberSources=await q(this.db,`SELECT m."siteId",m.source,count(*)::integer AS count FROM (SELECT "siteId","accountId",'grant' AS source,until FROM rssd_account_memberships UNION ALL SELECT "siteId","accountId",source,until FROM rssd_account_membership_periods) m
+   JOIN rssd_accounts a ON a.id=m."accountId" WHERE a."orgId"=$1 AND (m.until IS NULL OR m.until>$2::timestamptz) GROUP BY m."siteId",m.source ORDER BY m."siteId",m.source`,ctx.orgId,new Date(now).toISOString());
+  return {mail:Boolean(this.mailer),memberships:members.map(row=>membershipRow(row,now)),membershipCount,memberSources,pools:pools.map(pool=>({...pool,sites:services.filter(row=>row.service==='account'&&row.config.pool===pool.id).map(row=>row.siteId)})),recent,
    sites:sites.map(site=>{const row=services.find(item=>item.siteId===site.siteId&&item.service==='account');if(!row)return {siteId:site.siteId,home:site.home,account:null};
-    const {sealedIdentitySecrets:sealed={},...config}=row.config;
-    return {siteId:site.siteId,home:site.home,account:{workspaceId:row.workspaceId,enabled:row.enabled,settings:{clients:[],emailCodes:false,mailName:null,identities:{},...config},
-     hasIdentitySecret:Object.fromEntries(Object.keys(sealed).map(platform=>[platform,true]))}};})};
+    const {sealedIdentitySecrets:sealed={},sealedPaymentSecrets:payment,...config}=row.config;
+    return {siteId:site.siteId,home:site.home,account:{workspaceId:row.workspaceId,enabled:row.enabled,settings:{clients:[],emailCodes:false,mailName:null,identities:{},...config,membership:membershipSettings(undefined,config.membership)},
+     hasIdentitySecret:Object.fromEntries(Object.keys(sealed).map(platform=>[platform,true])),hasPaymentSecret:hasPaymentSecrets(payment)}};})};
  }
  async find(ctx,query){
   admin(ctx);
-  const select=`SELECT a.id,a."poolId",a.email,a.status,a."createdSiteId",a."createdAt",a."lastSignInAt",${IDENTITIES},${MEMBERSHIPS},${NOTICES},
+  const select=`SELECT a.id,a."poolId",a.email,a.status,a."createdSiteId",a."createdAt",a."lastSignInAt",${IDENTITIES},${MEMBERSHIPS},${PERIODS},${PAYMENTS},${NOTICES},
    (SELECT count(*)::integer FROM rssd_account_sessions s WHERE s."accountId"=a.id AND s."revokedAt" IS NULL AND s.expires>$3) AS sessions
    FROM rssd_accounts a WHERE a."orgId"=$1 AND `;
-  const now=this.services.now(),found=rows=>rows.map(row=>({...row,memberships:row.memberships.map(item=>membershipRow(item,now)),notices:row.notices.map(noticeRow)}));
+  const now=this.services.now(),found=rows=>rows.map(row=>({...row,memberships:row.memberships.map(item=>membershipRow(item,now)),periods:row.periods.map(item=>periodRow(item,now)),payments:row.payments.map(paymentRow),notices:row.notices.map(noticeRow)}));
   // By its id, from a record that names it so (site-compliance.cjs). None, once the account was deleted.
   if(query?.id!==undefined)return {accounts:found(await q(this.db,select+'a.id=$2',ctx.orgId,p.id(query.id,'account'),now))};
   // An account that signs in with a platform may have no address: it is found by its name or its number there.
@@ -360,13 +391,50 @@ class SiteAccounts{
   return {id,siteId,ended:Boolean(old)};
  }
  // What the account's membership on a site gives right now, as that site's pages and clients read it: null, or its
- // plan, when it runs out (null: it does not) and what it entitles to. One that has run out is null.
+ // plan, when it runs out (null: it does not) and what it entitles to. It is all its sources that have not run out,
+ // taken together: `until` is the latest of theirs, and `sources` names each with its own. `trial`: nothing but the
+ // trial makes the account a member.
  async membership(siteId,accountId,db=this.db){
-  const row=await one(db,'SELECT plan,until FROM rssd_account_memberships WHERE "siteId"=$1 AND "accountId"=$2 AND (until IS NULL OR until>$3::timestamptz)',siteId,accountId,new Date(this.services.now()).toISOString());
-  if(!row)return null;
+  const rows=await q(db,`SELECT 'grant' AS source,plan,until FROM rssd_account_memberships WHERE "siteId"=$1 AND "accountId"=$2 AND (until IS NULL OR until>$3::timestamptz)
+   UNION ALL SELECT source,'member' AS plan,until FROM rssd_account_membership_periods WHERE "siteId"=$1 AND "accountId"=$2 AND (until IS NULL OR until>$3::timestamptz)`,siteId,accountId,new Date(this.services.now()).toISOString());
+  if(!rows.length)return null;
+  rows.sort((a,b)=>SOURCES.indexOf(a.source)-SOURCES.indexOf(b.source));
   const on=new Set((await q(db,`SELECT service FROM rssd_site_services WHERE "siteId"=$1 AND enabled AND service IN ('relay','storage')`,siteId)).map(item=>item.service));
-  return {plan:row.plan,until:iso(row.until),entitlements:(PLANS[row.plan]||[]).filter(name=>!OFFERED[name]||on.has(OFFERED[name]))};
+  const given=new Set(rows.flatMap(row=>PLANS[row.plan]||[])),ends=rows.map(row=>row.until===null?Infinity:new Date(row.until).getTime()),last=Math.max(...ends);
+  return {plan:rows[0].plan,until:last===Infinity?null:iso(last),entitlements:PLANS.member.filter(name=>given.has(name)&&(!OFFERED[name]||on.has(OFFERED[name]))),
+   sources:rows.map(row=>({source:row.source,until:iso(row.until)})),trial:rows.every(row=>row.source==='trial')};
  }
+ // Whether the caller, as `identify` named them, may use a member's service of the site now: `relay` (sending
+ // between devices) or `sync` (writing settings). A member may. So may anyone on a site that asks no membership
+ // (`membership.gate` off). On a site that gives a trial, an account that never had one starts it here, at its
+ // first use, and may from then until it runs out.
+ async entitled(c,who,name){
+  const standing=await this.standing(c,who,name);
+  // Refused as the caller was read: a request of the same moment may just have started its trial, so it is read anew.
+  if(!standing)return Boolean((await this.membership(c.siteId,who.id))?.entitlements.includes(name));
+  if(standing!=='trial')return true;
+  const trialDays=membershipSettings(undefined,(await this.ofSite(c))?.membership).trialDays;
+  // Under the account's lock, as every membership is written. The row stays when the trial is over: there is no second one.
+  const now=this.services.now(),until=new Date(now+trialDays*DAY).toISOString();
+  const made=await this.locked(who.id,db=>x(db,`INSERT INTO rssd_account_membership_periods ("siteId","accountId",source,until,"startedAt","updatedAt") SELECT $1,a.id,'trial',$3::timestamptz,$4::timestamptz,$4::timestamptz FROM rssd_accounts a WHERE a.id=$2
+   ON CONFLICT DO NOTHING`,c.siteId,who.id,until,new Date(now).toISOString()));
+  // None was made: the account had its trial, which another request of this moment may just have started.
+  if(!made)return Boolean((await this.membership(c.siteId,who.id))?.entitlements.includes(name));
+  await this.trail(c,'account:'+who.id,'account.membership-trial',{accountId:who.id,siteId:c.siteId,days:trialDays,until,...(who.clientId?{clientId:who.clientId}:{})});
+  this.changed(who.id);
+  return true;
+ }
+ // How the caller stands to such a service, without starting anything: 'member'; 'open', on a site that asks no
+ // membership; 'trial', where the first use would start one; or null, where a membership is needed and there is none.
+ async standing(c,who,name){
+  if(who.entitlements.includes(name))return 'member';
+  const {gate,trialDays}=membershipSettings(undefined,(await this.ofSite(c))?.membership);
+  if(!gate)return 'open';
+  if(trialDays<1)return null;
+  return await one(this.db,`SELECT 1 AS used FROM rssd_account_membership_periods WHERE "siteId"=$1 AND "accountId"=$2 AND source='trial'`,c.siteId,who.id)?null:'trial';
+ }
+ // The site's account settings, for a service of the site that is not the account service.
+ async ofSite(c){return (await one(this.db,'SELECT config FROM rssd_site_services WHERE "siteId"=$1 AND service=$2 AND "orgId"=$3 AND enabled',c.siteId,'account',c.orgId))?.config;}
 
  // Public routes. `headers` come through the site's proxy; see site-services.cjs.
  async context(siteId,headers){
@@ -983,4 +1051,4 @@ class SiteAccounts{
 }
 // The plans that entitle to something, by name: for a service that has to tell them apart in a query.
 const plansWith=entitlement=>Object.keys(PLANS).filter(plan=>PLANS[plan].includes(entitlement));
-module.exports={SiteAccounts,plansWith,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName,codeMail,oauthCookieName,returnPath,expiry,IDENTITY_PLATFORMS};
+module.exports={SiteAccounts,plansWith,servedAsMember,SOURCES,settings,redirectUri,challengeOf,hashPassword,verifyPassword,email,password,cookieName,codeMail,oauthCookieName,returnPath,expiry,IDENTITY_PLATFORMS};

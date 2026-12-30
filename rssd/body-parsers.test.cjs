@@ -14,7 +14,7 @@ class BodyProbe {
 Controller()(BodyProbe);
 Post(['rssd/v1/heartbeat','rssd/v1/claims','auth/login','rssd/v1/editorial/fixture/publish',
   'rssd/v1/editorial/fixture/staged-drafts','rssd/v1/editorial/fixture/renditions',
-  'rssd/v1/submissions','rssd/v1/drafts','rssd/v1/media','rssd/v1/sources/catalog','rssd/public/v1/community/discourse','rssd/public/v1/sites/fixture/ai/chat'])(
+  'rssd/v1/submissions','rssd/v1/drafts','rssd/v1/media','rssd/v1/sources/catalog','rssd/public/v1/community/discourse','rssd/public/v1/sites/fixture/ai/chat','rssd/public/v1/sites/fixture/account/membership/waffo/webhook','rssd/public/v1/sites/fixture/account/membership/checkout'])(
   BodyProbe.prototype,'echo',Object.getOwnPropertyDescriptor(BodyProbe.prototype,'echo'));
 Req()(BodyProbe.prototype,'echo',0);
 class ProbeModule {}
@@ -71,6 +71,15 @@ test('editorial and submission parsers retain their larger payload support',asyn
     assert.equal(response.status,201,path);
     assert.deepEqual((await response.json()).body,JSON.parse(body),path);
   }
+});
+
+test('a payment webhook keeps its exact original bytes, and the routes beside it are parsed as before',async t=>{
+ const post=await start(t),body='{ "eventType": "order.completed",  "data": { "productName": "虚构" } }\n';
+ const response=await post('/rssd/public/v1/sites/fixture/account/membership/waffo/webhook',body);
+ assert.equal(response.status,201);
+ assert.equal((await response.json()).body,body);
+ assert.equal((await post('/rssd/public/v1/sites/fixture/account/membership/waffo/webhook','x'.repeat(513*1024))).status,413);
+ assert.deepEqual((await (await post('/rssd/public/v1/sites/fixture/account/membership/checkout','{"plan":"month"}')).json()).body,{plan:'month'});
 });
 
 test('signed forum webhooks keep their exact original bytes and 512 KiB limit',async t=>{
