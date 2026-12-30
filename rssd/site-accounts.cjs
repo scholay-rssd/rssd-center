@@ -228,7 +228,7 @@ class SiteAccounts{
  // `mailer` (rssd/mail.cjs) sends the codes; without one, `emailCodes` stays off whatever the setting says.
  // `connects` are the platforms a visitor may sign in with, by platform id: each answers authorizeUrl() and profile().
  // `changed(accountId)` is told when a client's sign-in of the account has ended, so that its open streams hear of it (site-events.cjs).
- constructor(store,services,{mailer=null,connects={linuxdo:new LinuxdoConnect()},changed=()=>{}}={}){this.store=store;this.db=store.db;this.services=services;this.mailer=mailer;this.connects=connects;this.changed=changed;}
+ constructor(store,services,{mailer=null,connects={linuxdo:new LinuxdoConnect()},changed=()=>{}}={}){this.store=store;this.db=store.db;this.services=services;this.mailer=mailer;this.connects=connects;this.changed=changed;this.resettle=resettle;}
  audit(orgId,actor,action,payload){return x(this.db,'INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,$4,$5::jsonb)',orgId,randomUUID(),actor,action,JSON.stringify(payload));}
  // A row for what a user did, not the owner. For a site that keeps compliance records (site-compliance.cjs) it says from
  // which address and port as well.
@@ -253,14 +253,22 @@ class SiteAccounts{
   // The payment platform's keys, in the same way.
   const payment=sealPaymentSecrets(this.services.cipher,ctx.orgId,siteId,input.paymentSecrets,kept),hasPaymentSecret=hasPaymentSecrets(payment),selling=config.membership.waffo;
   if(selling.enabled&&!(hasPaymentSecret.waffo[selling.mode].apiKey&&hasPaymentSecret.waffo[selling.mode].webhookKey))fail('Give the platform\'s API key and webhook key for this environment before selling',409,'membership_purchase_key_required');
-  const saved=await this.services.save(ctx,siteId,'account',{workspaceId:input.workspaceId??previous?.workspaceId,enabled:input.enabled??previous?.enabled??false,
-   config:{...config,...(Object.keys(sealed).length?{sealedIdentitySecrets:sealed}:{}),...(hasPaymentSecret.waffo.test.apiKey||hasPaymentSecret.waffo.test.webhookKey||hasPaymentSecret.waffo.live.apiKey||hasPaymentSecret.waffo.live.webhookKey?{sealedPaymentSecrets:payment}:{})}});
+  const next={workspaceId:input.workspaceId??previous?.workspaceId,enabled:input.enabled??previous?.enabled??false,
+   config:{...config,...(Object.keys(sealed).length?{sealedIdentitySecrets:sealed}:{}),...(hasPaymentSecret.waffo.test.apiKey||hasPaymentSecret.waffo.test.webhookKey||hasPaymentSecret.waffo.live.apiKey||hasPaymentSecret.waffo.live.webhookKey?{sealedPaymentSecrets:payment}:{})}};
+  let saved;
+  if((old.membership?.waffo?.mode??MEMBERSHIP.waffo.mode)===selling.mode)saved=await this.services.save(ctx,siteId,'account',next);
+  // What was paid in the platform's test environment is no membership once the site sells for real, and the other
+  // way round. The new environment and what every account's purchases come to under it are one change: both are
+  // there or neither is. The site's row is written first and the accounts' rows are taken after it, which is the
+  // order a webhook takes them in (site-payments.cjs), so a payment that is being settled is over before this
+  // begins, and one that comes during it waits and then reads the new environment.
+  else saved=await this.store.transaction(async db=>{
+   const saved=await this.services.save(ctx,siteId,'account',next,db);
+   await this.resettle(db,siteId,selling.mode,new Date(this.services.now()).toISOString());
+   await x(db,'INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,$4,$5::jsonb)',ctx.orgId,randomUUID(),ctx.userId||'owner','account.membership-mode',JSON.stringify({siteId,mode:selling.mode}));
+   return saved;
+  });
   await x(this.db,'INSERT INTO rssd_account_pools ("orgId",id) VALUES ($1,$2) ON CONFLICT DO NOTHING',ctx.orgId,config.pool);
-  // What was paid in the platform's test environment is no membership once the site sells for real, and the other way round.
-  if((old.membership?.waffo?.mode??MEMBERSHIP.waffo.mode)!==selling.mode){
-   await this.store.transaction(db=>resettle(db,siteId,selling.mode,new Date(this.services.now()).toISOString()));
-   await this.audit(ctx.orgId,ctx.userId||'owner','account.membership-mode',{siteId,mode:selling.mode});
-  }
   return {...saved,settings:config,hasIdentitySecret:Object.fromEntries(Object.keys(sealed).map(platform=>[platform,true])),hasPaymentSecret};
  }
  async overview(ctx){

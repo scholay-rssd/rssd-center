@@ -14,16 +14,26 @@
 //  4. That `data.orderMetadata` comes back with the values of the checkout's `metadata` as strings, unchanged.
 //  5. What `scan-prompt` answers in test mode, and whether its limit of 100 calls a minute is one for the merchant
 //     or one for each key.
+//  6. readPayment: the documentation shows `payment(id:)` with the fields asked for here but for `createdAt`,
+//     which it shows on the list of payments. It gives no single query for an order's `metadata`, and names no
+//     values of `refundStatus`. So the order is asked for through `onetimeOrders` with a filter on its id, which
+//     is a guess, in a call of its own that may fail without harm, and a `refundStatus` that is anything but
+//     empty or `none` is read as refunded.
+//  7. That the top-level `timestamp` of a webhook is the time the event was made and stays the same when the
+//     platform sends the event again. The documentation says so where it speaks of subscriptions.
 const {createHash,createPrivateKey,createPublicKey,sign,verify}=require('node:crypto');
 
 const API='https://api.waffo.ai';
-const CHECKOUT_PATH='/v1/actions/checkout/create-session',SCAN_PATH='/v1/actions/verification/scan-prompt';
+const CHECKOUT_PATH='/v1/actions/checkout/create-session',SCAN_PATH='/v1/actions/verification/scan-prompt',GRAPHQL_PATH='/v1/graphql';
 // One-time products may be priced in these.
 const CURRENCIES=['USD','EUR','GBP','HKD','JPY','CNY'];
 // The Center's name for the platform's two environments, and the platform's own in a webhook's `mode`.
 const MODES={test:'test',live:'prod'};
-// A retry carries the signature of the first delivery, and the last one comes half an hour after it.
-const WEBHOOK_WINDOW_MS=45*60000;
+// How old a webhook's signature may be, and how far ahead of the Center's clock. A retry carries the signature of
+// the first delivery, and the platform's last one comes half an hour after it. A day lets through what was sent
+// again by hand or held up on the way. An event is acted on once however often it comes (site-payments.cjs keeps
+// every one it has seen), so the age of a signature is a second guard and not the one that stops a replay.
+const WEBHOOK_WINDOW_MS=24*3600000,WEBHOOK_AHEAD_MS=5*60000;
 // The longest prompt one scan takes.
 const SCAN_CHARS=10000;
 // A chargeback that ended for the merchant: the money is back, and so is what it had paid for.
@@ -97,7 +107,7 @@ function verifyWebhook(header,rawBody,key,now){
  let good=false;
  try{good=verify('sha256',Buffer.concat([Buffer.from(parts.t+'.'),rawBody]),key,Buffer.from(parts.v1,'base64'));}catch{}
  if(!good)return {ok:false,reason:'signature_invalid'};
- if(Math.abs(now-Number(parts.t))>WEBHOOK_WINDOW_MS)return {ok:false,reason:'signature_expired'};
+ if(now-Number(parts.t)>WEBHOOK_WINDOW_MS||Number(parts.t)-now>WEBHOOK_AHEAD_MS)return {ok:false,reason:'signature_expired'};
  return {ok:true,signedAt:Number(parts.t)};
 }
 
@@ -109,6 +119,10 @@ const time=value=>{const at=typeof value==='string'?Date.parse(value):NaN;return
 //  disputed  a chargeback was filed against a payment, or is still open
 //  restored  a chargeback ended for the merchant
 //  other     everything else, complaints (`dispute.*`) among them: they move no money
+// `eventAt` is when the platform made the event, which is what puts two events of one chargeback in order.
+// `dedupeId` is what an event is known by among those of its type, the same however often it is sent. It is the
+// platform's `eventId`, but for `chargeback.filed`: that one's id is the case's, and a case that enters its second
+// cycle is filed again under the same id, so the time of the event is part of it.
 function parseEvent(rawBody){
  let value;try{value=JSON.parse(rawBody.toString('utf8'));}catch{return null;}
  if(!value||typeof value!=='object'||Array.isArray(value))return null;
@@ -120,7 +134,32 @@ function parseEvent(rawBody){
  return {type,eventId,storeId,mode,kind,paymentId:text(data.paymentId),orderId:text(data.orderId),externalId:text(data.orderMerchantExternalId),
   metadata:Object.fromEntries(Object.entries(meta).filter(([key,item])=>key.length<=40&&text(String(item??''))).map(([key,item])=>[key,String(item)])),
   currency:text(data.currency,8),amount:text(type.startsWith('refund.')?data.refundedAmount:data.chargedAmount,40),
-  at:time(data.paymentTimestamp)??time(value.timestamp),detail:status};
+  at:time(data.paymentTimestamp)??time(value.timestamp),eventAt:time(value.timestamp),detail:status,
+  dedupeId:type==='chargeback.filed'&&time(value.timestamp)!==null?eventId+'@'+new Date(time(value.timestamp)).toISOString():eventId};
 }
 
-module.exports={API,CHECKOUT_PATH,SCAN_PATH,CURRENCIES,MODES,WEBHOOK_WINDOW_MS,SCAN_CHARS,WaffoError,privateKey,publicKey,signed,createCheckout,scanPrompt,verifyWebhook,parseEvent};
+// What the platform itself says of one payment, for putting right what a lost webhook left wrong. `status` is
+// 'paid', 'refunded' or 'other' (not paid for, or not known to this merchant in this environment). `metadata` is
+// the order's, as a webhook would have carried it, or null where the platform did not give it. A chargeback
+// cannot be read this way.
+async function readPayment(fetchImpl,credentials,{paymentId,storeId},options){
+ const first=await call(fetchImpl,credentials,GRAPHQL_PATH,{query:'query($paymentId: String!) { payment(id: $paymentId) { id orderId status refundStatus orderMerchantExternalId snapshotAmountDetails { total currency } createdAt } }',variables:{paymentId}},options);
+ if(first.status<200||first.status>299)throw new WaffoError('The platform did not answer for the payment',{status:first.status});
+ const found=first.data?.payment;
+ if(!found||typeof found!=='object'||found.id!==paymentId)return {paymentId,status:'other',orderId:null,externalId:null,currency:null,amount:null,at:null,metadata:null};
+ const orderId=text(found.orderId),refund=text(found.refundStatus,80);
+ let metadata=null;
+ if(orderId&&storeId){
+  try{
+   const second=await call(fetchImpl,credentials,GRAPHQL_PATH,{query:'query($storeId: String!, $orderId: String!) { onetimeOrders(storeId: $storeId, filter: { id: { eq: $orderId } }, limit: 1) { id metadata } }',variables:{storeId,orderId}},options);
+   const order=Array.isArray(second.data?.onetimeOrders)?second.data.onetimeOrders.find(item=>item?.id===orderId):null;
+   let meta=order?.metadata;if(typeof meta==='string'){try{meta=JSON.parse(meta);}catch{meta=null;}}
+   if(meta&&typeof meta==='object'&&!Array.isArray(meta))metadata=Object.fromEntries(Object.entries(meta).filter(([key,item])=>key.length<=40&&text(String(item??''))).map(([key,item])=>[key,String(item)]));
+  }catch{}
+ }
+ const total=found.snapshotAmountDetails?.total;
+ return {paymentId,orderId,externalId:text(found.orderMerchantExternalId),status:found.status!=='succeeded'?'other':refund&&!/^(none|not_refunded)$/i.test(refund)?'refunded':'paid',
+  currency:text(found.snapshotAmountDetails?.currency,8),amount:text(typeof total==='number'?String(total):total,40),at:time(found.createdAt),metadata};
+}
+
+module.exports={API,CHECKOUT_PATH,SCAN_PATH,GRAPHQL_PATH,CURRENCIES,MODES,WEBHOOK_WINDOW_MS,WEBHOOK_AHEAD_MS,SCAN_CHARS,readPayment,WaffoError,privateKey,publicKey,signed,createCheckout,scanPrompt,verifyWebhook,parseEvent};

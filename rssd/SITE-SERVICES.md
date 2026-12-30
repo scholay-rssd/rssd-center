@@ -43,6 +43,7 @@ All owner routes extend `/api/rssd/v1` and need owner access.
 | POST /site-accounts/:id/revoke | Ends the account's sessions |
 | POST /site-accounts/:id/reset-code | Returns a password reset `code`, once, valid for 24 hours. A new code replaces every earlier one |
 | POST /site-accounts/:id/membership | `siteId`, and `until`, `note`, `plan`. Grants the account a membership on that site, or changes the one it holds there; see Membership, under Accounts. `until`: an ISO 8601 time with its zone, still ahead, or `null` for one that does not run out. A grant must give it; left out of a change, it stays. `note`: the owner's own line, at most 200 characters, `null` to clear it; left out, it stays. It is never given to the site. `plan`: `member` when left out. Returns `{id, siteId, plan, until, note, grantedAt, updatedAt, live}` |
+| POST /site-accounts/:id/membership/reconcile | `siteId`, `paymentId`, and `plan` where the platform does not say it. Has one payment looked up at the payment platform and settles it for the account as its webhook would have; see Buying a membership, "A webhook that never came". Returns `{id, siteId, paymentId, mode, platform, outcome, status, until}` |
 | POST /site-accounts/:id/membership/end | `siteId`. Ends the account's membership on that site at once and removes its record; `rssd_audit` keeps what it was. Returns `{id, siteId, ended}`, with `ended` false when there was none |
 
 A site ID is lowercase letters, digits and hyphens. A site belongs to the
@@ -206,18 +207,25 @@ request with the caller's own key (A visitor's own key) is **not** scanned:
 it does not go to the site's model, and the site's merchant account does not
 answer for it.
 
-- **What is sent**: the words of the caller's latest message, the last one
-  with the role `user`, and nothing else. Not the site's `identity`, not
-  earlier messages, not answers, not pictures, not who is asking, not their
-  address. A text part's words are sent, joined by a line break. A message
+- **What is sent**: every word the caller sent with the request. That is the
+  text of each of its messages, whatever the role (`system`, `user`,
+  `assistant`, `tool`), the messages format's own `system` field among them,
+  in the order they came and a line apart. So the earlier turns of a
+  conversation and the caller's own rules are scanned again with each
+  request, because the model reads them again with each request. Not sent:
+  the site's `identity` (it is the site's and not the caller's), pictures,
+  the arguments of a tool call, who is asking and their address. A request
   with no words (a picture alone) has nothing to scan and goes on. The
   platform says it keeps no prompt. The call is
   `POST https://api.waffo.ai/v1/actions/verification/scan-prompt`, signed with
   the site's API key for the environment its membership settings name.
-- **Length**: one scan takes 10,000 characters. A longer message is scanned in
-  pieces of that length, one after the other, up to four (40,000 characters),
-  and the first piece that is not allowed decides. A message longer than that
-  is not sent to a model: `ai_prompt_too_long` (413).
+- **Length**: one scan takes 10,000 characters. The words are sent in as few
+  scans as that allows, one after the other: one for a request of up to
+  10,000 characters, which is nearly every one, and four at most (40,000
+  characters). The first piece that is not allowed decides, and no later one
+  is sent. A request with more words than that is not sent to a model:
+  `ai_prompt_too_long` (413). A client with a long conversation sends less of
+  its history.
 - **Time**: all scans of one request share 3 seconds. A scan the platform
   failed on itself (a 5xx, or no connection) is tried once more inside that
   time. One it refused (a 4xx, a 429 among them) is not.
@@ -246,10 +254,12 @@ Before the switch is turned on: the site's membership settings hold the
 platform's merchant number and API key, and the site's public notice says that
 a prompt is sent to the payment platform's scan before it is answered.
 
-The platform allows 100 scans a minute for a merchant. A site whose callers
-ask more often than that gets `ai_scan_unavailable` for the rest, so the
-switch is not for a site with more traffic than that until the platform has
-raised the limit.
+The platform allows 100 scans a minute for a merchant. A request costs one
+scan for every 10,000 characters it carries, so one for most and up to four
+for a long conversation, and one more where the platform's own failure is
+tried again. A site whose callers ask more often than that gets
+`ai_scan_unavailable` for the rest, so the switch is not for a site with more
+traffic than that until the platform has raised the limit.
 
 ### What is stored
 
@@ -393,7 +403,7 @@ Refusals use the OpenAI error shape, `{"error": {"code", "message"}}`.
 | `ai_invalid_request`, `ai_request_rejected` | 400 | Malformed, or refused by the model. On a paid request the model's own words are not passed on: they may name it |
 | `ai_content_refused` | 400 | The model service refused the request, or stopped the answer, for its content. Only from a site that keeps compliance records (see there); any other site answers `ai_request_rejected`. Also, on any site that scans prompts, the scan turned the prompt down (see The prompt scan). Asking again with the same words will not help |
 | `ai_request_too_large` | 413 | |
-| `ai_prompt_too_long` | 413 | On a site that scans prompts: the latest message is longer than the scan takes (40,000 characters). Sending it in parts helps |
+| `ai_prompt_too_long` | 413 | On a site that scans prompts: the request carries more words than the scan takes (40,000 characters, all its messages together). Sending less of the conversation's history helps |
 | `ai_scan_unavailable` | 503 | On a site that scans prompts: no verdict could be had, so nothing was generated and nothing counted. Asking again later may help |
 | `ai_rate_limited`, `ai_site_budget` | 429 | |
 | `ai_daily_limit`, `ai_five_hour_limit`, `ai_weekly_limit`, `ai_monthly_limit` | 429 | Out of the allowance for that period (see Allowances); `session` says when it starts again |
@@ -969,8 +979,33 @@ image runs. The older image writes nothing to the new tables and deletes
 nothing from them, but for the rows of an account that is deleted, which go
 with it. A site whose `gate` was turned off asks for a membership again under
 the older image. A webhook the platform sends meanwhile finds no route, and
-the platform sends it again for half an hour; one that was lost for good is
-sent again from the platform's dashboard.
+the platform sends it again for half an hour; what was lost for good is put
+right afterwards, payment by payment, with
+`POST /site-accounts/:id/membership/reconcile`.
+
+Two things the older image does are not harmless, and nothing in the newer
+one can stop them. **While an older image runs:**
+
+1. **Do not save a site's account settings** (站点账号 → a site's settings,
+   or `POST /site-services/:siteId/account`). The older image writes back
+   only the settings it knows. One save drops `membership` (the gate, the
+   trial days, the plans, the store) and the payment platform's keys for
+   good. Back under the newer image the site then has the defaults: nothing
+   is sold, no webhook is taken, no trial is given, and a site whose `gate`
+   was off asks for a membership again, until the owner enters all of it
+   and the keys anew. Purchases and trials on record are not lost and count
+   again at once. The newer image says so when it finds such a site: a line
+   in its log every hour, and a row in `rssd_audit` once a day
+   (`site.membership-settings-missing`).
+2. **Do not run a site with storage's `keepLapsedDays` at 0, and mind a
+   small number.** The older image takes an account that is a member by a
+   purchase or a trial alone for a former member. It marks what that account
+   stored as lapsed, and deletes it `keepLapsedDays` later: within the hour
+   at 0. Before going back, set `keepLapsedDays` on every site that sells or
+   gives trials to more days than the older image will run. The newer image
+   clears the mark of an account that is a member again the next time one of
+   its devices asks for `GET /api/storage/status`; what was deleted meanwhile
+   is gone.
 
 ### Buying a membership
 
@@ -1037,16 +1072,26 @@ the address at the platform, for the events `order.completed`,
    over `t`, a full stop and the exact bytes of the body, with the public key
    of the site's environment. Without a good signature: 401, and nothing is
    read from the body.
-2. `t` may be at most 45 minutes from the Center's clock, either way: the
-   platform sends an event again up to half an hour later with the header of
-   its first try. Older than that: 401.
-3. The event's `storeId` and `mode` must be the site's. Otherwise it is
-   answered 200 and left alone (`not_ours`).
+2. `t` may be at most 24 hours behind the Center's clock and 5 minutes ahead
+   of it. Otherwise: 401. The platform sends an event again up to half an
+   hour later with the header of its first try, and a day also lets through
+   one that was held up or sent again by hand. The age is not what stops a
+   replay: step 4 is, and the rows it keeps are never deleted.
+3. The event's `storeId` and `mode` must be the site's, as its settings are
+   in the very transaction that acts on the event. Otherwise it is answered
+   200 and left alone (`not_ours`): another store of the merchant, or the
+   other environment, has this address. The Center writes one line to its log
+   and one row to `rssd_audit` (`site.payment-webhook-not-ours`: the site,
+   the store, the environment and the event type, nothing of a buyer), at
+   most once an hour for each such store and environment.
 4. Each event is acted on once. Its key is the site, the environment, the
    store, the event type and `eventId`, which the platform keeps the same when
    it sends one again; it is written to `rssd_payment_events` in the
    transaction that acts on the event. A second arrival is answered 200
-   (`duplicate`).
+   (`duplicate`). `chargeback.filed` is the one event whose `eventId` is not
+   enough: it is the id of the case, and a case that enters its second cycle
+   is filed again under it. Its key also has the event's `timestamp`, the
+   time the platform made the event, which a second delivery repeats.
 5. The answer is 200 with `{"received": true, "outcome": …}` whenever the
    event was read, acted on or not. If the Center fails while acting, nothing
    of the event is kept and the answer is 500, so that the platform sends it
@@ -1056,9 +1101,55 @@ the address at the platform, for the events `order.completed`,
 | --- | --- |
 | `order.completed` | A payment. The order's metadata names the site, the account and the plan. The payment is written to `rssd_membership_payments` and the account's `waffo` source is worked out anew. An order without that metadata, or with another site's, is left alone |
 | `refund.succeeded` | The payment it names is marked `refunded` and its time is taken back. A refund of a part takes the whole period back, as the platform does not say how much of a payment has been refunded in all. A refund stays a refund |
-| `chargeback.filed` | The payment is marked `disputed` and its time is taken back |
+| `chargeback.filed` | The payment is marked `disputed` and its time is taken back. A second cycle of the same case does so again |
 | `chargeback.updated` | With the status `Won`, `Withdrawn` or `Settled`: the payment is `paid` again and its time is back. With any other: it stays disputed |
 | Any other | Nothing. `dispute.*` are complaints, which move no money; `refund.failed` changed nothing |
+
+Webhooks are taken whether or not the site still sells (`enabled`): a site
+that has stopped selling still hears of the refunds and chargebacks of what
+it sold. What it takes them with is the store and the webhook key of the
+environment in `mode`; a site that has neither answers 404.
+
+The events of one chargeback may arrive in any order. The payment's row keeps
+the `timestamp` of the last chargeback event that was acted on (`eventAt`),
+and one the platform made before that is answered 200 and changes nothing
+(`stale`). So a late "filed" does not take back what a later "won" restored.
+
+**A webhook that never came.** The platform stops sending an event half an
+hour after its first try. For what was lost, the owner has one payment looked
+up: `POST /site-accounts/:id/membership/reconcile` with `siteId` and the
+payment's number at the platform (`paymentId`, from the platform's dashboard
+or the buyer's receipt). The Center asks the platform's read API
+(`POST https://api.waffo.ai/v1/graphql`, signed as every call) what became of
+it, in the environment the site is set to, and settles the answer through the
+code a webhook goes through:
+
+- paid for and not refunded: the payment is written for this account and its
+  time counts from when the platform says it was paid;
+- refunded, in part or whole: the payment is marked `refunded` and its time
+  is taken back;
+- not paid for, or not known there: `membership_payment_unknown` (404).
+
+Where the platform gives the order's metadata, it must name this site and
+this account (`membership_payment_mismatch`, 409), and the plan is the
+order's. Where it does not, the owner's word stands for whom it was, and
+`plan` names which of the site's plans was bought
+(`membership_plan_unknown`, 400, without it). A payment on record for
+another account is refused (`membership_payment_other_account`, 409). A
+refund on record stays one, and a chargeback cannot be read this way: a
+payment that is `disputed` here stays so. Asking twice changes nothing more.
+The answer is `{id, siteId, paymentId, mode, platform, outcome, status,
+until}`: what the platform said (`paid` or `refunded`), what was done, the
+payment's status here, and when the account's purchases now run out.
+`rssd_audit` has `account.membership-reconcile` for every call that reached
+the platform's answer, and the rows a payment or refund always leaves, with
+the owner as actor and `reconciled: true`. The platform not answering is
+`membership_platform_failed` (502).
+
+**Changing `mode`.** The new environment and what every account's purchases
+come to under it are written in one transaction: both are there or neither
+is. A webhook that is being acted on is finished first, and one that arrives
+meanwhile waits and is then judged by the new environment.
 
 **The time a payment buys.** The `waffo` source of an account is always what
 its payments add up to, taken in the order they were made: each payment that
@@ -1080,7 +1171,8 @@ account's id, the plan, the period, the status, the currency and the amount as
 the platform wrote it, and the times. No address and no name. The rows stay
 when the account is deleted: its id then names nobody. `rssd_audit` has a row
 for each change (`account.membership-payment`, `-refund`, `-chargeback`,
-`-chargeback-over`, each by the actor `waffo`), for each checkout an account
+`-chargeback-over`, each by the actor `waffo`, or by the owner where the
+owner had the payment looked up), for each checkout an account
 opened (`account.membership-checkout`) and for each change of `mode`
 (`account.membership-mode`).
 

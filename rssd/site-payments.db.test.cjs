@@ -16,31 +16,36 @@ const write=(id=randomUUID())=>[{collection:'settings',id,base:0,ciphertext:byte
 
 // A site that sells its membership through the platform's test environment, and the platform as the site meets it.
 async function start({membership={},mode='test',sell=true}={}){
- const f=await setup(base.db,base.store),site=await f.site(),{siteId}=site,asked=[];let reply=null,serial=0;
+ const f=await setup(base.db,base.store),site=await f.site(),{siteId}=site,asked=[],logged=[];let reply=null,serial=0,made=0;
  const fetchImpl=async(url,init)=>{
   const call={url,headers:init.headers,body:JSON.parse(init.body),signal:init.signal};asked.push(call);
   if(reply)return reply(call);
   return json({data:{sessionId:'cs_'+(++serial),checkoutUrl:'https://checkout.waffo.example/cs_'+serial,expiresAt:iso(f.now()+DAY)}});
  };
- const payments=new SitePayments(base.store,f.services,f.accounts,{fetchImpl,scanMs:400,log:{error(){}}});
+ const payments=new SitePayments(base.store,f.services,f.accounts,{fetchImpl,scanMs:400,log:{error:(...words)=>{logged.push(words.join(' '));}}});
  const save=(settings,more={})=>f.accounts.save(f.owner,siteId,{settings:{membership:settings},...more});
  const keys={apiKey:pem(merchant.privateKey),webhookKey:pem(platform.publicKey)};
  if(sell)await save({waffo:{enabled:true,mode,merchantId:'MER_fixture0001',storeId:STORE,currency:'USD',plans:PLANS},...membership},{paymentSecrets:{waffo:{[mode]:keys}}});
  else if(Object.keys(membership).length)await save(membership);
- // A webhook as the platform sends it. `at` is when it was signed.
- const deliver=async(eventType,eventId,data,{at=f.now(),key=platform.privateKey,storeId=STORE,eventMode=mode,to=siteId,raw}={})=>{
-  const rawBody=Buffer.from(raw??JSON.stringify({id:eventId,timestamp:iso(at),eventType,eventId,storeId,storeName:'Fixture',mode:eventMode==='live'?'prod':'test',data})),t=String(at);
+ // A webhook as the platform sends it. `at` is when it was signed, and `made` when the platform made the event,
+ // which stays the same however often and however late the event is sent.
+ const deliver=async(eventType,eventId,data,{at=f.now(),made=at,key=platform.privateKey,storeId=STORE,eventMode=mode,to=siteId,raw}={})=>{
+  const rawBody=Buffer.from(raw??JSON.stringify({id:eventId,timestamp:iso(made),eventType,eventId,storeId,storeName:'Fixture',mode:eventMode==='live'?'prod':'test',data})),t=String(at);
   return payments.webhook(to,'t='+t+',v1='+sign('sha256',Buffer.concat([Buffer.from(t+'.'),rawBody]),key).toString('base64'),rawBody);
  };
  // The platform says an order of the account was paid for, as a checkout of ours would have it.
  const pay=(user,paymentId,plan='month',{paidAt=f.now(),...more}={})=>deliver('order.completed',paymentId,{orderId:'ORD_'+paymentId,paymentId,orderStatus:'completed',buyerEmail:'buyer@mail.example',currency:'USD',chargedAmount:plan==='year'?'39.00':'4.99',
   paymentTimestamp:iso(paidAt),orderMetadata:{rssd_site:siteId,rssd_account:user.accountId,rssd_plan:plan,rssd_period:PLANS.find(item=>item.id===plan).period}},more);
  const refund=(paymentId,refundId='REF_'+paymentId,more)=>deliver('refund.succeeded',refundId,{orderId:'ORD_'+paymentId,paymentId,refundedAmount:'4.99',originalChargedAmount:'4.99',currency:'USD'},more);
- const chargeback=(type,paymentId,status,eventId)=>deliver('chargeback.'+type,eventId,{orderId:'ORD_'+paymentId,paymentId,chargeback:{chargebackId:'CHB_'+paymentId,status,lifeCycle:'FIRST_CYCLE'}});
+ // An event of a chargeback, with the id the platform's documentation gives it: the case's id for `filed`, a second
+ // cycle of the same case included, and the case's id with the time of the event for `updated`. Each is made a
+ // second after the one before, unless the test says when.
+ const chargeback=(type,paymentId,status,{at=f.now()+(++made)*1000,cycle='FIRST_CYCLE'}={})=>deliver('chargeback.'+type,'CHB_'+paymentId+(type==='updated'?'-'+iso(at):''),
+  {orderId:'ORD_'+paymentId,paymentId,chargeback:{chargebackId:'CHB_'+paymentId,status,lifeCycle:cycle}},{made:at});
  const told=async user=>(await f.accounts.session(siteId,user.headers,user.cookies)).body.account;
- return {...f,here:site,siteId,payments,asked,save,keys,deliver,pay,refund,chargeback,told,membership:async user=>(await told(user)).membership,trial:async user=>(await payments.offer(siteId,user.headers,user.cookies)).body.trialAvailable,reply:value=>{reply=value;},
+ return {...f,here:site,siteId,payments,asked,logged,save,keys,deliver,pay,refund,chargeback,told,membership:async user=>(await told(user)).membership,trial:async user=>(await payments.offer(siteId,user.headers,user.cookies)).body.trialAvailable,reply:value=>{reply=value;},
   periods:user=>rows('SELECT source,until FROM rssd_account_membership_periods WHERE "siteId"=$1 AND "accountId"=$2 ORDER BY source',siteId,user.accountId),
-  paid:()=>rows('SELECT "paymentId","accountId",plan,period,status,mode FROM rssd_membership_payments WHERE "siteId"=$1 ORDER BY "createdAt","paymentId"',siteId),
+  paid:()=>rows('SELECT "paymentId","accountId",plan,period,status,mode,currency,amount FROM rssd_membership_payments WHERE "siteId"=$1 ORDER BY "createdAt","paymentId"',siteId),
   events:()=>rows('SELECT "eventType","eventId",outcome FROM rssd_payment_events WHERE "siteId"=$1 ORDER BY "receivedAt","eventId"',siteId),
   trail:async action=>(await rows('SELECT actor,action,payload FROM rssd_audit WHERE "orgId"=$1 AND action LIKE $2 ORDER BY "createdAt",id',f.owner.orgId,action))};
 }
@@ -128,17 +133,27 @@ test('a refund or a chargeback takes back the time its payment bought, and only 
  // A second refund of the same payment, a part of it say, changes nothing more.
  assert.deepEqual((await f.refund('PAY_1','REF_second')).body.outcome,'unchanged');
  // A chargeback against the year: nothing is left, and the account is no member.
- assert.deepEqual((await f.chargeback('filed','PAY_2','Needs response','CHB_PAY_2')).body.outcome,'disputed');
+ const filed=f.now()+500;
+ assert.deepEqual((await f.chargeback('filed','PAY_2','Needs response',{at:filed})).body.outcome,'disputed');
  assert.deepEqual(await until(),[]);assert.equal(await f.membership(user),null);
- assert.deepEqual((await f.chargeback('updated','PAY_2','Under review','CHB_PAY_2-1')).body.outcome,'unchanged');
+ assert.deepEqual((await f.chargeback('updated','PAY_2','Under review')).body.outcome,'unchanged');
  // It ends for the merchant: the year is back as it was.
- assert.deepEqual((await f.chargeback('updated','PAY_2','Won','CHB_PAY_2-2')).body.outcome,'restored');
+ assert.deepEqual((await f.chargeback('updated','PAY_2','Won')).body.outcome,'restored');
  assert.deepEqual(await until(),[iso(Date.UTC(2027,11,15,4))]);
- // A second cycle is filed, and lost.
- await f.chargeback('filed','PAY_2','Needs response','CHB_PAY_2-second');await f.chargeback('updated','PAY_2','Lost','CHB_PAY_2-3');
+ // The first filing, sent again: it was acted on, and the chargeback that is over stays over.
+ assert.deepEqual((await f.chargeback('filed','PAY_2','Needs response',{at:filed})).body.outcome,'duplicate');
+ assert.deepEqual(await until(),[iso(Date.UTC(2027,11,15,4))]);
+ // The case enters its second cycle. The platform files it again under the id of the case, which is the id it had
+ // the first time: it is another event all the same, and is acted on. It is then lost.
+ const second=f.now()+60000;
+ assert.deepEqual((await f.chargeback('filed','PAY_2','Needs response',{at:second,cycle:'SECOND_CYCLE'})).body.outcome,'disputed');
  assert.deepEqual(await until(),[]);
+ assert.deepEqual((await f.chargeback('filed','PAY_2','Needs response',{at:second,cycle:'SECOND_CYCLE'})).body.outcome,'duplicate');
+ assert.deepEqual((await f.chargeback('updated','PAY_2','Lost',{at:second+5000})).body.outcome,'unchanged');
+ assert.deepEqual(await until(),[]);
+ assert.deepEqual((await f.events()).filter(row=>row.eventType==='chargeback.filed').map(row=>[row.eventId,row.outcome]),[['CHB_PAY_2@'+iso(filed),'disputed'],['CHB_PAY_2@'+iso(second),'disputed']]);
  // Money that was given back stays given back, whatever a chargeback says afterwards.
- assert.deepEqual((await f.chargeback('updated','PAY_1','Won','CHB_PAY_1-1')).body.outcome,'unchanged');
+ assert.deepEqual((await f.chargeback('updated','PAY_1','Won')).body.outcome,'unchanged');
  assert.deepEqual((await f.paid()).map(row=>[row.paymentId,row.status]),[['PAY_1','refunded'],['PAY_2','disputed']]);
  assert.deepEqual((await f.trail('account.membership-%')).map(row=>[row.action,row.payload.paymentId,row.payload.until??null,row.payload.status??null]).slice(2),
   [['account.membership-refund','PAY_1',iso(Date.UTC(2027,11,15,4)),null],['account.membership-chargeback','PAY_2',null,'Needs response'],['account.membership-chargeback-over','PAY_2',iso(Date.UTC(2027,11,15,4)),'Won'],
@@ -161,7 +176,9 @@ test('a webhook is acted on once, and only when the platform signed it for this 
  assert.deepEqual(await f.pay(user,'PAY_1','month',{key:stranger.privateKey}),{status:401,body:{error:{code:'payment_signature_invalid',message:'The signature does not verify'}}});
  assert.deepEqual((await f.payments.webhook(f.siteId,undefined,Buffer.from('{}'))).body.error.code,'payment_signature_missing');
  assert.deepEqual((await f.payments.webhook(f.siteId,'t=1,v1=AAAA',Buffer.from('{}'))).status,401);
- assert.deepEqual((await f.pay(user,'PAY_1','month',{at:f.now()-46*MINUTE})).body.error.code,'payment_signature_expired');
+ // A day is how old a signature may be, and five minutes how far ahead of the Center's clock.
+ assert.deepEqual((await f.pay(user,'PAY_1','month',{at:f.now()-24*HOUR-MINUTE})).body.error.code,'payment_signature_expired');
+ assert.deepEqual((await f.pay(user,'PAY_1','month',{at:f.now()+6*MINUTE})).body.error.code,'payment_signature_expired');
  // The body a parser made of it is not what was signed.
  assert.deepEqual((await f.payments.webhook(f.siteId,'t='+f.now()+',v1=AAAAAAAAAAAAAAAAAAAAAA==',{eventType:'order.completed'})).body.error.code,'payment_body_missing');
  assert.deepEqual([await f.periods(user),await f.paid(),await f.events()],[[],[],[]]);
@@ -357,6 +374,170 @@ test('what a source gave goes with the account, and the record of what was paid 
  assert.deepEqual(await rows('SELECT source FROM rssd_account_membership_periods WHERE "accountId"=$1',user.accountId),[]);
 });
 
+test('the events of a chargeback may come in any order, and an older one that comes late changes nothing',async()=>{
+ const f=await start(),user=await f.here.browser(),other=await f.here.browser(),t=f.now(),end=iso(Date.UTC(2027,0,14,4));
+ const until=async who=>(await f.periods(who)).map(row=>iso(row.until));
+ // Filed, then won. The word that it was won arrives first, and the filing after it.
+ await f.pay(user,'PAY_1');
+ assert.deepEqual((await f.chargeback('updated','PAY_1','Won',{at:t+2000})).body.outcome,'unchanged');
+ assert.deepEqual((await f.chargeback('filed','PAY_1','Needs response',{at:t+1000})).body.outcome,'stale');
+ assert.deepEqual([await until(user),(await f.paid()).map(row=>row.status)],[[end],['paid']]);
+ // Filed, under review, lost: the review arrives last and does not open what was settled, nor does a late "won"
+ // from before the loss give the time back.
+ await f.pay(other,'PAY_2');
+ assert.deepEqual((await f.chargeback('filed','PAY_2','Needs response',{at:t+1000})).body.outcome,'disputed');
+ assert.deepEqual((await f.chargeback('updated','PAY_2','Lost',{at:t+4000})).body.outcome,'unchanged');
+ assert.deepEqual((await f.chargeback('updated','PAY_2','Under review',{at:t+2000})).body.outcome,'stale');
+ assert.deepEqual((await f.chargeback('updated','PAY_2','Won',{at:t+3000})).body.outcome,'stale');
+ assert.deepEqual(await until(other),[]);
+ // One made later is acted on: it ends for the merchant after all.
+ assert.deepEqual((await f.chargeback('updated','PAY_2','Withdrawn',{at:t+5000})).body.outcome,'restored');
+ assert.deepEqual(await until(other),[end]);
+ // Heard before the payment itself, the newer word first: the payment counts, and the older filing does not undo it.
+ const third=await f.here.browser();
+ assert.deepEqual((await f.chargeback('updated','PAY_3','Won',{at:t+2000})).body.outcome,'restored_early');
+ assert.deepEqual((await f.pay(third,'PAY_3')).body.outcome,'paid');
+ assert.deepEqual((await f.chargeback('filed','PAY_3','Needs response',{at:t+1000})).body.outcome,'stale');
+ assert.deepEqual(await until(third),[end]);
+ assert.deepEqual((await f.trail('account.membership-chargeback%')).map(row=>[row.action,row.payload.paymentId,row.payload.status]),[['account.membership-chargeback','PAY_2','Needs response'],['account.membership-chargeback-over','PAY_2','Withdrawn']]);
+});
+
+test('a site that has stopped selling still hears of refunds and chargebacks, and one sent to the wrong site leaves a trace',async()=>{
+ const f=await start(),user=await f.here.browser(),other=await f.here.browser();
+ await f.pay(user,'PAY_1');await f.pay(other,'PAY_2');
+ await f.save({waffo:{enabled:false}});
+ // Nothing is for sale and no checkout opens.
+ assert.deepEqual([(await f.payments.offer(f.siteId,f.here.proxy())).body.purchase,(await f.payments.offer(f.siteId,f.here.proxy())).body.plans],[false,[]]);
+ await refused(f.payments.checkout(f.siteId,user.headers,user.cookies,{plan:'month'}),'membership_purchase_unavailable',403);
+ // What was sold still stands, and what the platform says of it is still acted on. This one was signed two hours ago.
+ assert.notEqual(await f.membership(user),null);
+ assert.deepEqual(await f.refund('PAY_1','REF_1',{at:f.now()-2*HOUR}),{status:200,body:{received:true,outcome:'refunded'}});
+ assert.equal(await f.membership(user),null);
+ assert.deepEqual((await f.chargeback('filed','PAY_2','Needs response')).body.outcome,'disputed');assert.equal(await f.membership(other),null);
+ // A payment that comes late, for a checkout opened while the site sold, counts too.
+ const late=await f.here.browser();assert.deepEqual((await f.pay(late,'PAY_3')).body.outcome,'paid');assert.notEqual(await f.membership(late),null);
+ // Without the platform's key for webhooks there is nothing to check one against: such a site takes none.
+ const bare=await start({sell:false});assert.equal((await bare.pay(user,'PAY_4')).status,404);
+ // Another store of the merchant has this address: signed well, and not this site's. Nothing is done, the platform
+ // is not asked to come again, and the owner finds a line in the log and a row in the audit trail: once, however
+ // many come, and with nothing of the buyer.
+ const before=(await f.events()).length;f.logged.length=0;
+ for(const id of ['PAY_5','PAY_6','PAY_7'])assert.deepEqual(await f.pay(user,id,'month',{storeId:'STO_another0001'}),{status:200,body:{received:true,outcome:'not_ours'}});
+ assert.equal((await f.events()).length,before);
+ assert.equal(f.logged.length,1);assert.match(f.logged[0],/STO_another0001/);assert(!f.logged[0].includes('buyer@')&&!f.logged[0].includes(user.accountId));
+ assert.deepEqual((await f.trail('site.payment-webhook-not-ours')).map(row=>[row.actor,row.payload]),[['waffo',{siteId:f.siteId,storeId:'STO_another0001',mode:'test',eventType:'order.completed'}]]);
+ // The other environment is another line. An hour later the first is said again.
+ await f.pay(user,'PAY_8','month',{eventMode:'live'});assert.equal(f.logged.length,2);
+ f.advance(HOUR+MINUTE);await f.pay(user,'PAY_9','month',{storeId:'STO_another0001'});assert.equal(f.logged.length,3);
+ assert.equal((await f.trail('site.payment-webhook-not-ours')).length,3);
+});
+
+// The platform's own word of a payment, as its read API gives it. `orders: false` is a platform that does not answer
+// the question about the order, which is the part of the call its documentation does not show.
+const platformSays=(f,payments,{orders=true}={})=>f.reply(call=>{
+ if(!call.url.endsWith('/v1/graphql'))return json({data:null},404);
+ if(call.body.query.includes('payment(id:')){const found=payments[call.body.variables.paymentId];return json({data:{payment:found?{id:call.body.variables.paymentId,orderId:found.orderId,status:found.status??'succeeded',refundStatus:found.refundStatus??null,orderMerchantExternalId:'rssd-fixture',snapshotAmountDetails:{total:'4.99',currency:'USD'},createdAt:found.createdAt}:null}});}
+ if(!orders)return json({data:null,errors:[{message:'Unknown argument'}]},400);
+ const found=Object.values(payments).find(item=>item.orderId===call.body.variables.orderId);
+ return json({data:{onetimeOrders:found?[{id:found.orderId,metadata:found.metadata}]:[]}});
+});
+test('the owner has a payment looked up at the platform when its webhook never came, and it is settled as a webhook would have',async()=>{
+ const f=await start(),user=await f.here.browser(),other=await f.here.browser(),paidAt=iso(f.now()-3*DAY),end=iso(Date.UTC(2027,0,11,4));
+ const meta=(who,plan='month')=>({rssd_site:f.siteId,rssd_account:who.accountId,rssd_plan:plan,rssd_period:plan});
+ const look=(who,paymentId,more={},ctx=f.owner)=>f.payments.reconcile(ctx,who.accountId,{siteId:f.siteId,paymentId,...more});
+ const book={PAY_lost:{orderId:'ORD_lost',createdAt:paidAt,metadata:meta(user)},PAY_back:{orderId:'ORD_back',createdAt:paidAt,refundStatus:'full',metadata:meta(other)},PAY_open:{orderId:'ORD_open',status:'pending',createdAt:paidAt,metadata:meta(user)}};
+ platformSays(f,book);
+ // Three days ago the account paid and the Center never heard. The time runs from when it was paid.
+ assert.equal(await f.membership(user),null);
+ assert.deepEqual(await look(user,'PAY_lost'),{id:user.accountId,siteId:f.siteId,paymentId:'PAY_lost',mode:'test',platform:'paid',outcome:'paid',status:'paid',until:end});
+ assert.deepEqual((await f.membership(user)).sources,[{source:'waffo',until:end}]);assert(f.seen.includes(user.accountId));
+ assert.deepEqual((await f.paid()).map(row=>[row.paymentId,row.accountId,row.plan,row.period,row.status,row.mode,row.currency,row.amount]),[['PAY_lost',user.accountId,'month','month','paid','test','USD','4.99']]);
+ // The call is signed as every call to the platform is, and names the payment and nothing of the account.
+ assert.deepEqual([f.asked[0].url,f.asked[0].body.variables,f.asked[0].headers['X-Merchant-Id'],f.asked[1].body.variables],['https://api.waffo.ai/v1/graphql',{paymentId:'PAY_lost'},'MER_fixture0001',{storeId:STORE,orderId:'ORD_lost'}]);
+ assert(!JSON.stringify(f.asked.map(call=>call.body)).includes(user.accountId)&&!JSON.stringify(f.asked.map(call=>call.body)).includes(user.email));
+ // On record as the owner's doing, beside what a payment always leaves.
+ // (Both rows are of one transaction and one moment, so they are read here in the order of their names.)
+ assert.deepEqual((await f.trail('account.membership-%')).map(row=>[row.action,row.actor,row.payload.paymentId,row.payload.reconciled??null,row.payload.outcome??null]).sort((x,y)=>x[0].localeCompare(y[0])),
+  [['account.membership-payment',f.owner.userId||'owner','PAY_lost',true,null],['account.membership-reconcile',f.owner.userId||'owner','PAY_lost',null,'paid']]);
+ // Asked again, or its webhook comes after all: the same payment, the same end.
+ assert.equal((await look(user,'PAY_lost')).until,end);
+ assert.deepEqual((await f.pay(user,'PAY_lost','month',{paidAt:Date.parse(paidAt)})).body.outcome,'paid');
+ assert.deepEqual([(await f.periods(user)).map(row=>iso(row.until)),(await f.paid()).length],[[end],1]);
+ // The platform has given the money back and the Center never heard: the time goes.
+ await f.pay(other,'PAY_back','month',{paidAt:Date.parse(paidAt)});assert.notEqual(await f.membership(other),null);
+ assert.deepEqual(await look(other,'PAY_back'),{id:other.accountId,siteId:f.siteId,paymentId:'PAY_back',mode:'test',platform:'refunded',outcome:'refunded',status:'refunded',until:null});
+ assert.equal(await f.membership(other),null);
+ // A refund here stays one, whatever is asked afterwards. A payment that is disputed here stays so too.
+ book.PAY_back.refundStatus='none';assert.deepEqual([(await look(other,'PAY_back')).status,await f.membership(other)],['refunded',null]);
+ // The order was opened for somebody else, or the payment is on record for somebody else: it is nobody else's to have.
+ await refused(look(other,'PAY_lost'),'membership_payment_mismatch',409);
+ platformSays(f,book,{orders:false});await refused(look(other,'PAY_lost',{plan:'month'}),'membership_payment_other_account',409);
+ // Not paid for, or not known to the platform: nothing.
+ platformSays(f,book);
+ await refused(look(user,'PAY_open'),'membership_payment_unknown',404);await refused(look(user,'PAY_nowhere'),'membership_payment_unknown',404);
+ // Where the platform does not say whom the order was for, the owner says which plan, and it is the owner's word.
+ const third=await f.here.browser();book.PAY_bare={orderId:'ORD_bare',createdAt:iso(f.now())};platformSays(f,book,{orders:false});
+ await refused(look(third,'PAY_bare'),'membership_plan_unknown',400);await refused(look(third,'PAY_bare',{plan:'decade'}),'membership_plan_unknown',400);
+ assert.deepEqual([(await look(third,'PAY_bare',{plan:'year'})).outcome,(await f.membership(third)).sources[0].until],['paid',iso(Date.UTC(2027,11,14,4))]);
+ assert.deepEqual((await f.trail('account.membership-reconcile')).find(row=>row.payload.paymentId==='PAY_bare').payload,{accountId:third.accountId,poolId:'readers',siteId:f.siteId,paymentId:'PAY_bare',mode:'test',platform:'paid',order:false,outcome:'paid'});
+ // The platform is away: nothing changes, and the owner is told to try again.
+ f.reply(()=>json({data:null},503));await refused(look(user,'PAY_lost'),'membership_platform_failed',502);
+ // Only the owner of the account's organization, for a site of the account's pool, and with nothing else in the body.
+ platformSays(f,book);
+ await refused(look(user,'PAY_lost',{},{orgId:f.owner.orgId,admin:false}),'forbidden',403);
+ await refused(look(user,'PAY_lost',{},{orgId:randomUUID(),userId:'other',admin:true,workspaceIds:null}),'not_found',404);
+ await refused(f.payments.reconcile(f.owner,user.accountId,{siteId:f.siteId,paymentId:'PAY_lost',until:null}),'invalid_request',400);
+ await refused(f.payments.reconcile(f.owner,user.accountId,{siteId:f.siteId,paymentId:'x y'}),'invalid_request',400);
+ // A site with no keys has nobody to ask.
+ const quiet=await f.site(),there=await quiet.browser();
+ await refused(f.payments.reconcile(f.owner,there.accountId,{siteId:quiet.siteId,paymentId:'PAY_lost'}),'membership_purchase_incomplete',409);
+});
+
+test('moving a site to the other environment and working out every purchase anew is one change, or none',async()=>{
+ const f=await start(),user=await f.here.browser(),end=iso(Date.UTC(2027,0,14,4));
+ await f.pay(user,'PAY_1');
+ const stored=async()=>(await rows(`SELECT config FROM rssd_site_services WHERE "siteId"=$1 AND service='account'`,f.siteId))[0].config;
+ // The working out fails half way: the site is where it was, with the keys it had, and the purchase still counts.
+ const real=f.accounts.resettle;
+ f.accounts.resettle=async(db,...rest)=>{await real(db,...rest);throw Error('the database went away');};
+ await assert.rejects(f.save({waffo:{mode:'live'}},{paymentSecrets:{waffo:{live:f.keys}}}),/the database went away/);
+ const config=await stored();
+ assert.deepEqual([config.membership.waffo.mode,Object.keys(config.sealedPaymentSecrets.waffo.live),(await f.membership(user)).sources,await f.trail('account.membership-mode')],['test',[],[{source:'waffo',until:end}],[]]);
+ assert.deepEqual((await f.pay(user,'PAY_2','month',{eventMode:'live'})).body.outcome,'not_ours');
+ // And when it goes through, all of it is there.
+ f.accounts.resettle=real;await f.save({waffo:{mode:'live'}},{paymentSecrets:{waffo:{live:f.keys}}});
+ assert.deepEqual([(await stored()).membership.waffo.mode,await f.membership(user),(await f.trail('account.membership-mode')).map(row=>row.payload)],['live',null,[{siteId:f.siteId,mode:'live'}]]);
+ // A webhook of the environment the site has left, which was checked while the site was still there, credits
+ // nothing: the settings are read again in the transaction that acts on it.
+ const now=f.payments.webhookOf.bind(f.payments);
+ f.payments.webhookOf=(orgId,siteId,config)=>now(orgId,siteId,{...config,membership:{...config.membership,waffo:{...config.membership.waffo,mode:'test'}},sealedPaymentSecrets:{waffo:{test:config.sealedPaymentSecrets.waffo.test}}});
+ assert.deepEqual((await f.pay(user,'PAY_3')).body.outcome,'not_ours');
+ delete f.payments.webhookOf;
+ assert.deepEqual([await f.membership(user),(await f.paid()).map(row=>row.paymentId),(await f.events()).map(row=>row.eventId)],[null,['PAY_1'],['PAY_1']]);
+});
+
+test('a site whose membership settings were lost under an older image is named, in the log and in the audit trail',async()=>{
+ const f=await start(),user=await f.here.browser();
+ await f.pay(user,'PAY_1');
+ f.logged.length=0;assert(!(await f.payments.lostSettings()).includes(f.siteId));
+ // What a save under an image from before these settings leaves: neither the settings nor the keys.
+ await rows(`UPDATE rssd_site_services SET config=config-'membership'-'sealedPaymentSecrets' WHERE "siteId"=$1 AND service='account' RETURNING "siteId"`,f.siteId);
+ // It looks at most once an hour.
+ assert.deepEqual(await f.payments.lostSettings(),[]);
+ f.advance(HOUR+MINUTE);assert((await f.payments.lostSettings()).includes(f.siteId));
+ assert(f.logged.some(line=>line.includes(f.siteId)&&/no membership settings/.test(line)));
+ const told=async()=>(await f.trail('site.membership-settings-missing')).filter(row=>row.payload.siteId===f.siteId).map(row=>[row.actor,row.payload]);
+ assert.deepEqual(await told(),[['center',{siteId:f.siteId}]]);
+ // Until they are entered again nothing is taken; what was paid still counts.
+ assert.equal((await f.refund('PAY_1')).status,404);assert.notEqual(await f.membership(user),null);
+ // Said in the log every hour, and in the audit trail once a day.
+ f.advance(HOUR+MINUTE);await f.payments.lostSettings();assert.equal((await told()).length,1);
+ // Entered again: nothing more is said.
+ await f.save({waffo:{enabled:true,merchantId:'MER_fixture0001',storeId:STORE,plans:PLANS}},{paymentSecrets:{waffo:{test:f.keys}}});
+ f.advance(HOUR+MINUTE);assert(!(await f.payments.lostSettings()).includes(f.siteId));
+ assert.deepEqual((await f.refund('PAY_1')).body.outcome,'refunded');
+});
+
 // --- the prompt scan ---------------------------------------------------
 
 const chunk=(content,finish=null)=>'data: '+JSON.stringify({choices:[{delta:content===null?{}:{content},finish_reason:finish}]})+'\n\n',DONE='data: [DONE]\n\n';
@@ -369,11 +550,11 @@ async function asking({promptScan=true,scanner}={}){
  const ai=new SiteAi(base.store,f.services,{compliance,scan,identify:(c,headers,cookies)=>f.accounts.identify(c,headers,cookies),
   fetchImpl:async(url,init)=>{models.push({url,body:JSON.parse(init.body)});return new Response(chunk('好')+chunk(null,'stop')+DONE,{headers:{'content-type':'text/event-stream'}});}});
  await ai.saveUpstream(f.owner,{baseUrl:'http://aggregator.internal:3000/v1',ownKeyEndpoints:['https://models.example/v1']});
- const save=settings=>ai.save(f.owner,f.siteId,{workspaceId:'research',enabled:true,upstreamToken:'sk-site-upstream-token',settings:{models:['fast'],defaultModel:'fast',dailySignedIn:5,perMinute:600,ownKey:true,promptScan,...settings}});
+ const save=settings=>ai.save(f.owner,f.siteId,{workspaceId:'research',enabled:true,upstreamToken:'sk-site-upstream-token',settings:{models:['fast'],defaultModel:'fast',identity:'你是本站的助手。',dailySignedIn:9,perMinute:600,ownKey:true,promptScan,...settings}});
  await save({});await records.save(f.owner,{days:190});await compliance.save(f.owner,f.siteId,{enabled:true});
  const user=await f.here.browser(),client=await user.signIn(),headers=()=>({...client.headers(),'x-rssd-client-port':'40001'});
  const ask=(body={})=>ai.chat(f.siteId,headers(),{},{messages:[{role:'system',content:'规则'},{role:'user',content:'早先的话'},{role:'assistant',content:'答'},{role:'user',content:'现在的话'}],stream:true,...body});
- return {...f,ai,models,scans,save,ask,user,says:value=>{verdict=value;},left:async()=>(await ai.session(f.siteId,client.headers(),{})).body.remaining,
+ return {...f,ai,models,scans,save,ask,user,headers,says:value=>{verdict=value;},left:async()=>(await ai.session(f.siteId,client.headers(),{})).body.remaining,
   log:()=>rows('SELECT outcome,code,"scanAction","scanReason","scanRequestId" FROM rssd_ai_calls WHERE "siteId"=$1 ORDER BY id',f.siteId),
   refusals:()=>rows('SELECT stage,code,question,answer FROM rssd_ai_refusals WHERE "siteId"=$1 ORDER BY id',f.siteId)};
 }
@@ -381,15 +562,21 @@ async function asking({promptScan=true,scanner}={}){
 test('a prompt the scan allows goes to the model, and the call keeps what the scan said and none of its words',async()=>{
  const f=await asking();
  assert.equal(await read(await f.ask()),chunk('好')+chunk(null,'stop')+DONE);
- // What the scan is shown is the caller's latest message: not the rules, not what was said before, not the answers.
- assert.deepEqual(f.scans.map(({siteId,text})=>({siteId,text})),[{siteId:f.siteId,text:'现在的话'}]);
+ // What the scan is shown is every word the caller sent: its rules, what was said before and the answers it sent
+ // back, in order. The site's own identity, which the model is given first, is not the caller's and is not shown.
+ assert.deepEqual(f.scans.map(({siteId,text})=>({siteId,text})),[{siteId:f.siteId,text:'规则\n早先的话\n答\n现在的话'}]);
+ assert.equal(f.models[0].body.messages[0].content,'你是本站的助手。\n\n规则');
  assert.equal(f.models.length,1);
  assert.deepEqual(await f.log(),[{outcome:'answered',code:null,scanAction:'allow',scanReason:'allowed',scanRequestId:'REQ_fixture01'}]);
  // The words of a message in parts are scanned, and a message that is a picture alone has nothing to scan.
  await read(await f.ask({messages:[{role:'user',content:[{type:'text',text:'看图'},{type:'image_url',image_url:{url:'data:image/png;base64,AAAA'}},{type:'text',text:'说话'}]}]}));
  await read(await f.ask({messages:[{role:'user',content:[{type:'image_url',image_url:{url:'data:image/png;base64,AAAA'}}]}]}));
- assert.deepEqual(f.scans.map(item=>item.text),['现在的话','看图\n说话']);assert.equal(f.models.length,3);
+ assert.deepEqual(f.scans.map(item=>item.text).slice(1),['看图\n说话']);assert.equal(f.models.length,3);
  assert.deepEqual((await f.log()).map(row=>row.scanAction),['allow','allow',null]);
+ // The other format's own field for the rules is the caller's as well, and so is what a tool answered.
+ await read(await f.ai.chat(f.siteId,f.headers(),{},{model:'x',max_tokens:50,system:'另一套规则',messages:[{role:'user',content:'问'}],stream:true},{format:'messages'}));
+ await read(await f.ask({messages:[{role:'user',content:'查一下'},{role:'tool',tool_call_id:'call_1',content:'工具的话'}]}));
+ assert.deepEqual(f.scans.map(item=>item.text).slice(2),['另一套规则\n问','查一下\n工具的话']);
 });
 
 test('a prompt the scan blocks or holds is refused as content is, and no model is asked',async()=>{

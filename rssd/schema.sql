@@ -565,13 +565,15 @@ CREATE INDEX IF NOT EXISTS rssd_account_membership_periods_account ON rssd_accou
 -- The `waffo` period above is worked out from the rows that are `paid`, in the order of `paidAt`, so a payment that
 -- was refunded or disputed takes its time back whenever that is heard. A row whose refund or chargeback was heard
 -- before its payment has no account yet. No address and no name is kept: who paid is the account's id, which names
--- nobody once the account is deleted. The rows stay.
+-- nobody once the account is deleted. The rows stay. `eventAt` is when the platform made the last event of a
+-- chargeback that was acted on for the payment: an older one that comes late changes nothing.
 CREATE TABLE IF NOT EXISTS rssd_membership_payments (
  "siteId" TEXT NOT NULL,provider TEXT NOT NULL,mode TEXT NOT NULL CHECK (mode IN ('test','live')),"paymentId" TEXT NOT NULL,"orderId" TEXT,"accountId" TEXT,plan TEXT,
  period TEXT CHECK (period IN ('month','year')),status TEXT NOT NULL CHECK (status IN ('paid','refunded','disputed')),currency TEXT,amount TEXT,
- "paidAt" TIMESTAMPTZ(3),"createdAt" TIMESTAMPTZ(3) NOT NULL,"updatedAt" TIMESTAMPTZ(3) NOT NULL,
+ "paidAt" TIMESTAMPTZ(3),"eventAt" TIMESTAMPTZ(3),"createdAt" TIMESTAMPTZ(3) NOT NULL,"updatedAt" TIMESTAMPTZ(3) NOT NULL,
  PRIMARY KEY ("siteId",provider,mode,"paymentId")
 );
+ALTER TABLE rssd_membership_payments ADD COLUMN IF NOT EXISTS "eventAt" TIMESTAMPTZ(3);
 CREATE INDEX IF NOT EXISTS rssd_membership_payments_account ON rssd_membership_payments ("siteId","accountId");
 CREATE INDEX IF NOT EXISTS rssd_membership_payments_order ON rssd_membership_payments ("siteId",provider,mode,"orderId");
 -- Every webhook event of a payment platform that a site acted on, by the key the platform says stays the same when

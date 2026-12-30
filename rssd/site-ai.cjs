@@ -165,6 +165,13 @@ const KEPT_DAYS=183-8*7;
 // The words of one message: its text, without pictures or other parts.
 const worded=message=>typeof message?.content==='string'?message.content:Array.isArray(message?.content)?message.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text).join('\n'):'';
 const said=message=>worded(message).slice(0,KEPT_CHARS);
+// Every word the caller sent, for the prompt scan: the text of each of its messages, whatever the role, in order and
+// a line apart. The site's own identity, which leads a request to the site's model, is not the caller's and is left out.
+function callerWords(messages,identity){
+ const [first,...rest]=messages;
+ const own=identity&&first?.role==='system'&&typeof first.content==='string'&&first.content.startsWith(identity)?[{...first,content:first.content.slice(identity.length)},...rest]:messages;
+ return own.map(worded).map(text=>text.trim()).filter(Boolean).join('\n');
+}
 // Reads what an answer cost as it passes and, with keep, what it said. `push` gives back what is passed on.
 class UsageReader{
  constructor(stream,keep=false){this.stream=stream;this.keep=keep;this.answer='';this.text='';this.usage=null;this.decoder=new TextDecoder();}
@@ -641,11 +648,11 @@ class SiteAi{
     for(const {period,limit} of who.allowances)await take(counter(c,who,period),limit,period);
    }catch(error){await release();throw error;}
   }
-  // A site that scans prompts shows the platform the caller's latest message before any model sees the request,
-  // and only what the platform allows goes on. A request with the caller's own key is not the site's to scan. A
-  // message without words (a picture alone) has nothing to scan.
+  // A site that scans prompts shows the platform every word the caller sent, earlier messages and its own system
+  // text among them, before any model sees the request, and only what the platform allows goes on. A request with
+  // the caller's own key is not the site's to scan. A request without words (a picture alone) has nothing to scan.
   if(!own&&c.config.promptScan===true){
-   const words=storable(worded(asked));
+   const words=storable(callerWords(payload.messages,c.config.identity));
    if(words.trim()){
     try{scanned=this.scan?await this.scan(c,words,{signal}):{action:'unavailable',reasonCode:'not_configured',requestId:null};}
     catch{scanned={action:'unavailable',reasonCode:'failed',requestId:null};}

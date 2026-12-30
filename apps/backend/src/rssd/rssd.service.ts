@@ -150,6 +150,8 @@ export class RssdService implements OnModuleInit, OnModuleDestroy {
       this.siteRecords.sweep().catch(() => console.error('RSSD site records could not be cleared'));
       // Copies for security review older than 30 days, whether or not their site still keeps any; at most once an hour.
       this.siteCompliance.sweep().catch(() => console.error('RSSD review copies could not be deleted'));
+      // A site whose membership settings were lost by a save under an older image is named in the log and the audit trail.
+      void this.sitePayments.lostSettings();
     }, 60000);
     if (process.env.RSSD_DISPATCH_ENABLED === '1') this.timer = setInterval(() => {
       this.publisher.tick().catch(() => console.error('RSSD publisher could not access its queue'));

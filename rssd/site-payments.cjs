@@ -119,7 +119,7 @@ async function resettle(db,siteId,mode,at){
 class SitePayments{
  // `accounts` is the site's account service. `fetchImpl` reaches the platform.
  // `scanMs` is how long the prompt scan of one request may take in all.
- constructor(store,services,accounts,{fetchImpl=fetch,checkoutMs=10000,scanMs=3000,log=console}={}){this.store=store;this.db=store.db;this.services=services;this.accounts=accounts;this.fetch=fetchImpl;this.checkoutMs=checkoutMs;this.scanMs=scanMs;this.log=log;}
+ constructor(store,services,accounts,{fetchImpl=fetch,checkoutMs=10000,scanMs=3000,log=console}={}){this.store=store;this.db=store.db;this.services=services;this.accounts=accounts;this.fetch=fetchImpl;this.checkoutMs=checkoutMs;this.scanMs=scanMs;this.log=log;this.strangers=new Map();}
  audit(db,orgId,actor,action,payload){return x(db,'INSERT INTO rssd_audit ("orgId",id,actor,action,payload) VALUES ($1,$2,$3,$4,$5::jsonb)',orgId,randomUUID(),actor,action,JSON.stringify(payload));}
 
  // What a call to the platform needs, for the environment the site is set to, or null where something is missing.
@@ -175,6 +175,32 @@ class SitePayments{
   return {body:{plan:plan.id,period:plan.period,checkoutUrl:opened.checkoutUrl,expiresAt:opened.expiresAt}};
  }
 
+ // What a webhook of the platform is checked against: the store and the environment the site is set to, and the
+ // platform's public key for that environment. Null where one is missing. Whether the site still sells does not
+ // matter: a refund or a chargeback of what it once sold is still its own.
+ webhookOf(orgId,siteId,config){
+  const w=membershipSettings(undefined,config?.membership).waffo,sealed=config?.sealedPaymentSecrets?.waffo?.[w.mode]?.webhookKey;
+  if(!w.storeId||!sealed)return null;
+  return {mode:w.mode,storeId:w.storeId,webhookKey:createPublicKey(this.services.cipher.open(sealed,sealContext(orgId,siteId,w.mode,'webhookKey')))};
+ }
+ // The site's membership settings, read in a transaction that keeps them from changing until it is over. The owner's
+ // change of environment waits for it, and it waits for one that is under way, so that nothing is credited by the
+ // environment a site has just left. Taken before any account's row, as the owner's save takes them.
+ async held(db,siteId){
+  const row=await one(db,`SELECT "orgId",config FROM rssd_site_services WHERE "siteId"=$1 AND service='account' FOR SHARE`,siteId);
+  return row?{orgId:row.orgId,pool:row.config.pool,waffo:membershipSettings(undefined,row.config.membership).waffo}:null;
+ }
+ // An event that verifies and is not this site's: another store of the merchant, or the other environment, has this
+ // address. One line and one audit row an hour for each, with nothing of a buyer in them.
+ async strange(orgId,siteId,event,now){
+  const key=siteId+'\n'+event.storeId+'\n'+event.mode,last=this.strangers.get(key);
+  if(last!==undefined&&now-last<HOUR)return;
+  if(this.strangers.size>=1000)this.strangers.clear();
+  this.strangers.set(key,now);
+  this.log.error('RSSD site payments: site '+siteId+' was sent a webhook of store '+event.storeId+' ('+event.mode+'), which is not the store and environment it is set to. Nothing was done with it.');
+  await this.audit(this.db,orgId,'waffo','site.payment-webhook-not-ours',{siteId,storeId:event.storeId,mode:event.mode,eventType:event.type}).catch(()=>{});
+ }
+
  // A webhook of the platform, for one site. `signature` is the X-Waffo-Signature header and `rawBody` the body as
  // it arrived. The platform itself calls here, with no credential of the site: its signature is what is checked.
  // It never throws: the answer is {status, body}, and anything but 200 makes the platform send the event again.
@@ -183,20 +209,23 @@ class SitePayments{
   try{
    const row=typeof siteId==='string'?await one(this.db,`SELECT a."orgId",s.config FROM rssd_site_access a JOIN rssd_site_services s ON s."siteId"=a."siteId" AND s."orgId"=a."orgId" AND s.service='account'
     WHERE a."siteId"=$1 AND s.enabled`,siteId):null;
-   const w=row?.config?.membership?.waffo,credentials=w?.enabled?this.credentials(row.orgId,siteId,row.config):null;
-   if(!credentials?.webhookKey)return answer(404,{error:{code:'not_found',message:'This site takes no payment webhooks'}});
-   const now=this.services.now(),checked=waffo.verifyWebhook(signature,rawBody,credentials.webhookKey,now);
+   const hook=row?this.webhookOf(row.orgId,siteId,row.config):null;
+   if(!hook)return answer(404,{error:{code:'not_found',message:'This site takes no payment webhooks'}});
+   const now=this.services.now(),checked=waffo.verifyWebhook(signature,rawBody,hook.webhookKey,now);
    if(!checked.ok)return answer(401,{error:{code:'payment_'+checked.reason,message:'The signature does not verify'}});
    const event=waffo.parseEvent(rawBody);
    if(!event)return answer(400,{error:{code:'payment_event_invalid',message:'Not an event'}});
    // Another store of the merchant, or the other environment, signs with the same key. It is not this site's.
-   if(event.storeId!==credentials.storeId||event.mode!==credentials.mode)return answer(200,{received:true,outcome:'not_ours'});
+   if(event.storeId!==hook.storeId||event.mode!==hook.mode){await this.strange(row.orgId,siteId,event,now);return answer(200,{received:true,outcome:'not_ours'});}
    const done=await this.store.transaction(async db=>{
+    // The owner may have moved the site to the other environment since it was read above.
+    const site=await this.held(db,siteId);
+    if(!site||site.waffo.storeId!==event.storeId||site.waffo.mode!==event.mode)return {outcome:'not_ours'};
     const fresh=await x(db,`INSERT INTO rssd_payment_events (provider,mode,"storeId","eventType","eventId","siteId",outcome,"receivedAt") VALUES ('waffo',$1,$2,$3,$4,$5,'received',$6::timestamptz) ON CONFLICT DO NOTHING`,
-     event.mode,event.storeId,event.type,event.eventId,siteId,iso(now));
+     event.mode,event.storeId,event.type,event.dedupeId,siteId,iso(now));
     if(!fresh)return {outcome:'duplicate'};
-    const done=await this.apply(db,{orgId:row.orgId,siteId,pool:row.config.pool,plans:w.plans},event,now);
-    await x(db,`UPDATE rssd_payment_events SET outcome=$6 WHERE "siteId"=$5 AND provider='waffo' AND mode=$1 AND "storeId"=$2 AND "eventType"=$3 AND "eventId"=$4`,event.mode,event.storeId,event.type,event.eventId,siteId,done.outcome);
+    const done=await this.apply(db,{orgId:site.orgId,siteId,pool:site.pool,plans:site.waffo.plans},event,now);
+    await x(db,`UPDATE rssd_payment_events SET outcome=$6 WHERE "siteId"=$5 AND provider='waffo' AND mode=$1 AND "storeId"=$2 AND "eventType"=$3 AND "eventId"=$4`,event.mode,event.storeId,event.type,event.dedupeId,siteId,done.outcome);
     return done;
    });
    if(done.accountId)this.accounts.changed(done.accountId);
@@ -206,10 +235,11 @@ class SitePayments{
    return answer(500,{error:{code:'payment_event_failed',message:'Not acted on'}});
   }
  }
- // What one event changes, in the transaction that records it.
- async apply(db,site,event,now){
+ // What one event changes, in the transaction that records it. `actor` is who says so: the platform, or the owner
+ // who had a payment looked up there, and `more` goes into the audit row beside what is always in it.
+ async apply(db,site,event,now,{actor='waffo',more={}}={}){
   if(event.kind==='other')return {outcome:'ignored'};
-  const at=iso(now),key=[site.siteId,event.mode],PAYMENT='SELECT "paymentId","accountId",status FROM rssd_membership_payments WHERE "siteId"=$1 AND provider=\'waffo\' AND mode=$2 AND ';
+  const at=iso(now),key=[site.siteId,event.mode],PAYMENT='SELECT "paymentId","accountId",status,"eventAt" FROM rssd_membership_payments WHERE "siteId"=$1 AND provider=\'waffo\' AND mode=$2 AND ';
   // An account's payments are changed while holding its row, as its membership is by the owner, and as its deletion does.
   const hold=accountId=>one(db,'SELECT id FROM rssd_accounts WHERE id=$1 AND "orgId"=$2 AND "poolId"=$3 FOR UPDATE',accountId,site.orgId,site.pool);
   if(event.kind==='paid'){
@@ -225,33 +255,99 @@ class SitePayments{
     ON CONFLICT ("siteId",provider,mode,"paymentId") DO UPDATE SET "orderId"=EXCLUDED."orderId","accountId"=EXCLUDED."accountId",plan=EXCLUDED.plan,period=EXCLUDED.period,currency=EXCLUDED.currency,amount=EXCLUDED.amount,"paidAt"=EXCLUDED."paidAt","updatedAt"=EXCLUDED."updatedAt"`,
     ...key,event.paymentId,event.orderId,accountId,plan,period,event.currency,event.amount,paidAt,at);
    // The account was deleted between the checkout and the payment. The owner sees the payment and gives the money back.
-   if(!account){await this.audit(db,site.orgId,'waffo','account.membership-payment',{accountId,siteId:site.siteId,paymentId:event.paymentId,plan,period,mode:event.mode,account:'gone'});return {outcome:'account_gone'};}
+   if(!account){await this.audit(db,site.orgId,actor,'account.membership-payment',{accountId,siteId:site.siteId,paymentId:event.paymentId,plan,period,mode:event.mode,account:'gone',...more});return {outcome:'account_gone'};}
    const until=await settle(db,site.siteId,accountId,event.mode,at);
-   await this.audit(db,site.orgId,'waffo','account.membership-payment',{accountId,poolId:site.pool,siteId:site.siteId,paymentId:event.paymentId,plan,period,mode:event.mode,until});
+   await this.audit(db,site.orgId,actor,'account.membership-payment',{accountId,poolId:site.pool,siteId:site.siteId,paymentId:event.paymentId,plan,period,mode:event.mode,until,...more});
    return {outcome:'paid',accountId};
   }
   let payment=event.paymentId?await one(db,PAYMENT+'"paymentId"=$3',...key,event.paymentId):null;
   if(!payment&&event.orderId){const found=await q(db,PAYMENT+'"orderId"=$3 LIMIT 2',...key,event.orderId);if(found.length===1)payment=found[0];}
-  const status=event.kind==='restored'?'paid':event.kind;
+  // What the payment is after this event, and for an event of a chargeback the time the platform made it.
+  const status=event.kind==='restored'?'paid':event.kind,stamp=event.kind!=='refunded'&&event.eventAt!==null&&event.eventAt!==undefined?iso(event.eventAt):null;
   if(!payment){
-   // Heard before the payment itself: it is remembered, so the payment adds nothing when it comes.
-   if(!event.paymentId||event.kind==='restored')return {outcome:'payment_unknown'};
-   await x(db,`INSERT INTO rssd_membership_payments ("siteId",provider,mode,"paymentId","orderId",status,"createdAt","updatedAt") VALUES ($1,'waffo',$2,$3,$4,$5,$6::timestamptz,$6::timestamptz)`,...key,event.paymentId,event.orderId,status,at);
+   // Heard before the payment itself: it is remembered, so the payment adds nothing when it comes, or, of a
+   // chargeback that is over, so that an older word of the same chargeback changes nothing when it comes late.
+   if(!event.paymentId)return {outcome:'payment_unknown'};
+   await x(db,`INSERT INTO rssd_membership_payments ("siteId",provider,mode,"paymentId","orderId",status,"eventAt","createdAt","updatedAt") VALUES ($1,'waffo',$2,$3,$4,$5,$6::timestamptz,$7::timestamptz,$7::timestamptz)`,...key,event.paymentId,event.orderId,status,stamp,at);
    return {outcome:event.kind+'_early'};
   }
   const account=payment.accountId?await hold(payment.accountId):null;
   // Read again under the account's row: another event of the same payment may have come between.
   if(account)payment=await one(db,PAYMENT+'"paymentId"=$3',...key,payment.paymentId);
   // Money that was given back stays given back, whatever a chargeback says afterwards.
-  if(payment.status==='refunded'||payment.status===status)return {outcome:'unchanged'};
-  // Only a chargeback can be taken back.
-  if(event.kind==='restored'&&payment.status!=='disputed')return {outcome:'unchanged'};
-  await x(db,`UPDATE rssd_membership_payments SET status=$4,"updatedAt"=$5::timestamptz WHERE "siteId"=$1 AND provider='waffo' AND mode=$2 AND "paymentId"=$3`,...key,payment.paymentId,status,at);
+  if(payment.status==='refunded')return {outcome:'unchanged'};
+  // The events of a chargeback may come in any order. One that the platform made before the last one acted on says
+  // what is no longer so.
+  if(stamp&&payment.eventAt&&event.eventAt<new Date(payment.eventAt).getTime())return {outcome:'stale'};
+  if(payment.status===status){
+   if(stamp)await x(db,`UPDATE rssd_membership_payments SET "eventAt"=$4::timestamptz WHERE "siteId"=$1 AND provider='waffo' AND mode=$2 AND "paymentId"=$3`,...key,payment.paymentId,stamp);
+   return {outcome:'unchanged'};
+  }
+  await x(db,`UPDATE rssd_membership_payments SET status=$4,"eventAt"=COALESCE($6::timestamptz,"eventAt"),"updatedAt"=$5::timestamptz WHERE "siteId"=$1 AND provider='waffo' AND mode=$2 AND "paymentId"=$3`,...key,payment.paymentId,status,at,stamp);
   if(!account)return {outcome:event.kind};
   const until=await settle(db,site.siteId,payment.accountId,event.mode,at);
-  await this.audit(db,site.orgId,'waffo','account.membership-'+({refunded:'refund',disputed:'chargeback',restored:'chargeback-over'})[event.kind],
-   {accountId:payment.accountId,poolId:site.pool,siteId:site.siteId,paymentId:payment.paymentId,mode:event.mode,until,...(event.detail?{status:event.detail}:{})});
+  await this.audit(db,site.orgId,actor,'account.membership-'+({refunded:'refund',disputed:'chargeback',restored:'chargeback-over'})[event.kind],
+   {accountId:payment.accountId,poolId:site.pool,siteId:site.siteId,paymentId:payment.paymentId,mode:event.mode,until,...(event.detail?{status:event.detail}:{}),...more});
   return {outcome:event.kind,accountId:payment.accountId};
+ }
+
+ // The owner has one payment looked up at the platform and put right here, for an account: a webhook that never
+ // arrived, or arrived after the platform had stopped sending it. What the platform says is settled through the
+ // same code a webhook is. A chargeback cannot be read this way, and a payment that is disputed here stays so.
+ async reconcile(ctx,id,input){
+  const account=await this.accounts.owned(ctx,id);p.object(input,'payment to look up');
+  if(Object.keys(input).some(key=>!['siteId','paymentId','plan'].includes(key)))fail('Unknown field',400,'invalid_request');
+  const siteId=await this.accounts.memberSite(ctx,account,input.siteId),paymentId=name(input.paymentId,'paymentId');
+  if(input.plan!==undefined&&typeof input.plan!=='string')fail('Invalid plan',400,'invalid_request');
+  const row=await this.services.row(ctx,siteId,'account'),credentials=this.credentials(ctx.orgId,siteId,row.config);
+  if(!credentials?.storeId)fail('The site has no merchant, store and API key for this environment',409,'membership_purchase_incomplete');
+  const now=this.services.now();
+  let read;
+  try{read=await waffo.readPayment(this.fetch,credentials,{paymentId,storeId:credentials.storeId},{signal:AbortSignal.timeout(this.checkoutMs),now:()=>this.services.now()});}
+  catch(error){
+   this.log.error('RSSD site payments: a payment could not be looked up:',error instanceof waffo.WaffoError?error.message+(error.status?' (HTTP '+error.status+')':''):reason(error));
+   fail('The platform did not answer; try again',502,'membership_platform_failed');
+  }
+  if(read.status==='other')fail('The platform knows no such payment that was paid for, in this environment',404,'membership_payment_unknown');
+  // Where the platform gives the order's own word of whom it was for, that is what counts.
+  const meta=read.metadata&&read.metadata.rssd_site!==undefined?read.metadata:null;
+  if(meta&&(meta.rssd_site!==siteId||meta.rssd_account!==id))fail('The order of this payment was opened for another account or site',409,'membership_payment_mismatch');
+  const done=await this.store.transaction(async db=>{
+   const site=await this.held(db,siteId);
+   if(!site||site.waffo.mode!==credentials.mode||site.waffo.storeId!==credentials.storeId)fail('The site\'s settings changed meanwhile; try again',409,'membership_purchase_incomplete');
+   const known=await one(db,`SELECT "accountId",plan,period FROM rssd_membership_payments WHERE "siteId"=$1 AND provider='waffo' AND mode=$2 AND "paymentId"=$3`,siteId,credentials.mode,paymentId);
+   if(known?.accountId&&known.accountId!==id)fail('This payment is on record for another account',409,'membership_payment_other_account');
+   const plan=meta?.rssd_plan??known?.plan??input.plan,period=PERIODS.includes(meta?.rssd_period)?meta.rssd_period:known?.period??site.waffo.plans.find(item=>item.id===plan)?.period;
+   if(read.status==='paid'&&(typeof plan!=='string'||!period))fail('Say which of the site\'s plans was bought: the platform did not',400,'membership_plan_unknown');
+   const result=await this.apply(db,{orgId:site.orgId,siteId,pool:site.pool,plans:site.waffo.plans},{kind:read.status,mode:credentials.mode,paymentId,orderId:read.orderId,currency:read.currency,amount:read.amount,at:read.at,eventAt:null,detail:null,
+    metadata:{rssd_site:siteId,rssd_account:id,...(typeof plan==='string'?{rssd_plan:plan}:{}),...(period?{rssd_period:period}:{})}},now,{actor:ctx.userId||'owner',more:{reconciled:true}});
+   const after=await one(db,`SELECT status FROM rssd_membership_payments WHERE "siteId"=$1 AND provider='waffo' AND mode=$2 AND "paymentId"=$3`,siteId,credentials.mode,paymentId);
+   const period2=await one(db,`SELECT until FROM rssd_account_membership_periods WHERE "siteId"=$1 AND "accountId"=$2 AND source='waffo'`,siteId,id);
+   await this.audit(db,ctx.orgId,ctx.userId||'owner','account.membership-reconcile',{accountId:id,poolId:account.poolId,siteId,paymentId,mode:credentials.mode,platform:read.status,order:Boolean(meta),outcome:result.outcome});
+   return {id,siteId,paymentId,mode:credentials.mode,platform:read.status,outcome:result.outcome,status:after?.status??null,until:iso(period2?.until)};
+  });
+  this.accounts.changed(id);
+  return done;
+ }
+
+ // Going back to an image from before a membership had settings loses them the first time the owner saves a site's
+ // account settings there, and the newer image then finds a site with purchases or trials and no settings: nothing
+ // is sold, no webhook is taken and no trial is given until they are entered again. This says so, in the log and in
+ // the audit trail, once a day for a site. It looks at most once an hour and never throws.
+ async lostSettings(){
+  const now=this.services.now();
+  if(this.lostAt!==undefined&&now-this.lostAt<HOUR)return [];
+  this.lostAt=now;
+  try{
+   const sites=await q(this.db,`SELECT s."siteId",s."orgId" FROM rssd_site_services s WHERE s.service='account' AND s.config->'membership' IS NULL
+    AND (EXISTS (SELECT 1 FROM rssd_account_membership_periods m WHERE m."siteId"=s."siteId") OR EXISTS (SELECT 1 FROM rssd_membership_payments m WHERE m."siteId"=s."siteId"))`);
+   for(const {siteId,orgId} of sites){
+    this.log.error('RSSD site payments: site '+siteId+' has purchases or trials on record and no membership settings. They were lost, most likely by a save under an older image. Enter the membership settings and the payment keys again: until then nothing is sold, no webhook is taken and no trial is given.');
+    if(!await one(this.db,`SELECT 1 AS told FROM rssd_audit WHERE "orgId"=$1 AND action='site.membership-settings-missing' AND payload->>'siteId'=$2 AND "createdAt">$3::timestamptz`,orgId,siteId,iso(now-DAY)))
+     await this.audit(this.db,orgId,'center','site.membership-settings-missing',{siteId});
+   }
+   return sites.map(site=>site.siteId);
+  }catch(error){this.log.error('RSSD site payments: the membership settings could not be checked:',reason(error));return [];}
  }
  // Asks the platform's prompt scan whether a question may go to a model, for the AI relay (site-ai.cjs); `c` is
  // that service's context. The answer is {action, reasonCode, requestId}, and `action` is allow, review or block as

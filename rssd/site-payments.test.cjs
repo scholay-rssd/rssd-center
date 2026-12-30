@@ -62,8 +62,12 @@ test('a webhook is the platform\'s only with its signature over the exact bytes,
  assert.deepEqual(waffo.verifyWebhook(header,rawBody,key,NOW+1000),{ok:true,signedAt:NOW});
  // A retry carries the first delivery's header, the last one half an hour later.
  assert.equal(waffo.verifyWebhook(header,rawBody,key,NOW+31*60000).ok,true);
- assert.deepEqual(waffo.verifyWebhook(header,rawBody,key,NOW+46*60000),{ok:false,reason:'signature_expired'});
- assert.deepEqual(waffo.verifyWebhook(header,rawBody,key,NOW-46*60000),{ok:false,reason:'signature_expired'});
+ // One that was held up or sent again by hand is taken for a day, and no longer. The Center's clock may be five
+ // minutes behind the platform's.
+ assert.equal(waffo.verifyWebhook(header,rawBody,key,NOW+24*3600000).ok,true);
+ assert.deepEqual(waffo.verifyWebhook(header,rawBody,key,NOW+24*3600000+1),{ok:false,reason:'signature_expired'});
+ assert.equal(waffo.verifyWebhook(header,rawBody,key,NOW-5*60000).ok,true);
+ assert.deepEqual(waffo.verifyWebhook(header,rawBody,key,NOW-5*60000-1),{ok:false,reason:'signature_expired'});
  // One byte more, another time, another key, or somebody else's signature.
  assert.deepEqual(waffo.verifyWebhook(header,Buffer.concat([rawBody,Buffer.from(' ')]),key,NOW),{ok:false,reason:'signature_invalid'});
  assert.deepEqual(waffo.verifyWebhook(header.replace('t='+NOW,'t='+(NOW+1)),rawBody,key,NOW),{ok:false,reason:'signature_invalid'});
@@ -79,7 +83,7 @@ test('an event is read as what it means for a membership',()=>{
  const paid=waffo.parseEvent(envelope('order.completed','PAY_1',{orderId:'ORD_1',paymentId:'PAY_1',buyerEmail:'buyer@mail.example',currency:'USD',chargedAmount:'4.99',paymentTimestamp:'2026-12-14T03:58:00.412Z',
   orderMerchantExternalId:'rssd-1',orderMetadata:{rssd_site:'s1',rssd_account:'a1',rssd_plan:'month',nested:{no:1},n:7}}));
  assert.deepEqual(paid,{type:'order.completed',eventId:'PAY_1',storeId:'STO_fixture',mode:'live',kind:'paid',paymentId:'PAY_1',orderId:'ORD_1',externalId:'rssd-1',
-  metadata:{rssd_site:'s1',rssd_account:'a1',rssd_plan:'month',nested:'[object Object]',n:'7'},currency:'USD',amount:'4.99',at:Date.parse('2026-12-14T03:58:00.412Z'),detail:null});
+  metadata:{rssd_site:'s1',rssd_account:'a1',rssd_plan:'month',nested:'[object Object]',n:'7'},currency:'USD',amount:'4.99',at:Date.parse('2026-12-14T03:58:00.412Z'),eventAt:Date.parse('2026-12-14T03:59:59.000Z'),detail:null,dedupeId:'PAY_1'});
  // Nothing of the buyer is taken from it.
  assert(!JSON.stringify(paid).includes('mail.example'));
  const refund=waffo.parseEvent(envelope('refund.succeeded','REF_1',{orderId:'ORD_1',paymentId:'PAY_1',refundedAmount:'2.00',originalChargedAmount:'4.99',currency:'USD'},{mode:'test'}));
@@ -87,6 +91,12 @@ test('an event is read as what it means for a membership',()=>{
  const chargeback=status=>waffo.parseEvent(envelope('chargeback.updated','CHB_1-2026',{orderId:'ORD_1',paymentId:'PAY_1',chargeback:{chargebackId:'CHB_1',status}}));
  assert.deepEqual([waffo.parseEvent(envelope('chargeback.filed','CHB_1',{paymentId:'PAY_1',chargeback:{status:'Needs response'}})).kind,chargeback('Under review').kind,chargeback('Lost').kind,chargeback(undefined).kind],['disputed','disputed','disputed','disputed']);
  assert.deepEqual([chargeback('Won').kind,chargeback('WITHDRAWN').kind,chargeback('settled').kind,chargeback('Won').detail],['restored','restored','restored','Won']);
+ // What an event is known by is the platform's id of it, the same at every delivery. A chargeback is filed under
+ // the id of its case, and filed again under that id when the case enters its second cycle: the time the event
+ // was made tells the two apart, and a second delivery of either has the same time.
+ const filing=timestamp=>waffo.parseEvent(envelope('chargeback.filed','CHB_1',{paymentId:'PAY_1',chargeback:{status:'Needs response'}},{timestamp}));
+ assert.deepEqual([chargeback('Won').dedupeId,refund.dedupeId,filing('2026-12-14T03:59:59.000Z').dedupeId,filing('2026-12-20T08:00:00.000Z').dedupeId,filing(undefined).dedupeId,filing('2026-12-20T08:00:00.000Z').eventAt],
+  ['CHB_1-2026','REF_1','CHB_1@2026-12-14T03:59:59.000Z','CHB_1@2026-12-20T08:00:00.000Z','CHB_1',Date.parse('2026-12-20T08:00:00.000Z')]);
  // A complaint, a failed refund and what is not about money change nothing.
  for(const type of ['dispute.created','dispute.updated','dispute.message_received','refund.failed','checkout.completed','subscription.activated','store.domain_changed'])assert.equal(waffo.parseEvent(envelope(type,'X_1',{paymentId:'PAY_1'})).kind,'other',type);
  // No event at all.
@@ -155,4 +165,26 @@ test('the platform\'s keys are sealed for their site and environment, and only s
  assert.deepEqual(sealPaymentSecrets(cipher,'org1','site1',undefined,first),first);
  for(const bad of [{stripe:{}},{waffo:{prod:{}}},{waffo:{test:{secret:'x'}}},{waffo:{test:{apiKey:'sk_test_1234567890'}}},{waffo:{test:{apiKey:pem(platform.publicKey)}}},{waffo:{test:{webhookKey:pem(merchant.privateKey)}}},{waffo:{test:{apiKey:7}}},{waffo:'x'}])
   refuses(()=>sealPaymentSecrets(cipher,'org1','site1',bad),'invalid_request');
+});
+
+test('a payment is read from the platform as paid, refunded or neither, with the order\'s own word of whom it was for',async()=>{
+ const sent=[],payment=(more={})=>({id:'PAY_1',orderId:'ORD_1',status:'succeeded',refundStatus:null,orderMerchantExternalId:'rssd-1',snapshotAmountDetails:{total:'4.99',currency:'USD'},createdAt:'2026-12-11T04:00:00.000Z',...more});
+ const read=(found,orders=()=>json({data:{onetimeOrders:[{id:'ORD_1',metadata:{rssd_site:'s1',rssd_account:'a1',rssd_plan:'month',n:7}}]}}))=>waffo.readPayment(async(url,init)=>{
+  const body=JSON.parse(init.body);sent.push({url,body,headers:init.headers});return body.query.includes('payment(id:')?json({data:{payment:found}}):orders();},credentials,{paymentId:'PAY_1',storeId:'STO_fixture'},{now:()=>NOW});
+ assert.deepEqual(await read(payment()),{paymentId:'PAY_1',orderId:'ORD_1',externalId:'rssd-1',status:'paid',currency:'USD',amount:'4.99',at:Date.parse('2026-12-11T04:00:00.000Z'),metadata:{rssd_site:'s1',rssd_account:'a1',rssd_plan:'month',n:'7'}});
+ // Two questions, each signed as every call is, to the one address the platform reads at.
+ assert.deepEqual(sent.map(call=>[call.url,call.body.variables,call.headers['X-Merchant-Id']]),[['https://api.waffo.ai/v1/graphql',{paymentId:'PAY_1'},'MER_fixture0001'],['https://api.waffo.ai/v1/graphql',{storeId:'STO_fixture',orderId:'ORD_1'},'MER_fixture0001']]);
+ const canonical=['POST','/v1/graphql',String(NOW/1000),createHash('sha256').update(JSON.stringify(sent[0].body)).digest('base64')].join('\n');
+ assert(verify('sha256',Buffer.from(canonical),merchant.publicKey,Buffer.from(sent[0].headers['X-Signature'],'base64')));
+ // Money that went back, in part or whole, is a refund. The words for none are none.
+ assert.deepEqual([(await read(payment({refundStatus:'full'}))).status,(await read(payment({refundStatus:'partial'}))).status,(await read(payment({refundStatus:'none'}))).status],['refunded','refunded','paid']);
+ // Not paid for, another payment than was asked for, or none: neither.
+ for(const found of [payment({status:'pending'}),payment({id:'PAY_2'}),null])assert.equal((await read(found)).status,'other');
+ // The order's metadata as text, another order, no answer or a refusal: the payment is still read, without it.
+ assert.deepEqual((await read(payment(),()=>json({data:{onetimeOrders:[{id:'ORD_1',metadata:'{"rssd_account":"a1"}'}]}}))).metadata,{rssd_account:'a1'});
+ for(const orders of [()=>json({data:{onetimeOrders:[{id:'ORD_2',metadata:{rssd_account:'a2'}}]}}),()=>json({data:null,errors:[{message:'Unknown argument'}]},400),()=>{throw new TypeError('fetch failed');},()=>json({data:{onetimeOrders:[{id:'ORD_1',metadata:'not json'}]}})])
+  assert.deepEqual([(await read(payment(),orders)).status,(await read(payment(),orders)).metadata],['paid',null]);
+ // The platform does not answer for the payment itself: that is said, and nothing is made of it.
+ await assert.rejects(waffo.readPayment(async()=>json({data:null},503),credentials,{paymentId:'PAY_1',storeId:'STO_fixture'},{now:()=>NOW}),{name:'WaffoError',status:503});
+ await assert.rejects(waffo.readPayment(async()=>{throw new TypeError('fetch failed');},credentials,{paymentId:'PAY_1',storeId:'STO_fixture'},{now:()=>NOW}),{name:'WaffoError',message:'The platform could not be reached'});
 });
