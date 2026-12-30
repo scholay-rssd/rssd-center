@@ -59,7 +59,7 @@ test('registering a site shows its credential once, and the AI service is set up
  await screen.findByText('fixture 的 AI 服务已开通');
  expect(calls.find(([path])=>path==='/site-services/fixture/ai')[2]).toEqual({workspaceId:'research',enabled:true,upstreamToken:'sk-fixture-key',
   settings:{models:['fast','deep'],defaultModel:'fast',visionModel:null,identity:'你是犀术AI。',disclosedModel:'示例大模型',disclosedFiling:null,dailySignedIn:30,dailyMember:200,dailyAnonymous:5,dailyAnonymousPerAddress:30,perMinute:10,maxOutputTokens:8192,maxConcurrent:10,
-   monthlySignedIn:null,memberFiveHours:null,memberWeekly:null,memberMonthly:null,ownKey:false}});
+   monthlySignedIn:null,memberFiveHours:null,memberWeekly:null,memberMonthly:null,ownKey:false,promptScan:false}});
  const saved=screen.getAllByText('fixture')[0].closest('tr')!;
  expect(within(saved).getByText('已开通')).toBeTruthy();expect(within(saved).getByText('登录 30/天 · 会员 200/天 · 匿名 5/天')).toBeTruthy();expect(within(saved).getByText('Research')).toBeTruthy();
 });

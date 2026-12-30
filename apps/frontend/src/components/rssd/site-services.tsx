@@ -116,7 +116,7 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
     // A period left empty is sent as null: the site does not use it.
     const given = Object.fromEntries(periods.map(([key]) => { const text = String(values.get(key) ?? '').trim(); return [key, text === '' ? null : Number(text)]; })) as Row;
     const text = (key: string) => String(values.get(key) || '').trim() || null;
-    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: text('identity'), disclosedModel: text('disclosedModel'), disclosedFiling: text('disclosedFiling'), ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ...given, ownKey: values.get('ownKey') === 'on' } as Row;
+    const settings = { models: list, defaultModel: values.get('defaultModel'), visionModel: values.get('visionModel') || null, identity: text('identity'), disclosedModel: text('disclosedModel'), disclosedFiling: text('disclosedFiling'), ...Object.fromEntries(limits.map(([key]) => [key, Number(values.get(key))])), ...given, ownKey: values.get('ownKey') === 'on', promptScan: values.get('promptScan') === 'on' } as Row;
     // The platform is sent once the owner has given its application ID; until then the site has none.
     const appId = String(values.get('linuxdoAppId') || '').trim().toLowerCase();
     if (appId) settings.platforms = { linuxdo: { enabled: values.get('linuxdoEnabled') === 'on', appId, sandbox: values.get('linuxdoSandbox') === 'on', daily: Number(values.get('linuxdoDaily')) } };
@@ -163,6 +163,8 @@ function AiDrawer({ api, site, registry, upstream, onClose, onSaved }: { api: Rs
           <label className="ca-check"><input type="checkbox" name="linuxdoSandbox" defaultChecked={Boolean(linuxdo.sandbox)} />放行沙箱里的调用（只在调试和提审期间打开）</label>
         </fieldset>
         <label className="ca-check"><input type="checkbox" name="ownKey" defaultChecked={Boolean(saved.ownKey)} />允许访客使用自己的密钥（只发往上游设置里列出的地址，不占本站次数）</label>
+        <label className="ca-check"><input type="checkbox" name="promptScan" defaultChecked={Boolean(saved.promptScan)} />提问先过支付平台的内容扫描（Waffo Pancake）</label>
+        <p className="cp-muted">打开后，凡是走本站上游的请求，都先把提问的最后一句发给支付平台扫描，放行了才交给模型；被拦下的按内容不合规拒答，扫描不通时不生成，也不扣次数。自带密钥的请求不扫描。要先在"账号"里的会员设置填好平台的商户号和 API 私钥，并在隐私说明里写明这一步。</p>
         <footer><button className="cp-primary" disabled={busy || !list.length}>保存</button></footer>
       </form>
     </div>

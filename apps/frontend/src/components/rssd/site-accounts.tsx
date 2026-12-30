@@ -73,10 +73,64 @@ function AccountDrawer({ api, site, registry, pools, mail, onClose, onSaved }: {
   </Drawer>;
 }
 
+// Where a membership comes from, as the Center names the sources.
+const sources: Row = { grant: '手动发放', trial: '试用', waffo: '网页购买', apple: 'App Store 订阅' };
+const periods: Row = { month: '一个月', year: '一年' }, paymentStates: Row = { paid: '已支付', refunded: '已退款', disputed: '拒付争议中' };
+// The plans a site sells, one per line: id | product id at the platform | month or year.
+const planLines = (list?: Row[]) => (list || []).map(plan => [plan.id, plan.productId, plan.period].join(' | ')).join('\n');
+const planList = (text: string) => text.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+  const [id = '', productId = '', period = ''] = line.split('|').map(part => part.trim());
+  return { id, productId, period };
+});
+const membershipOf = (account?: Row | null): Row => { const set = account?.settings.membership || {}; return { gate: true, trialDays: 0, ...set, waffo: { enabled: false, mode: 'test', merchantId: null, storeId: null, currency: 'USD', successUrl: null, plans: [], ...(set.waffo || {}) } }; };
+
+/** What a membership of the site is: whether its services ask for one, the trial, and selling it through the payment platform. */
+function MembershipDrawer({ api, site, onClose, onSaved }: { api: RssdApi; site: Row; onClose: () => void; onSaved: (notice: string) => Promise<unknown> }) {
+  const set = membershipOf(site.account), has: Row = site.account?.hasPaymentSecret?.waffo || {};
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [mode, setMode] = useState<string>(set.waffo.mode);
+  const submit = (values: FormData) => {
+    const text = (key: string) => String(values.get(key) || '').trim();
+    const membership = { gate: values.get('gate') === 'on', trialDays: Number(values.get('trialDays')), waffo: { enabled: values.get('selling') === 'on', mode, merchantId: text('merchantId') || null, storeId: text('storeId') || null, currency: text('currency'), successUrl: text('successUrl') || null, plans: planList(text('plans')) } };
+    // A key is sent only when pasted: it is never shown again.
+    const keys = Object.fromEntries([['apiKey', text('apiKey')], ['webhookKey', text('webhookKey')]].filter(([, value]) => value));
+    setBusy(true); setError('');
+    api('/site-services/' + encodeURIComponent(site.siteId) + '/account', 'POST', { settings: { membership }, ...(Object.keys(keys).length ? { paymentSecrets: { waffo: { [mode]: keys } } } : {}) })
+      .then(async () => { await onSaved(`${site.siteId} 的会员设置已保存`); onClose(); })
+      .catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  const kept = (key: string) => (has[mode]?.[key] ? '已保存。留空表示不更改' : '还没有保存');
+  return <Drawer title="会员设置" onClose={onClose}>
+    <div className="cp-detail-body">
+      <h2>{site.siteId} 的会员</h2>
+      <p className="cp-muted">一个账号的会员可以有几个来源：你手动发放的、试用、网页购买。只要有一个来源没到期就是会员，到期时间取最晚的那个。手动发放照旧在下面按账号操作，这里的设置不会动已经发放的会员。</p>
+      {error && <p role="alert" className="cp-notice ca-error">{error}</p>}
+      <form className="cp-detail-form ca-form" onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
+        <label className="ca-check"><input type="checkbox" name="gate" defaultChecked={Boolean(set.gate)} />设备间传递和设置同步只给会员用</label>
+        <p className="cp-muted">去掉这一项，登录的账号都能用这两项服务。勾上时，不是会员的账号发送和写入会被拒绝，已经在路上的内容照常能收。</p>
+        <label>试用天数<input name="trialDays" type="number" required min={0} max={90} step={1} defaultValue={set.trialDays} /><small>每个账号一次，从第一次发送或写入设置那一刻算起。填 0 表示不提供试用；常见的是 14。</small></label>
+        <fieldset>
+          <legend>网页购买（Waffo Pancake）</legend>
+          <p className="cp-muted">月卡和年卡都是一次性商品，到期后再买一次。买了就从当前到期时间往后顺延一个月或一年，退款或拒付会把那一段收回。在平台后台登记的 Webhook 地址：<code>{'Center 对外地址/rssd/public/v1/sites/' + site.siteId + '/account/membership/waffo/webhook'}</code></p>
+          <label className="ca-check"><input type="checkbox" name="selling" defaultChecked={Boolean(set.waffo.enabled)} />在本站出售会员</label>
+          <label>环境<select value={mode} onChange={event => setMode(event.target.value)}><option value="test">测试</option><option value="live">正式</option></select><small>测试环境里的付款不算数；换环境后，另一个环境里买到的会员时间不再计入。</small></label>
+          <label>商户号（Merchant ID）<input name="merchantId" defaultValue={set.waffo.merchantId || ''} maxLength={80} autoComplete="off" spellCheck={false} /></label>
+          <label>店铺编号（Store ID）<input name="storeId" defaultValue={set.waffo.storeId || ''} maxLength={80} autoComplete="off" spellCheck={false} /><small>只处理这家店铺的通知。</small></label>
+          <label>币种<select name="currency" defaultValue={set.waffo.currency}>{['USD', 'EUR', 'GBP', 'HKD', 'JPY', 'CNY'].map(code => <option key={code} value={code}>{code}</option>)}</select><small>微信支付和支付宝只支持 CNY 或 USD 的一次性商品。</small></label>
+          <label>付款成功后回到的页面<input name="successUrl" type="url" defaultValue={set.waffo.successUrl || ''} maxLength={500} placeholder="https:// 开头，例如本站的账号页" /><small>平台不会自动跳转，只在付款完成页上给一个返回的链接。可以不填。</small></label>
+          <label>套餐<textarea name="plans" rows={3} spellCheck={false} defaultValue={planLines(set.waffo.plans)} placeholder={'month | PROD_… | month\nyear | PROD_… | year'} /><small>每行一个：标识 | 平台上的商品 ID | month 或 year。价格在平台的商品上设置。</small></label>
+          <label>{mode === 'live' ? '正式' : '测试'}环境的 API 私钥<textarea name="apiKey" rows={3} spellCheck={false} autoComplete="off" placeholder={kept('apiKey')} /><small>平台生成 API Key 时给的 RSA 私钥（PEM）。加密保存在 Center，保存后不再显示，只能整个换掉。</small></label>
+          <label>{mode === 'live' ? '正式' : '测试'}环境的 Webhook 公钥<textarea name="webhookKey" rows={3} spellCheck={false} autoComplete="off" placeholder={kept('webhookKey')} /><small>平台后台 Webhooks 设置里的公钥（PEM），用来验证通知确实来自平台。</small></label>
+        </fieldset>
+        <footer><button className="cp-primary" disabled={busy}>保存</button></footer>
+      </form>
+    </div>
+  </Drawer>;
+}
+
 type Act = (path: string, body: Row | undefined, done: (result: Row) => string | void) => void;
 
 /** An account's membership on one site of its pool: the owner grants it, changes when it runs out, or ends it. */
-function Membership({ name, siteId, held, busy, act }: { name: string; siteId: string; held?: Row; busy: boolean; act: Act }) {
+function Membership({ name, siteId, held, others = [], busy, act }: { name: string; siteId: string; held?: Row; others?: Row[]; busy: boolean; act: Act }) {
   const live = Boolean(held?.live), was = { day: live && held!.until ? dayKey(new Date(held!.until)) : '', forever: live && !held!.until, note: held?.note || '' };
   const [day, setDay] = useState(was.day), [forever, setForever] = useState(was.forever), [note, setNote] = useState(was.note);
   // A membership runs to the end of the day the owner picks, by the clock of the owner's own browser, as every time on this page is shown.
@@ -88,6 +142,7 @@ function Membership({ name, siteId, held, busy, act }: { name: string; siteId: s
     <fieldset>
       <legend>{siteId} 的会员</legend>
       <p>{memberText(held)}{held && <small>　发放于 {when(held.grantedAt)}</small>}</p>
+      {others.length > 0 && <p className="cp-muted">其他来源：{others.map(item => `${sources[item.source] || item.source}，${!item.live ? `已于 ${when(item.until)} 到期` : item.until ? `到 ${when(item.until)} 为止` : '长期有效'}`).join('；')}。下面的发放、更改和结束只管手动发放的这一份。</p>}
       <label>到期日<input type="date" required={!forever} disabled={forever} min={dayKey(new Date())} value={day} onChange={event => setDay(event.target.value)} /><small>到这一天结束为止。</small></label>
       <label className="ca-check"><input type="checkbox" checked={forever} onChange={event => setForever(event.target.checked)} />长期有效</label>
       <label>备注<input maxLength={200} value={note} onChange={event => setNote(event.target.value)} placeholder="例如：内测用户" /><small>只有你能看到，不会发给站点。</small></label>
@@ -135,12 +190,19 @@ function Found({ api, account, sites, withAi, onChanged }: { api: RssdApi; accou
       <button disabled={busy || !account.sessions} onClick={() => act('/revoke', undefined, result => `${name} 的 ${result.revoked} 个会话已退出`)}>退出所有会话</button>
       <button disabled={busy || disabled || !account.email} onClick={() => act('/reset-code', undefined, result => { setReset(result); })}>生成重置码</button>
     </div>
-    {sites.length > 0 && <p className="cp-muted">会员由你在这里手动发放，只在发放的那个站点有效，同一个用户池的其他站点不受影响。</p>}
+    {sites.length > 0 && <p className="cp-muted">会员可以由你在这里手动发放，也可以来自试用或购买；都只在那个站点有效，同一个用户池的其他站点不受影响。</p>}
     {sites.map(siteId => {
       const held = (account.memberships || []).find((item: Row) => item.siteId === siteId);
       // Remounted when the record changes, so the fields show what was saved.
-      return <Membership key={siteId + '|' + (held?.updatedAt || '')} name={name} siteId={siteId} held={held} busy={busy} act={act} />;
+      return <Membership key={siteId + '|' + (held?.updatedAt || '')} name={name} siteId={siteId} held={held} others={(account.periods || []).filter((item: Row) => item.siteId === siteId)} busy={busy} act={act} />;
     })}
+    {account.payments?.length > 0 && <div className="cp-table-wrap"><table className="cp-demands-table" aria-label={name + ' 的付款'}>
+      <thead><tr><th>付款</th><th className="cp-fit">站点</th><th className="cp-fit">套餐</th><th className="cp-fit">金额</th><th className="cp-fit">状态</th><th className="cp-fit">时间</th></tr></thead>
+      <tbody>{account.payments.map((row: Row) => <tr key={[row.siteId, row.mode, row.paymentId].join('|')}>
+        <td>{row.paymentId}{row.mode === 'test' && <small>测试环境</small>}</td><td>{row.siteId}</td><td>{periods[row.period] || row.plan || '—'}</td>
+        <td>{row.amount ? `${row.amount} ${row.currency || ''}` : '—'}</td><td>{paymentStates[row.status] || row.status}</td><td><time>{when(row.paidAt)}</time></td>
+      </tr>)}</tbody>
+    </table></div>}
     {withAi.map(siteId => <fieldset key={siteId}>
       <legend>{siteId} 已保存的 AI 对话</legend>
       <p>为改进 AI 留下的对话。拒答记录和审核副本不算在内，它们到期自动删除。</p>
@@ -152,8 +214,8 @@ function Found({ api, account, sites, withAi, onChanged }: { api: RssdApi; accou
 
 /** `withAi`: the sites that have an AI service. `wanted`: the account another part of the page asks to see. */
 export function SiteAccounts({ api, registry, withAi = [], wanted = null }: { api: RssdApi; registry: Row[]; withAi?: string[]; wanted?: { id: string } | null }) {
-  const [data, setData] = useState<{ mail?: boolean; memberships?: Row[]; membershipCount?: number; pools: Row[]; recent: Row[]; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const [open, setOpen] = useState<string | null>(null), [query, setQuery] = useState(''), [by, setBy] = useState('email'), [found, setFound] = useState<Row[] | null>(null);
+  const [data, setData] = useState<{ mail?: boolean; memberships?: Row[]; membershipCount?: number; memberSources?: Row[]; pools: Row[]; recent: Row[]; sites: Row[] } | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [open, setOpen] = useState<string | null>(null), [selling, setSelling] = useState<string | null>(null), [query, setQuery] = useState(''), [by, setBy] = useState('email'), [found, setFound] = useState<Row[] | null>(null);
   const load = useCallback(() => api('/site-accounts').then(setData), [api]);
   useEffect(() => { load().catch(e => setError(message(e))); }, [load]);
   // By address, by the id a record names it by, or for an account that has no address, by its name or number on the platform it signs in with.
@@ -173,7 +235,7 @@ export function SiteAccounts({ api, registry, withAi = [], wanted = null }: { ap
     {notice && <p role="status" className="cp-notice">{notice}</p>}
     <div className="cp-table-wrap">
       <table className="cp-demands-table">
-        <thead><tr><th>站点</th><th className="cp-fit">账号服务</th><th className="cp-fit">用户池</th><th className="cp-fit">注册</th><th className="cp-fit">邮箱验证码</th><th className="cp-fit">第三方登录</th><th className="cp-fit">操作</th></tr></thead>
+        <thead><tr><th>站点</th><th className="cp-fit">账号服务</th><th className="cp-fit">用户池</th><th className="cp-fit">注册</th><th className="cp-fit">邮箱验证码</th><th className="cp-fit">第三方登录</th><th className="cp-fit">会员</th><th className="cp-fit">操作</th></tr></thead>
         <tbody>{(data?.sites || []).map(row => <tr key={row.siteId}>
           <td><strong>{row.siteId}</strong></td>
           <td><span className="cp-state">{!row.account ? '未设置' : row.account.enabled ? '已开通' : '未开通'}</span>{row.account && <small>{spaceName(row.account.workspaceId)}</small>}</td>
@@ -181,7 +243,8 @@ export function SiteAccounts({ api, registry, withAi = [], wanted = null }: { ap
           <td>{row.account ? (row.account.settings.registration ? '开放' : '关闭') : '—'}</td>
           <td>{row.account ? (row.account.settings.emailCodes ? (data!.mail ? '开' : '开（Center 未配置发信）') : '关') : '—'}</td>
           <td>{row.account ? Object.entries<Row>(row.account.settings.identities || {}).filter(([, item]) => item.enabled).map(([id]) => platforms[id] || id).join('、') || '关' : '—'}</td>
-          <td><button className="cp-text-button" onClick={() => { setNotice(''); setOpen(row.siteId); }}>账号设置</button></td>
+          <td>{row.account ? (() => { const set = membershipOf(row.account); return <>{set.gate ? '传递和同步需会员' : '传递和同步对所有账号开放'}<small>{set.trialDays ? `试用 ${set.trialDays} 天` : '无试用'} · {set.waffo.enabled ? `出售中（${set.waffo.mode === 'live' ? '正式' : '测试'}环境）` : '不出售'}</small></>; })() : '—'}</td>
+          <td><button className="cp-text-button" onClick={() => { setNotice(''); setOpen(row.siteId); }}>账号设置</button>{row.account && <button className="cp-text-button" onClick={() => { setNotice(''); setSelling(row.siteId); }}>会员设置</button>}</td>
         </tr>)}</tbody>
       </table>
       {data && !data.sites.length && <div className="cp-empty"><h3>先登记站点，再为它开通账号服务</h3></div>}
@@ -196,6 +259,7 @@ export function SiteAccounts({ api, registry, withAi = [], wanted = null }: { ap
     </>}
     {data && data.pools.length > 0 && <>
       <h4 className="ca-subheading">会员</h4>
+      {(data.memberSources || []).length > 0 && <p className="cp-muted">现在有效的会员，按来源：{[...new Set((data.memberSources || []).map(row => row.siteId))].map(siteId => `${siteId} ` + (data.memberSources || []).filter(row => row.siteId === siteId).map(row => `${sources[row.source] || row.source} ${row.count}`).join('、')).join('；')}。下表只列手动发放的；试用和购买的在下面按账号查找时能看到。</p>}
       {members.rows.length > 0 ? <div className="cp-table-wrap"><table className="cp-demands-table">
           <thead><tr><th>账号</th><th className="cp-fit">站点</th><th className="cp-fit">到期</th><th>备注</th><th className="cp-fit">发放时间</th></tr></thead>
           <tbody>{members.rows.map(row => { const find = lookup(row); return <tr key={row.siteId + '|' + row.accountId}>
@@ -219,6 +283,7 @@ export function SiteAccounts({ api, registry, withAi = [], wanted = null }: { ap
     </form>}
     {found && !found.length && <p className="cp-muted" role="status">{by === 'email' ? '没有这个邮箱的账号。' : by === 'id' ? '没有这个编号的账号，可能已经注销。' : '没有绑定这个 LINUX DO 用户的账号。'}</p>}
     {found?.map(account => <Found key={account.id} api={api} account={account} sites={sitesOf(account)} withAi={sitesOf(account).filter(siteId => withAi.includes(siteId))} onChanged={saved} />)}
+    {data?.sites.find(item => item.siteId === selling)?.account && <MembershipDrawer api={api} site={data.sites.find(item => item.siteId === selling)!} onClose={() => setSelling(null)} onSaved={saved} />}
     {site && data && <AccountDrawer api={api} site={site} registry={registry} pools={data.pools} mail={Boolean(data.mail)} onClose={() => setOpen(null)} onSaved={saved} />}
   </section>;
 }
