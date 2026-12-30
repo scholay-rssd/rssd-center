@@ -207,8 +207,9 @@ test('the owner grants a membership on one site of the pool, changes when it run
  await screen.findByText('reader@mail.example 在 ime 的会员已结束');
  expect(posted()).toEqual(['/site-accounts/a1/membership/end',{siteId:'ime'}]);
  expect(within(ime()).getByText('不是会员')).toBeTruthy();expect(within(ime()).queryByRole('button',{name:'结束会员'})).toBeNull();expect(screen.getByText(/^还没有会员/)).toBeTruthy();
- // Nothing here asks for money or offers a trial: a membership is handed out, and that is all.
- expect(document.body.textContent).not.toMatch(/购买|付费|支付|价格|试用|升级|订阅/);
+ // The owner's grant asks for no money and offers no trial: it is handed out, and that is all. What a site sells and
+ // tries is set apart, in the site's own membership settings.
+ expect(ime().textContent).not.toMatch(/购买|付费|支付|价格|试用|升级|订阅/);
 });
 
 test('the list of members leads to the account, and a membership that has run out is granted anew or cleared',async()=>{
